@@ -7,7 +7,7 @@ import Testing
 
 extension UIIntegrationTests {
     @MainActor
-    @Suite("Pull window")
+    @Suite("Pull and Push windows")
     enum PullWindowTests {
         @MainActor
         private final class Session {
@@ -157,6 +157,116 @@ extension UIIntegrationTests {
             #expect(controls.contains { ($0 as? NSTextField)?.stringValue == "Prune remote branches from origin" })
             controls.compactMap { $0 as? NSButton }.first { $0.title == "No" }?.performClick(nil)
             #expect(await confirmation.value == false)
+        }
+
+        @Test("Push choices survive a reload") private static func pushChoicesSurviveReload() async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try fixture.clone(named: "Push choices")
+            try fixture.git(["branch", "topic"], in: repository)
+            let module = try await module(repository)
+            let context = try await module.loadRepositoryState().networkContext
+            let controller = PushDialog.present(
+                source: module, context: context, initialBranch: "main", initialForceWithLease: true,
+                onManageRemotes: { _, _ in }, onRepositoryChanged: { _ in }, onClose: {})
+            let window = try #require(controller.window)
+            defer { window.close() }
+            func find<T: NSView>(_ type: T.Type, _ name: String) throws -> T {
+                try #require(DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? T }.first { $0.accessibilityIdentifier() == "Push.\(name)" })
+            }
+            func reload() async throws {
+                let notification = Notification(name: NSWindow.didBecomeKeyNotification, object: window)
+                window.delegate?.windowDidBecomeKey?(notification)
+                window.delegate?.windowDidBecomeKey?(notification)
+                try await Task.sleep(for: .seconds(1.5))
+            }
+            let tabs = try #require(DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSTabView }.first)
+            let local = try find(NSComboBox.self, "LocalBranch")
+            let remote = try find(NSComboBox.self, "RemoteBranch")
+            try await wait("branches load") { local.stringValue == "main" && !remote.stringValue.isEmpty }
+            let lease = try find(NSButton.self, "ForceWithLease")
+            #expect(lease.state == .on)
+            lease.performClick(nil)
+            local.stringValue = "topic"
+            remote.stringValue = "review/topic"
+            try await reload()
+            #expect(local.stringValue == "topic" && remote.stringValue == "review/topic", "the chosen branches stay: \(local.stringValue) to \(remote.stringValue)")
+            #expect(lease.state == .off, "force with lease stays off")
+
+            tabs.selectTabViewItem(withIdentifier: "tags")
+            let tag = try find(NSComboBox.self, "Tag")
+            let forceTag = try find(NSButton.self, "ForceTag")
+            #expect(forceTag.state == .off, "the tag force option follows force with lease")
+            tag.stringValue = "fixture-v1"
+            try await reload()
+            #expect(tag.stringValue == "fixture-v1", "the chosen tag stays")
+
+            tabs.selectTabViewItem(withIdentifier: "multiple")
+            let table = try #require(DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSTableView }.first { $0.numberOfColumns == 6 })
+            try await wait("rows load") { table.numberOfRows > 1 }
+            func pushCheck(_ name: String) throws -> NSButton {
+                let row = try #require((0..<table.numberOfRows).first { (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == name })
+                return try #require(table.view(atColumn: 3, row: row, makeIfNecessary: true) as? NSButton)
+            }
+            try pushCheck("topic").performClick(nil)
+            try await reload()
+            #expect(try pushCheck("topic").state == .on && pushCheck("main").state == .off, "the ticked branch stays ticked")
+
+            tabs.selectTabViewItem(withIdentifier: "branches")
+            local.stringValue = "main"
+            DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Url" }?.performClick(nil)
+            let url = try find(NSComboBox.self, "URL")
+            url.stringValue = "/somewhere/else.git"
+            try await reload()
+            #expect(url.stringValue == "/somewhere/else.git" && local.stringValue == "main", "the typed URL stays")
+        }
+
+        @Test("A conflicting pull after a rejected push offers to solve it") private static func rejectedPushPullOffersConflicts() async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try fixture.clone(named: "Rejected client")
+            let peer = try fixture.clone(named: "Rejected peer")
+            try fixture.commit("local\n", path: "shared.txt", message: "Local", in: repository)
+            try fixture.commit("remote\n", path: "shared.txt", message: "Remote", in: peer)
+            try fixture.git(["push", "origin", "main"], in: peer)
+            let settings = AppSettingsStore.shared
+            let saved = settings.pushPreferences
+            var preferences = saved
+            preferences.rejectedAction = .merge
+            settings.savePushPreferences(preferences)
+            defer { settings.savePushPreferences(saved) }
+            let module = try await module(repository)
+            let context = try await module.loadRepositoryState().networkContext
+            var completed: Bool?
+            let controller = PushDialog.present(
+                source: module, context: context,
+                onManageRemotes: { _, _ in }, onRepositoryChanged: { _ in }, onCompletion: { completed = $0 }, onClose: {})
+            let window = try #require(controller.window)
+            defer { window.close() }
+            let push = try #require(DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Push" })
+            try await wait("push is ready") { push.isEnabled }
+            push.performClick(nil)
+            func sheets() -> [NSWindow] {
+                var found: [NSWindow] = []
+                var next = window.attachedSheet
+                while let sheet = next { found.append(sheet); next = sheet.attachedSheet }
+                return found
+            }
+            func button(_ title: String, in sheet: NSWindow) -> NSButton? {
+                DialogBehaviorTests.allSubviews(sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }
+            }
+            func asksAboutConflicts(_ sheet: NSWindow) -> Bool {
+                DialogBehaviorTests.allSubviews(sheet.contentView!).contains { ($0 as? NSTextField)?.stringValue.contains("unresolved merge conflicts") == true }
+            }
+            try await wait("conflict question opens") {
+                if let last = sheets().last, sheets().count > 1, !asksAboutConflicts(last), let ok = button("OK", in: last), ok.isEnabled { ok.performClick(nil) }
+                return sheets().contains(where: asksAboutConflicts)
+            }
+            let question = try #require(sheets().first(where: asksAboutConflicts))
+            button("No", in: question)?.performClick(nil)
+            try await wait("question closes") { !sheets().contains(where: asksAboutConflicts) }
+            #expect(completed == nil, "the push is not retried")
+            #expect(try fixture.git(["ls-files", "-u"], in: repository).contains("shared.txt"), "the conflict is left for later")
         }
     }
 }

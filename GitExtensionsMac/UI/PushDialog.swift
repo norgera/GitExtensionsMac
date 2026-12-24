@@ -142,6 +142,7 @@ private final class PushDialogViewController: NSViewController,
     private let forceTags = NSButton(checkboxWithTitle: "Force push", target: nil, action: nil)
     private let branchTable = NSTableView()
     private var branchRows: [PushBranchRow] = []
+    private var branchRowsRemote: String?
     private let pullButton = NSButton(title: "Pull", target: nil, action: nil)
     private let pushButton = LeadingImageButton(title: "Push", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Loading repository state…")
@@ -437,6 +438,12 @@ private final class PushDialogViewController: NSViewController,
         urlChoice.target = self; urlChoice.action = #selector(destinationModeChanged(_:))
         manageRemotesButton.target = self; manageRemotesButton.action = #selector(manageRemotes)
         browseButton.target = self; browseButton.action = #selector(browseForDestination)
+        localBranchCombo.setAccessibilityIdentifier("Push.LocalBranch")
+        remoteBranchCombo.setAccessibilityIdentifier("Push.RemoteBranch")
+        destinationCombo.setAccessibilityIdentifier("Push.URL")
+        tagCombo.setAccessibilityIdentifier("Push.Tag")
+        forceTags.setAccessibilityIdentifier("Push.ForceTag")
+        forceWithLease.setAccessibilityIdentifier("Push.ForceWithLease")
         localBranchCombo.target = self; localBranchCombo.action = #selector(localBranchChanged)
         showOptionsButton.target = self; showOptionsButton.action = #selector(showAdvancedOptions)
         forceWithLease.target = self; forceWithLease.action = #selector(forceWithLeaseChanged)
@@ -462,12 +469,21 @@ private final class PushDialogViewController: NSViewController,
                     remoteBranchesDirectly = try locations.values(.effective, global: DistributedSettings.globalValues(settings))[DistributedSettings.remoteBranches]?.lowercased() == "true"
                 }
                 guard !Task.isCancelled else { return }
+                let isFirstLoad = pushState == nil
+                let remote = remoteCombo.stringValue, remoteBranch = remoteBranchCombo.stringValue
                 context = refreshedContext
                 pushState = state
-                populateRemotes(selecting: selectRemote ?? remoteCombo.stringValue)
+                populateRemotes(selecting: selectRemote ?? remote)
                 populateLocalBranches()
-                populateTags()
-                updateRemoteSelection(resetBranch: true)
+                if isFirstLoad {
+                    populateTags()
+                    applyInitialForceWithLease()
+                } else {
+                    populateTags(selecting: tagCombo.stringValue)
+                }
+                let keepsInput = !isFirstLoad && remoteCombo.stringValue == remote
+                updateRemoteSelection(resetBranch: !keepsInput)
+                if keepsInput { remoteBranchCombo.stringValue = remoteBranch }
                 createPullRequest.isEnabled = canCreatePullRequest
                 pushButton.isEnabled = true
                 statusLabel.stringValue = state.isDetached ? "Detached HEAD — enter an explicit destination branch" : ""
@@ -498,20 +514,22 @@ private final class PushDialogViewController: NSViewController,
         let previous = localBranchCombo.stringValue
         localBranchCombo.removeAllItems()
         localBranchCombo.addItems(withObjectValues: [Self.allRefs, Self.head] + state.localBranches.map(\.name))
-        let desired = initialBranch ?? (!previous.isEmpty ? previous : (state.isDetached ? Self.head : state.currentBranch))
+        let desired = !previous.isEmpty ? previous : initialBranch ?? (state.isDetached ? Self.head : state.currentBranch)
         localBranchCombo.stringValue = desired ?? ""
-        if initialForceWithLease {
-            forceWithLease.state = .on
-            forceBranches.state = .off
-        }
         updateRemoteBranchForLocalSelection()
     }
 
-    private func populateTags() {
+    private func applyInitialForceWithLease() {
+        guard initialForceWithLease else { return }
+        forceWithLease.state = .on
+        forceWithLeaseChanged()
+    }
+
+    private func populateTags(selecting tag: String = "") {
         guard let state = pushState else { return }
         tagCombo.removeAllItems()
         tagCombo.addItems(withObjectValues: [Self.allRefs] + state.tags)
-        tagCombo.stringValue = Self.allRefs
+        tagCombo.stringValue = tag.isEmpty ? Self.allRefs : tag
     }
 
     private func updateSourceControls() {
@@ -523,7 +541,7 @@ private final class PushDialogViewController: NSViewController,
         destinationCombo.isEnabled = isURL
         browseButton.isEnabled = isURL
         if isURL {
-            destinationCombo.stringValue = destinationCombo.stringValue
+            updateRemoteBranchForLocalSelection()
         } else {
             updateRemoteSelection(resetBranch: true)
         }
@@ -533,10 +551,12 @@ private final class PushDialogViewController: NSViewController,
         guard let state = pushState,
               let remote = state.remotes.first(where: { !$0.isDisabled && $0.name == remoteCombo.stringValue })
         else {
-            destinationCombo.stringValue = ""
+            if urlChoice.state == .off { destinationCombo.stringValue = "" }
             return
         }
-        destinationCombo.stringValue = remote.pushURL?.isEmpty == false ? remote.pushURL! : remote.fetchURL
+        if urlChoice.state == .off {
+            destinationCombo.stringValue = remote.pushURL?.isEmpty == false ? remote.pushURL! : remote.fetchURL
+        }
         if resetBranch { updateRemoteBranchForLocalSelection() }
         if tabs.selectedTabViewItem?.identifier as? String == "multiple" { populateMultipleBranches() }
     }
@@ -554,6 +574,10 @@ private final class PushDialogViewController: NSViewController,
             remoteBranchCombo.isEnabled = false
         } else if local == Self.head {
             remoteBranchCombo.stringValue = ""
+            remoteBranchCombo.isEnabled = true
+        } else if urlChoice.state == .on {
+            let remote = state.remotes.first { !$0.isDisabled && $0.name == remoteName }
+            remoteBranchCombo.stringValue = (remote?.prefix ?? "") + local
             remoteBranchCombo.isEnabled = true
         } else {
             remoteBranchCombo.stringValue = state.defaultRemoteBranch(localBranch: local, remoteName: remoteName)
@@ -595,6 +619,8 @@ private final class PushDialogViewController: NSViewController,
     private func buildMultipleRows(remoteNames: [String], cached: [RepositoryPushRemoteBranchState]) {
         guard let state = pushState else { return }
         let remoteName = remoteCombo.stringValue
+        let previousRows = branchRowsRemote == remoteName ? branchRows : []
+        branchRowsRemote = remoteName
         let uniqueRemoteNames = Array(Set(remoteNames)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         branchRows = state.localBranches.map { local in
             let tracksSelected = local.trackingRemote?.caseInsensitiveCompare(remoteName) == .orderedSame
@@ -612,6 +638,13 @@ private final class PushDialogViewController: NSViewController,
         }
         for name in uniqueRemoteNames where !state.localBranches.contains(where: { $0.name == name }) {
             branchRows.append(PushBranchRow(localBranch: nil, remoteBranch: name, aheadBehind: ""))
+        }
+        for previous in previousRows {
+            let match = branchRows.first {
+                $0.localBranch == previous.localBranch && (previous.localBranch != nil || $0.remoteBranch == previous.remoteBranch)
+            }
+            match?.mode = previous.mode
+            if previous.localBranch != nil { match?.remoteBranch = previous.remoteBranch }
         }
         branchTable.reloadData()
     }
@@ -698,7 +731,9 @@ private final class PushDialogViewController: NSViewController,
         applyMinimumContentSize(growWindow: true)
         switch tabViewItem?.identifier as? String {
         case "tags": populateTags()
-        case "multiple": populateMultipleBranches()
+        case "multiple":
+            branchRowsRemote = nil
+            populateMultipleBranches()
         default:
             populateLocalBranches()
             updateRemoteBranchForLocalSelection()
@@ -742,14 +777,15 @@ private final class PushDialogViewController: NSViewController,
     }
 
     @objc private func forceWithLeaseChanged() {
-        if forceWithLease.state == .on {
-            forceBranches.state = .off
-            forceTags.state = .on
-        }
+        forceTags.state = forceWithLease.state
+        if forceWithLease.state == .on { forceBranches.state = .off }
     }
 
     @objc private func forceBranchesChanged() {
-        if forceBranches.state == .on { forceWithLease.state = .off }
+        if forceBranches.state == .on {
+            forceWithLease.state = .off
+            forceTags.state = .off
+        }
     }
 
     @objc private func forceTagsChanged() {
@@ -1082,7 +1118,14 @@ private final class PushDialogViewController: NSViewController,
                 await MutationDialogs.reapplyPullStash(source: source, window: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged)
             }
             return request
-        default:
+        case .success(let value):
+            onRepositoryChanged(value.selectedCommitID)
+            if await PullProcessDialog.resolveInterruption(
+                of: pullRequest, result: value, source: source, window: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged) {
+                await PullProcessDialog.runAfterScripts(for: pullRequest, scriptHooks: scriptHooks)
+            }
+            return nil
+        case .failure:
             return nil
         }
     }

@@ -622,30 +622,19 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             case .success(let result):
                 onRepositoryChanged(result.selectedCommitID)
                 var runAfterScripts = result.outcome == .completed
-                if prepared.mode == .rebase, result.outcome != .completed, (try? await source.loadPullState())?.rebaseInProgress == true,
-                   let rebaseSource = source as? any RepositoryRebaseDataSource {
-                    runAfterScripts = true
-                    if await WorkflowManagementDialogs.manageRebase(source: rebaseSource, window: window, scriptHooks: scriptHooks) {
-                        onRepositoryChanged(result.selectedCommitID)
-                    }
-                } else if case .conflicts = result.outcome {
-                    runAfterScripts = true
-                    if await WorkflowManagementDialogs.handleMergeConflicts(source: source, window: window, offerCommit: true, scriptHooks: scriptHooks) {
-                        onRepositoryChanged(result.selectedCommitID)
-                    }
-                } else if result.outcome == .completed {
+                if result.outcome == .completed {
                     if prepared.mode != .fetch {
                         await MutationDialogs.offerSubmoduleUpdate(source: source, window: window, asksToInitialize: true, onRepositoryChanged: onRepositoryChanged)
                     }
                     if result.automaticStashCreated {
                         await MutationDialogs.reapplyPullStash(source: source, window: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged)
                     }
+                } else {
+                    runAfterScripts = await PullProcessDialog.resolveInterruption(
+                        of: prepared, result: result, source: source, window: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged)
                 }
                 if let remote = result.suggestsRemotePrune { await offerRemotePrune(remote) }
-                if runAfterScripts {
-                    _ = await scriptHooks?.run(.afterFetch)
-                    if prepared.mode != .fetch { _ = await scriptHooks?.run(.afterPull) }
-                }
+                if runAfterScripts { await PullProcessDialog.runAfterScripts(for: prepared, scriptHooks: scriptHooks) }
                 lastPullCompleted = result.outcome == .completed
                 view.window?.performClose(nil)
             case .failure(let error):
@@ -1053,10 +1042,36 @@ enum PullProcessDialog {
             try await source.performPull(request, output: output)
         }
         if case .success(let value) = result, value.outcome == .completed {
-            _ = await scriptHooks?.run(.afterFetch)
-            if request.mode != .fetch { _ = await scriptHooks?.run(.afterPull) }
+            await runAfterScripts(for: request, scriptHooks: scriptHooks)
         }
         return result
+    }
+
+    static func resolveInterruption(
+        of request: RepositoryPullRequest,
+        result: RepositoryPullResult,
+        source: any RepositoryPullingDataSource,
+        window: NSWindow,
+        scriptHooks: ApplicationScriptHooks?,
+        onRepositoryChanged: (RevisionID?) -> Void
+    ) async -> Bool {
+        if request.mode == .rebase, (try? await source.loadPullState())?.rebaseInProgress == true,
+           let rebaseSource = source as? any RepositoryRebaseDataSource {
+            if await WorkflowManagementDialogs.manageRebase(source: rebaseSource, window: window, scriptHooks: scriptHooks) {
+                onRepositoryChanged(result.selectedCommitID)
+            }
+            return true
+        }
+        guard case .conflicts = result.outcome else { return false }
+        if await WorkflowManagementDialogs.handleMergeConflicts(source: source, window: window, offerCommit: true, scriptHooks: scriptHooks) {
+            onRepositoryChanged(result.selectedCommitID)
+        }
+        return true
+    }
+
+    static func runAfterScripts(for request: RepositoryPullRequest, scriptHooks: ApplicationScriptHooks?) async {
+        _ = await scriptHooks?.run(.afterFetch)
+        if request.mode != .fetch { _ = await scriptHooks?.run(.afterPull) }
     }
 
     static func runBeforeScripts(for request: RepositoryPullRequest, scriptHooks: ApplicationScriptHooks?) async -> Bool {
