@@ -740,6 +740,9 @@ private final class PushDialogViewController: NSViewController,
 
     func comboBoxSelectionDidChange(_ notification: Notification) {
         guard let combo = notification.object as? NSComboBox else { return }
+        if combo === remoteCombo || combo === localBranchCombo, let chosen = combo.objectValueOfSelectedItem as? String {
+            combo.stringValue = chosen
+        }
         if combo === remoteCombo { updateRemoteSelection(resetBranch: true) }
         else if combo === localBranchCombo { updateRemoteBranchForLocalSelection() }
     }

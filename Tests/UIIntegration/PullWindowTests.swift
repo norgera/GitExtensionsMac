@@ -260,6 +260,29 @@ extension UIIntegrationTests {
             #expect(url.stringValue == "/somewhere/else.git" && local.stringValue == "main", "the typed URL stays")
         }
 
+        @Test("Choosing another push remote shows its URL") private static func pushRemoteChoice() async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try fixture.clone(named: "Remote choice client")
+            try fixture.git(["remote", "add", "other", "../elsewhere.git"], in: repository)
+            let module = try await module(repository)
+            let context = try await module.loadRepositoryState().networkContext
+            let controller = PushDialog.present(
+                source: module, context: context, onManageRemotes: { _, _ in }, onRepositoryChanged: { _ in }, onClose: {})
+            let window = try #require(controller.window)
+            defer { window.close() }
+            let views = DialogBehaviorTests.allSubviews(window.contentView!)
+            let push = try #require(views.compactMap { $0 as? NSButton }.first { $0.title == "Push" })
+            try await wait("push is ready") { push.isEnabled }
+            let combos = views.compactMap { $0 as? NSComboBox }
+            let remote = try #require(combos.first { !$0.isEditable && $0.stringValue == "origin" })
+            let original = try fixture.git(["remote", "get-url", "origin"], in: repository).trimmingCharacters(in: .whitespacesAndNewlines)
+            let url = try #require(combos.first { $0.stringValue == original })
+            remote.selectItem(at: remote.indexOfItem(withObjectValue: "other"))
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(remote.stringValue == "other" && url.stringValue == "../elsewhere.git", "the chosen remote's URL is shown")
+        }
+
         @Test("A conflicting pull after a rejected push offers to solve it") private static func rejectedPushPullOffersConflicts() async throws {
             let fixture = try PullGitFixture.make()
             defer { fixture.remove() }

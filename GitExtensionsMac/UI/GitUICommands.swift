@@ -2930,31 +2930,32 @@ final class GitUICommands {
         let currentBranch = references.branches.first(where: \.isCurrent)?.name
         Task { @MainActor [weak self, weak browser, weak owner] in
             guard let self, let browser, let owner else { return }
+            var outcome: RepositoryMutationResult?
             guard let value = await ResetDialogs.resetAnotherBranch(
                 source: source,
                 branches: references.branches,
                 localReferences: references.references,
                 currentBranchName: currentBranch,
                 target: target,
-                owner: owner
-            ) else {
+                owner: owner,
+                perform: { value, window in
+                    do {
+                        let request = RepositoryResetAnotherBranchRequest(branch: value.branch.name, target: targetID, force: value.force)
+                        outcome = try await MutationProcessDialog.perform(source: source, window: window) { try await source.resetAnotherBranch(request) }
+                        return true
+                    } catch {
+                        await ResetDialogs.showError(error, title: "Reset branch failed", owner: window)
+                        return false
+                    }
+                }
+            ), let result = outcome else {
                 browser.statusLabel.stringValue = "Reset cancelled"
                 return
             }
-            do {
-                let request = RepositoryResetAnotherBranchRequest(
-                    branch: value.branch.name,
-                    target: targetID,
-                    force: value.force
-                )
-                let result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.resetAnotherBranch(request) }
-                notifyRepositoryChanged(preferredCommitID: result.selectedCommitID)
-                browser.statusLabel.stringValue = result.message
-                if value.checkoutAfterReset {
-                    startCheckoutBranch(initialTarget: .local(value.branch))
-                }
-            } catch {
-                await ResetDialogs.showError(error, title: "Reset branch failed", owner: owner)
+            notifyRepositoryChanged(preferredCommitID: result.selectedCommitID)
+            browser.statusLabel.stringValue = result.message
+            if value.checkoutAfterReset {
+                startCheckoutBranch(initialTarget: .local(value.branch))
             }
         }
     }

@@ -185,6 +185,15 @@ extension UIIntegrationTests {
             try #require(
                 primary.isEnabled && (primary.keyEquivalent == "\r" || clone.defaultButtonCell === primary.cell) && destination.stringValue.isEmpty,
                 "blank destination preserves enabled native default Clone")
+            source.addItem(withObjectValue: "https://example.invalid/team/chosen.git")
+            source.selectItem(at: source.numberOfItems - 1)
+            try #require(subdirectory.stringValue == "chosen", "a source chosen from the list names the subdirectory")
+            destination.addItem(withObjectValue: "/tmp/chosen-parent")
+            destination.selectItem(at: destination.numberOfItems - 1)
+            try #require(
+                allSubviews(clone.contentView!).contains { ($0 as? NSTextField)?.stringValue.contains("/tmp/chosen-parent/chosen") == true },
+                "a destination chosen from the list updates the destination text")
+            destination.stringValue = ""
             source.stringValue = ""
             primary.performClick(nil)
             try await acknowledge(clone, caption: "Clone Failed", message: "You need to specify destination folder.")
@@ -622,20 +631,30 @@ extension UIIntegrationTests {
             try #require(await rename.value == RepositoryRenameBranchRequest(oldName: "topic", newName: "renamed"), "Rename Branch accepts a valid name")
             _ = try fixture.git(["update-ref", "refs/heads/ahead", headID.string])
             let resettable = try await module.loadRepositoryState().branchContext.branches.filter { $0.name == "ahead" }
+            var resetAttempts = 0
             let resetting = Task {
                 await ResetDialogs.resetAnotherBranch(
-                    source: module, branches: resettable, localReferences: [], currentBranchName: currentBranch, target: base, owner: owner)
+                    source: module, branches: resettable, localReferences: [], currentBranchName: currentBranch, target: base, owner: owner,
+                    perform: { _, window in
+                        resetAttempts += 1
+                        return resetAttempts > 1 && window === owner.attachedSheet
+                    })
             }
             try await RepositoryWorkflowTests.waitUntil("Reset Branch opens") { owner.attachedSheet?.contentView != nil }
             let resetWindow = owner.attachedSheet!
             let resetSelector = try #require(descendants(resetWindow.contentView!).compactMap { $0 as? NSComboBox }.first)
+            resetSelector.selectItem(at: resetSelector.indexOfItem(withObjectValue: "ahead"))
             resetSelector.stringValue = "ahead"
-            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: resetSelector)
             try await RepositoryWorkflowTests.waitUntil("Reset Branch marks a reset that needs force") { button(resetWindow, "OK").bezelColor != nil }
             try #require(!button(resetWindow, "OK").isEnabled, "a reset that needs force is refused")
             button(resetWindow, "Force reset for a non-fast-forward reset").performClick(nil)
             try #require(
                 button(resetWindow, "OK").isEnabled && button(resetWindow, "OK").bezelColor == nil, "Force reset allows it and clears the mark")
+            button(resetWindow, "OK").performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("a refused reset ran") { resetAttempts == 1 }
+            try await Task.sleep(for: .milliseconds(50))
+            try #require(
+                owner.attachedSheet === resetWindow && resetSelector.stringValue == "ahead", "Reset Branch stays open with its choices after a failure")
             button(resetWindow, "OK").performClick(nil)
             let resetValue = await resetting.value
             try #require(resetValue?.branch.name == "ahead" && resetValue?.force == true, "Reset Branch returns the forced reset")

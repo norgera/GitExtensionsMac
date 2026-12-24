@@ -38,7 +38,8 @@ enum ResetDialogs {
         localReferences: [RevisionReference],
         currentBranchName: String?,
         target: Commit,
-        owner: NSWindow
+        owner: NSWindow,
+        perform: @escaping @MainActor (ResetAnotherBranchDialogValue, NSWindow) async -> Bool
     ) async -> ResetAnotherBranchDialogValue? {
         await withCheckedContinuation { continuation in
             let controller = ResetAnotherBranchViewController(
@@ -47,6 +48,7 @@ enum ResetDialogs {
                 localReferences: localReferences,
                 currentBranchName: currentBranchName,
                 target: target,
+                perform: perform,
                 completion: { value in continuation.resume(returning: value) }
             )
             let panel = NSPanel(contentViewController: controller)
@@ -247,7 +249,7 @@ enum ResetBranchDropdown {
 
     @discardableResult
     static func open(_ combo: NSComboBox) -> Bool {
-        guard let window = combo.window, window.makeFirstResponder(combo),
+        guard let window = combo.window, combo.currentEditor() != nil || window.makeFirstResponder(combo),
               let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                   timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                   context: nil, characters: "\u{f701}", charactersIgnoringModifiers: "\u{f701}",
@@ -264,10 +266,12 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
     private let branches: [Branch]
     private let preferredBranchName: String?
     private let target: Commit
+    private let perform: @MainActor (ResetAnotherBranchDialogValue, NSWindow) async -> Bool
     private let completion: (ResetAnotherBranchDialogValue?) -> Void
     private let selector = NSComboBox()
     private var keyUpMonitor: Any?
     private var isDropdownOpen = false
+    private var remainingBranchOffers = 2
     private var pendingDropdownSelection: (String, NSRange)?
     private let summary = CommitSummaryView()
     private let checkout = NSButton(checkboxWithTitle: "Checkout branch after reset", target: nil, action: nil)
@@ -279,6 +283,7 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
     private let reset = NSButton(title: "OK", target: nil, action: nil)
     private var validationTask: Task<Void, Never>?
     private var completed = false
+    private var isPerforming = false
 
     init(
         source: any RepositoryResettingDataSource,
@@ -286,10 +291,12 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
         localReferences: [RevisionReference],
         currentBranchName: String?,
         target: Commit,
+        perform: @escaping @MainActor (ResetAnotherBranchDialogValue, NSWindow) async -> Bool,
         completion: @escaping (ResetAnotherBranchDialogValue?) -> Void
     ) {
         self.source = source
         self.target = target
+        self.perform = perform
         self.completion = completion
         let candidates = Self.orderedCandidates(
             branches,
@@ -368,7 +375,20 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
         panel?.delegate = self
         panel?.makeFirstResponder(selector)
         installBranchMonitor()
-        if selector.stringValue.isEmpty { ResetBranchDropdown.open(selector) }
+        offerBranches()
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        if remainingBranchOffers == 2 { offerBranches() }
+    }
+
+    private func offerBranches() {
+        guard remainingBranchOffers > 0, NSApp.isActive, panel?.isKeyWindow == true else { return }
+        remainingBranchOffers -= 1
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !completed, !isDropdownOpen, selector.stringValue.isEmpty else { return }
+            ResetBranchDropdown.open(selector)
+        }
     }
 
     private func installBranchMonitor() {
@@ -390,7 +410,9 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
     }
 
     func controlTextDidChange(_ obj: Notification) { validateSelection() }
-    func comboBoxSelectionDidChange(_ notification: Notification) { validateSelection() }
+    func comboBoxSelectionDidChange(_ notification: Notification) {
+        DispatchQueue.main.async { [weak self] in self?.validateSelection() }
+    }
 
     func comboBoxWillPopUp(_ notification: Notification) {
         isDropdownOpen = true
@@ -401,7 +423,13 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
         }
     }
 
-    func comboBoxWillDismiss(_ notification: Notification) { isDropdownOpen = false }
+    func comboBoxWillDismiss(_ notification: Notification) {
+        isDropdownOpen = false
+        switch NSApp.currentEvent?.type {
+        case .keyDown, .leftMouseDown, .leftMouseUp, .rightMouseDown, .otherMouseDown: remainingBranchOffers = 0
+        default: offerBranches()
+        }
+    }
 
     @objc private func validateSelection() {
         validationTask?.cancel()
@@ -433,16 +461,22 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
     }
 
     @objc private func accept() {
-        guard let branch = branches.first(where: { $0.name == selector.stringValue }) else { return }
-        finish(ResetAnotherBranchDialogValue(
+        guard !isPerforming, let panel, let branch = branches.first(where: { $0.name == selector.stringValue }) else { return }
+        let value = ResetAnotherBranchDialogValue(
             branch: branch,
             force: force.state == .on,
             checkoutAfterReset: checkout.state == .on
-        ))
+        )
+        isPerforming = true
+        Task { @MainActor in
+            let succeeded = await perform(value, panel)
+            isPerforming = false
+            if succeeded { finish(value) }
+        }
     }
 
-    @objc private func cancel() { finish(nil) }
-    override func cancelOperation(_ sender: Any?) { finish(nil) }
+    @objc private func cancel() { if !isPerforming { finish(nil) } }
+    override func cancelOperation(_ sender: Any?) { cancel() }
     func windowWillClose(_ notification: Notification) { finish(nil) }
 
     private func finish(_ value: ResetAnotherBranchDialogValue?) {

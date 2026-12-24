@@ -252,7 +252,8 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
     }
 
     func comboBoxSelectionDidChange(_ notification: Notification) {
-        guard notification.object as? NSComboBox === sourceField else { return }
+        guard let combo = notification.object as? NSComboBox, combo === sourceField || combo === destinationField else { return }
+        if let chosen = combo.objectValueOfSelectedItem as? String { combo.stringValue = chosen }
         controlTextDidChange(notification)
     }
 
