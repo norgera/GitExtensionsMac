@@ -282,7 +282,22 @@ extension UIIntegrationTests {
                     && item("Choose base")?.keyEquivalentModifierMask == .command, "native Command1/2/3 cues")
             let previousDescription = RepositoryConflictDescription.text(for: .deletedRemotely, rebase: false)
             let other = controller.conflicts.firstIndex { $0.path == "both.txt" }!
-            controller.conflictTable.selectRowIndexes(IndexSet([row, other]), byExtendingSelection: false)
+            let table = controller.conflictTable
+            func rightClick(_ row: Int) {
+                table.scrollRowToVisible(row)
+                let area = table.rect(ofRow: row)
+                let event = NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: table.convert(NSPoint(x: area.minX + 20, y: area.midY), to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+                _ = table.menu(for: event)
+            }
+            rightClick(other)
+            #expect(table.selectedRowIndexes == [other], "right-click selects the file it acts on")
+            rightClick(row)
+            #expect(table.selectedRowIndexes == [row], "right-click moves a single selection")
+            table.selectRowIndexes(IndexSet([row, other]), byExtendingSelection: false)
+            rightClick(other)
+            #expect(table.selectedRowIndexes == IndexSet([row, other]), "right-click keeps several selected files")
             controller.menuNeedsUpdate(menu)
             #expect(
                 menu.items.count == 21 && item("Open local with")?.isEnabled == false && item("Open With")?.isEnabled == false

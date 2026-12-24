@@ -159,6 +159,8 @@ extension UIIntegrationTests {
             #expect(try request(["blame", "a"]).path("dir/a").path == "/tmp/dir/a", "working directory paths")
             #expect(try request(["blame", "a"]).relativeFile("/repo/a", root: URL(fileURLWithPath: "/repo")) == "a", "absolute filename normalization")
             #expect(
+                try request(["reset", "/repo"]).relativeFile("/repo", root: URL(fileURLWithPath: "/repo")) == ".", "the repository folder means every file")
+            #expect(
                 try CommandLineRepository.addFiles("\"space ü.txt\" dir", force: true, dryRun: true).arguments == [
                     "add", "--dry-run", "-f", "space ü.txt", "dir",
                 ], "upstream add ordering")
@@ -401,6 +403,24 @@ extension UIIntegrationTests {
                 Issue.record("searchfile completion")
             }
             owner.makeKeyAndOrderFront(nil)
+            for (path, content) in [(fixture.repo.path, "changed\n"), (fixture.repo.appendingPathComponent("missing.txt").path, "changed\n")] {
+                try fixture.write("a.txt", content)
+                let reset = Task { try await browser.uiCommands.runCommandLine(request(["reset", path], directory: fixture.repo)) }
+                try await wait("reset confirmation") { owner.attachedSheet != nil }
+                let confirmation = owner.attachedSheet!
+                #expect(
+                    descendants(confirmation.contentView!).compactMap { ($0 as? NSTextField)?.stringValue }
+                        .contains { $0.hasPrefix("Are you sure you want to reset your changes?") }, "source reset question")
+                let buttons = descendants(confirmation.contentView!).compactMap { $0 as? NSButton }
+                buttons.first { $0.title == (path == fixture.repo.path ? "Reset" : "Cancel") }?.performClick(nil)
+                if case .completed(let succeeded) = try await reset.value {
+                    #expect(succeeded == (path == fixture.repo.path), "reset result for \(path)")
+                } else {
+                    Issue.record("reset completion")
+                }
+                let status = try fixture.git(["status", "--porcelain", "--", "a.txt"])
+                #expect(status.isEmpty == (path == fixture.repo.path), "only the repository folder resets every file")
+            }
         }
         @Test("Startup") static func startup() async throws {
             let fixture = try FileStatusFixture.make()

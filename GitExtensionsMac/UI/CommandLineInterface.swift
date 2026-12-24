@@ -29,7 +29,9 @@ struct CommandLineRequest: Equatable {
     }
     func relativeFile(_ value: String, root: URL) -> String {
         let url = path(value)
-        let prefix = root.standardizedFileURL.path + "/"
+        let rootPath = root.standardizedFileURL.path
+        if url.path == rootPath { return "." }
+        let prefix = rootPath + "/"
         return url.path.hasPrefix(prefix) ? String(url.path.dropFirst(prefix.count)) : value
     }
 

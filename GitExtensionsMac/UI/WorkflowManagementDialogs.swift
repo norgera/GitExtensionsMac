@@ -740,6 +740,14 @@ private final class ConflictTableView: NSTableView {
     var onReturn: (() -> Void)?
     var onShortcut: ((String) -> Bool)?
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        if row >= 0, selectedRowIndexes.count <= 1 {
+            selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        }
+        return super.menu(for: event)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self,
            let command = ApplicationHotkeys.shared.matching(event, category: "Conflict resolver"),

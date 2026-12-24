@@ -260,9 +260,12 @@ final class GitUICommands {
                 var seen = Set<String>()
                 files = files.filter { file in !file.isStatusOnly && names.contains { $0 == "." || file.path == $0 || file.path.hasPrefix($0 + "/") } && seen.insert(file.id).inserted }
                 let group = FileStatusGroup(first: target, second: .workingDirectory, summary: "HEAD", files: files)
-                guard !files.isEmpty else { return .completed(false) }
+                guard !files.isEmpty else {
+                    _ = await ResetDialogs.confirmResetChanges(hasTrackedChanges: false, hasUntrackedFiles: false, owner: owner)
+                    return .completed(false)
+                }
                 return .completed(await withCheckedContinuation { continuation in
-                    resetFileStatusItems(files.map { .init(group: group, file: $0) }, toFirst: true, root: root, source: source, owner: owner, onFinished: { continuation.resume(returning: $0) })
+                    resetFileStatusItems(files.map { .init(group: group, file: $0) }, toFirst: true, root: root, source: source, owner: owner, namesTarget: false, onFinished: { continuation.resume(returning: $0) })
                 })
             }
         case .searchfile:
@@ -1946,7 +1949,7 @@ final class GitUICommands {
         }
     }
 
-    private func resetFileStatusItems(_ items: [FileStatusListItem], toFirst: Bool, root: URL, source: any RepositoryFileStatusDataSource, owner: NSWindow, onFinished: ((Bool) -> Void)? = nil) {
+    private func resetFileStatusItems(_ items: [FileStatusListItem], toFirst: Bool, root: URL, source: any RepositoryFileStatusDataSource, owner: NSWindow, namesTarget: Bool = true, onFinished: ((Bool) -> Void)? = nil) {
         guard !items.isEmpty else { onFinished?(false); return }
         func isNew(_ file: ChangedFile) -> Bool { file.changeType == .added || file.changeType == .copied || !file.isTracked }
         let hasNewFiles = FileStatusCommands.hasFilesWhichMayBeDeleted(items.map(\.file), root: root)
@@ -1963,7 +1966,7 @@ final class GitUICommands {
             defer { onFinished?(finished) }
             guard let deleteNew = await ResetDialogs.confirmResetChanges(
                 hasTrackedChanges: hasExistingFiles, hasUntrackedFiles: hasNewFiles,
-                message: "Are you sure you want to reset all selected files to \(description)?", owner: owner) else { return }
+                message: namesTarget ? "Are you sure you want to reset all selected files to \(description)?" : nil, owner: owner) else { return }
             var output = ""
             let targets = toFirst ? items.map(\.first) : items.map { Optional($0.second) }
             var seen: [RevisionID] = []
