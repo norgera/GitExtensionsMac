@@ -3130,10 +3130,6 @@ final class GitUICommands {
             browser?.showStatus("Tag deletion is unavailable for this repository")
             return
         }
-        guard !references.tags.isEmpty else {
-            browser.showStatus("There are no tags to delete")
-            return
-        }
         var initial = DeleteTagDialogValue(
             name: initialName ?? "",
             remote: Self.currentRemote(references: references)

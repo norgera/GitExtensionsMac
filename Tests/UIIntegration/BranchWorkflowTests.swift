@@ -302,6 +302,12 @@ extension UIIntegrationTests {
             }
             try await Task.sleep(nanoseconds: 1_500_000_000)
             #expect(Set(grid.selectedRevisionIDsBySelectionOrder) == [one.id, two.id], "HEAD did not move, so the selection stays")
+
+            #expect(BrowserCommandAvailability.shared.canDeleteTag, "Delete tag does not depend on there being tags")
+            browser.uiCommands.startDeleteTag()
+            try await wait("Delete tag opens without tags", seconds: 5) { buttons().contains { $0.title == "Delete" } }
+            buttons().first { $0.title == "Cancel" }?.performClick(nil)
+            try await wait("Delete tag closes") { window.attachedSheet == nil }
         }
 
         @Test("Several cherry-picks and reverts go on after Git refuses one") private static func sequenceAfterFailure() async throws {

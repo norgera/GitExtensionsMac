@@ -90,6 +90,13 @@ extension UIIntegrationTests {
             info = CommitInfoPresentation.branchesInfo(many, preferences: preferences, limit: false)
             #expect(info.filter { $0.link != nil }.count == 14, "branches show all")
             #expect(CommitInfoPresentation.branchesInfo([], preferences: preferences, limit: true) == [.init("Contained in no branch")], "no branch")
+            for detached in ["(no branch)", "(no branch, bisect started on main)", "(HEAD detached at abc1234)", "(detached from abc1234)"] {
+                info = CommitInfoPresentation.branchesInfo([detached], preferences: preferences, limit: true)
+                #expect(info.last == .init(detached, link: .branch("HEAD")), "a detached entry links to HEAD \(info)")
+                #expect(
+                    CommitInfoPresentation.sortBranches(["master", detached], currentBranch: "(no branch)") == [detached, "master"],
+                    "a detached entry comes first")
+            }
             preferences.showContainedInBranchesLocal = false
             preferences.showContainedInBranchesRemoteIfNoLocal = true
             info = CommitInfoPresentation.branchesInfo(["main", "remotes/origin/main"], preferences: preferences, limit: true)

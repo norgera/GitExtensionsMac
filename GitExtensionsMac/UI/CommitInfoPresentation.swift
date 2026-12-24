@@ -189,7 +189,7 @@ enum CommitInfoPresentation {
             if isLocal && preferences.showContainedInBranchesRemoteIfNoLocal { allowRemote = false }
         }
         return refsList(formatted.map { branch in
-            Run(branch, link: .branch(branch == RepositoryHistory.detachedBranch ? "HEAD" : branch))
+            Run(branch, link: .branch(RepositoryHistory.isDetachedHead(branch) ? "HEAD" : branch))
         }, prefix: "Contained in branches:", empty: "Contained in no branch", what: "branches", truncated: truncated)
     }
 
@@ -256,7 +256,7 @@ enum CommitInfoPresentation {
         let local = branchRegexes.compactMap { try? NSRegularExpression(pattern: "^(\($0))$") }
         let remoteBranches = branchRegexes.compactMap { try? NSRegularExpression(pattern: "^\(remotePrefix)[^/]+/(\($0))$") }
         let remotes = split(prioritizedRemotes).compactMap { try? NSRegularExpression(pattern: "^\(remotePrefix)(\($0))/") }
-        let isDetached = currentBranch == RepositoryHistory.detachedBranch || currentBranch.isEmpty
+        let isDetached = RepositoryHistory.isDetachedHead(currentBranch) || currentBranch.isEmpty
         func matchIndex(_ branch: String, _ regexes: [NSRegularExpression]) -> (Int, Bool) {
             for (index, regex) in regexes.enumerated()
             where regex.firstMatch(in: branch, range: NSRange(branch.startIndex..., in: branch)) != nil {
@@ -265,7 +265,7 @@ enum CommitInfoPresentation {
             return (regexes.count, false)
         }
         func order(_ branch: String) -> Int {
-            if isDetached ? branch == RepositoryHistory.detachedBranch : branch == currentBranch { return 0 }
+            if isDetached ? RepositoryHistory.isDetachedHead(branch) : branch == currentBranch { return 0 }
             var order = 1
             let remotesGroupLength = remotes.count + 1
             if !branch.hasPrefix(remotePrefix) {

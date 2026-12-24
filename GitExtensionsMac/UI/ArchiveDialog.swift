@@ -144,7 +144,7 @@ final class ArchiveViewController: NSViewController {
     @objc private func saveArchive() {
         guard let window = view.window else { return }
         guard let id = revision?.objectID, revisionFilter.state == .off || comparison?.objectID != nil else {
-            Task { await MutationDialogs.showInformation("You need to choose a target revision.", title: "Archive", window: window) }; return
+            Task { await MutationDialogs.showInformation("You need to choose a target revision.", title: "Error", window: window) }; return
         }
         let format: ArchiveFormat = zip.state == .on ? .zip : .tar
         let selectedPaths = paths.string.components(separatedBy: .newlines)

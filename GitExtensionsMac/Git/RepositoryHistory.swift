@@ -416,6 +416,10 @@ package enum RepositoryHistory {
     package static let detachedBranch = "(no branch)"
     package static let unknownBranchName = "???"
 
+    package static func isDetachedHead(_ branch: String) -> Bool {
+        ["(no branch", "(detached from ", "(HEAD detached at "].contains { branch.hasPrefix($0) }
+    }
+
     package static func removeInvalid(_ history: [RepositoryHistoryEntry], isValid: (String) -> Bool) -> [RepositoryHistoryEntry] {
         history.filter { isValid($0.path) }
     }

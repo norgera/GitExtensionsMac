@@ -1794,7 +1794,6 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         BrowserCommandAvailability.shared.canCreateTag = repositoryModule is any RepositoryTagManagingDataSource
             && state.identity.headID != nil
         BrowserCommandAvailability.shared.canDeleteTag = repositoryModule is any RepositoryTagManagingDataSource
-            && !state.references.tags.isEmpty
         BrowserCommandAvailability.shared.canReset = !state.identity.currentRepository.isBare
             && repositoryModule is any RepositoryResettingDataSource
         BrowserCommandAvailability.shared.canClean = !state.identity.currentRepository.isBare
