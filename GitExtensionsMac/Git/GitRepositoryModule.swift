@@ -849,6 +849,7 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
                 additions: counts.0,
                 deletions: counts.1
             )
+            file.renameCopyPercentage = path.renameCopyPercentage
             if commit.kind != .revision, let record = statusRecords.first(where: { $0.path == path.path }) {
                 file.isConflict = (commit.kind == .index ? record.indexStatus : record.worktreeStatus) == "U"
                 file.isTracked = !record.isUntracked
@@ -1629,7 +1630,8 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
             return GitChangedPath(
                 path: record.path,
                 oldPath: record.oldPath,
-                type: record.isUntracked ? .added : GitOutputParser.fileChangeType(for: status)
+                type: record.isUntracked ? .added : GitOutputParser.fileChangeType(for: status),
+                renameCopyPercentage: record.renameCopyPercentage
             )
         }
     }

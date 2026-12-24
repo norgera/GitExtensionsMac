@@ -869,6 +869,46 @@ extension UIIntegrationTests {
             #expect(CommitWorkflowDialog.nextItemToSelect(rows: ["a", "b", "c"], selected: ["c"]) == "a", "next item falls back to the first file")
         }
 
+        @Test("A staged rename keeps the renamed icon and is found by its old name") private static func stagedRename() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.repository("staged-rename")
+            try "one\ntwo\nthree\n".write(to: repo.appendingPathComponent("before.txt"), atomically: true, encoding: .utf8)
+            _ = try fixture.git(["add", "."], in: repo)
+            _ = try fixture.git(["commit", "-q", "-m", "base"], in: repo)
+            _ = try fixture.git(["mv", "before.txt", "after.txt"], in: repo)
+            let module = GitRepositoryModule(repositoryURL: repo)
+            _ = try await module.loadRepositoryState()
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            let controller = CommitWorkflowDialog.present(
+                source: module, initialMode: .normal, head: nil, draft: nil, owner: owner,
+                onRepositoryChanged: { _ in }, onClose: {})
+            let window = controller.window!
+            defer { window.close() }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func node() -> ChangedFileNode? {
+                descendants(window.contentView!).compactMap { $0 as? NSOutlineView }.flatMap { table in
+                    (0..<table.numberOfRows).compactMap { table.item(atRow: $0) as? ChangedFileNode }
+                }.first { $0.file?.path == "after.txt" }
+            }
+            for _ in 0..<1500 where node() == nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(node()?.title == "after.txt (before.txt)")
+            #expect(node()?.imageName == "FileStatusRenamed")
+            func filter(_ text: String) {
+                for field in descendants(window.contentView!).compactMap({ $0 as? NSSearchField }) {
+                    field.stringValue = text
+                    if let action = field.action { field.sendAction(action, to: field.target) }
+                    field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+                }
+            }
+            filter("^before")
+            #expect(node() != nil)
+            filter("^missing")
+            #expect(node() == nil)
+        }
+
         @Test("Commit dialog file menu") private static func commitDialogFileMenu() async throws {
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             func wait(_ message: String, _ condition: () throws -> Bool) async throws {

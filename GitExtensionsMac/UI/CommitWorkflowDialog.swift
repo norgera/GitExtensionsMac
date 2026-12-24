@@ -1822,8 +1822,9 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         if !query.isEmpty {
             if let expression = try? NSRegularExpression(pattern: query, options: [.caseInsensitive]) {
                 files = files.filter { file in
-                    let range = NSRange(file.path.startIndex..<file.path.endIndex, in: file.path)
-                    return expression.firstMatch(in: file.path, range: range) != nil
+                    settings.preferences.truncatePathMethod.filterKeys(path: file.path, oldPath: file.oldPath).contains { name in
+                        expression.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+                    }
                 }
             } else {
                 files = []

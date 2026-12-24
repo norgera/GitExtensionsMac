@@ -32,6 +32,7 @@ package struct GitStatusRecord: Sendable {
     package let isUntracked: Bool
     package let isConflict: Bool
     package var submoduleStatus: String = "N..."
+    package var renameCopyPercentage: String?
 }
 
 extension GitStatusRecord {
@@ -86,6 +87,7 @@ package struct GitChangedPath: Sendable {
     package let path: String
     package let oldPath: String?
     package let type: FileChangeType
+    package var renameCopyPercentage: String?
 }
 
 package struct GitTreeRecord: Sendable {
@@ -226,7 +228,8 @@ package enum GitOutputParser {
                 worktreeStatus: xy.last ?? ".",
                 isUntracked: false,
                 isConflict: kind == "u",
-                submoduleStatus: String(parts[2])
+                submoduleStatus: String(parts[2]),
+                renameCopyPercentage: kind == "2" ? String(parts[8].drop { !$0.isNumber }) : nil
             ))
         }
         return result
@@ -248,7 +251,7 @@ package enum GitOutputParser {
                 let oldPath = fields[index]
                 let path = fields[index + 1]
                 index += 2
-                result.append(GitChangedPath(path: path, oldPath: oldPath, type: type))
+                result.append(GitChangedPath(path: path, oldPath: oldPath, type: type, renameCopyPercentage: String(status.dropFirst())))
             } else {
                 guard index < fields.count else {
                     throw GitError.malformedOutput(command: "diff --name-status", detail: "status is missing a path")

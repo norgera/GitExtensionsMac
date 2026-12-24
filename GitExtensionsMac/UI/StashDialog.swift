@@ -464,14 +464,8 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
 
     private func register(_ files: [ChangedFile], commit: Commit, prefix: String) -> [ChangedFile] {
         files.map { file in
-            let display = ChangedFile(
-                id: "\(prefix)\u{0}\(file.id)",
-                path: file.path,
-                oldPath: file.oldPath,
-                changeType: file.changeType,
-                additions: file.additions,
-                deletions: file.deletions
-            )
+            var display = file
+            display.id = "\(prefix)\u{0}\(file.id)"
             displayFiles[display.id] = DisplayFileContext(commit: commit, sourceFile: file)
             return display
         }
