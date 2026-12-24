@@ -172,7 +172,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         let dateWidth = AppSettingsStore.shared.revisionGridPreferences.relativeDate ? 130
             : ceil((RevisionGridPresentation.absoluteDate(Date()) as NSString).size(withAttributes: [.font: AppSettingsStore.shared.applicationFont(size: 11)]).width) + 8
         addColumn("Date", width: dateWidth, min: 25, max: 100_000, resizable: true)
-        addColumn("Commit ID", width: 60, min: 32, max: Self.commitIDMaximumWidth(), resizable: true)
+        addColumn("Commit ID", width: 60, min: 32, max: 100_000, resizable: true)
         applyColumnSettings()
         addColumn(Self.buildColumn, width: 150, min: 16, max: 100_000, resizable: true)
         applyBuildStatusColumnSettings()
@@ -258,7 +258,6 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
                                       ("Commit ID", preferences.showObjectIDColumn)] {
             tableView.tableColumn(withIdentifier: .init(identifier))?.isHidden = !visible
         }
-        tableView.tableColumn(withIdentifier: .init("Commit ID"))?.maxWidth = Self.commitIDMaximumWidth()
         tableView.window?.invalidateCursorRects(for: tableView)
         fitMessageColumn()
         tableView.reloadData()
@@ -773,10 +772,9 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
             cell.toolTip = RevisionGridPresentation.dateToolTip(commit)
             return cell
         case "Commit ID":
-            let font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 10.5, weight: .regular))
+            let font = Self.commitIDFont
             let width = tableColumn?.width ?? 60
-            let characterWidth = ("8" as NSString).size(withAttributes: [.font: font]).width
-            let cell = textCell(identifier, value: RevisionGridPresentation.commitIDText(commit, width: width, characterWidth: characterWidth),
+            let cell = textCell(identifier, value: RevisionGridPresentation.commitIDText(commit, width: width, characterWidth: commitIDCharacterWidth),
                                 font: font, isRelative: isRelative)
             cell.textField?.lineBreakMode = .byClipping
             cell.toolTip = commit.objectID?.string
@@ -818,14 +816,17 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         return cell
     }
 
-    static func commitIDMaximumWidth() -> CGFloat {
-        let font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 10.5, weight: .regular))
-        return ceil((String(repeating: "1", count: 40) as NSString).size(withAttributes: [.font: font]).width) + 8
+    private static var commitIDFont: NSFont {
+        AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 10.5, weight: .regular))
     }
+    private var commitIDCharacterWidth: CGFloat { ("8" as NSString).size(withAttributes: [.font: Self.commitIDFont]).width }
 
     private(set) var isMessageWidthPinned = false
     static let messageFillSnapDistance: CGFloat = 8
     private var overflowingLastColumnWidth: CGFloat?
+    private var releasedGap: CGFloat = 0
+    private var resizeScrollOffset: CGFloat = 0
+    private var shownCommitIDFormat: (length: Int, font: NSFont)?
 
     func fitMessageColumn() {
         guard !tableView.isTrackingColumnResize,
@@ -834,34 +835,33 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
             guard let width = fillWidth(message), width >= message.width else { return }
             isMessageWidthPinned = false
         }
-        fill(message)
+        guard let width = fillWidth(message, gap: releasedGap) else { return }
+        if abs(message.width - width) >= 0.5 { message.width = width }
     }
 
     private func beginColumnResize() {
         overflowingLastColumnWidth = isMessageWidthPinned ? tableView.lastVisibleResizableColumn?.width : nil
+        resizeScrollOffset = max(0, tableView.enclosingScrollView?.contentView.bounds.minX ?? 0)
     }
 
     private func columnResizing(_ column: NSTableColumn) {
-        guard let last = tableView.lastVisibleResizableColumn, last !== column, let width = fillWidth(last) else { return }
+        guard let last = tableView.lastVisibleResizableColumn, last !== column,
+              let width = fillWidth(last, gap: releasedGap - resizeScrollOffset) else { return }
         let absorbed = max(width, overflowingLastColumnWidth ?? 0)
         if abs(last.width - absorbed) >= 0.5 { last.width = absorbed }
-        if column.identifier.rawValue == "Message", absorbed > last.maxWidth { column.width += absorbed - last.maxWidth }
     }
 
     private func finishColumnResize() {
         overflowingLastColumnWidth = nil
         if let message = tableView.tableColumn(withIdentifier: .init("Message")), let width = fillWidth(message) {
             isMessageWidthPinned = message.width - width > Self.messageFillSnapDistance
+            let gap = width - message.width
+            releasedGap = gap > Self.messageFillSnapDistance ? gap : 0
         }
         fitMessageColumn()
     }
 
-    private func fill(_ column: NSTableColumn) {
-        guard let width = fillWidth(column) else { return }
-        if abs(column.width - width) >= 0.5 { column.width = width }
-    }
-
-    private func fillWidth(_ column: NSTableColumn) -> CGFloat? {
+    private func fillWidth(_ column: NSTableColumn, gap: CGFloat = 0) -> CGFloat? {
         guard let clipWidth = tableView.enclosingScrollView?.contentView.bounds.width, clipWidth > 0 else { return nil }
         let visible = tableView.tableColumns.filter { !$0.isHidden }
         let others = visible.filter { $0 !== column }.reduce(0) { $0 + $1.width }
@@ -870,18 +870,22 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         }
         let inset = max(0, rects.first?.rect.minX ?? 0)
         let padding = rects.reduce(0) { $0 + max(0, $1.rect.width - $1.column.width) }
-        return max(column.minWidth, floor(clipWidth - others - inset * 2 - padding - tableView.intercellSpacing.width * CGFloat(visible.count)))
+        return max(column.minWidth, floor(clipWidth - gap - others - inset * 2 - padding - tableView.intercellSpacing.width * CGFloat(visible.count)))
     }
     var messageColumnWidth: CGFloat { tableView.tableColumn(withIdentifier: .init("Message"))?.width ?? 0 }
 
     func tableViewColumnDidResize(_ notification: Notification) {
-        tableView.window?.invalidateCursorRects(for: tableView)
+        if !tableView.isTrackingColumnResize { tableView.window?.invalidateCursorRects(for: tableView) }
         if let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn, column.identifier.rawValue != "Message" {
             fitMessageColumn()
         }
         guard let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn, column.identifier.rawValue == "Commit ID",
               let index = tableView.tableColumns.firstIndex(of: column) else { return }
-        let visible = tableView.rows(in: tableView.visibleRect)
+        let length = RevisionGridPresentation.commitIDLength(width: column.width, characterWidth: commitIDCharacterWidth)
+        let font = Self.commitIDFont
+        guard shownCommitIDFormat?.length != length || shownCommitIDFormat?.font != font else { return }
+        shownCommitIDFormat = (length, font)
+        let visible = tableView.rows(in: tableView.visibleRect.union(tableView.preparedContentRect))
         guard visible.location != NSNotFound else { return }
         tableView.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)), columnIndexes: IndexSet(integer: index))
     }
@@ -1892,6 +1896,7 @@ final class RevisionTableView: NSTableView {
     func trackColumnResize(_ index: Int, from start: NSPoint, events: (_ handler: (NSEvent) -> Bool) -> Void) {
         let column = tableColumns[index]
         let initial = column.width
+        let origin = convert(start, to: nil).x
         isTrackingColumnResize = true
         columnResizeBegan?()
         defer {
@@ -1900,8 +1905,7 @@ final class RevisionTableView: NSTableView {
             window?.invalidateCursorRects(for: self)
         }
         events { event in
-            let x = convert(event.locationInWindow, from: nil).x
-            column.width = initial + x - start.x
+            column.width = max(column.minWidth, initial + event.locationInWindow.x - origin)
             columnResizeChanged?(column)
             return event.type != .leftMouseUp
         }

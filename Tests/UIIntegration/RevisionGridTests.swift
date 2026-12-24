@@ -51,9 +51,8 @@ extension UIIntegrationTests {
             #expect(table.columnResizeIndex(at: edge("Commit ID")) == index("Commit ID"), "columns: the last resizable column's right boundary is resizable")
             #expect(table.columnResizeIndex(at: NSPoint(x: edge("Author Name").x + 10, y: edge("Author Name").y)) == nil, "columns: hot zone is bounded")
             #expect(
-                column("Commit ID").maxWidth == RevisionGridViewController.commitIDMaximumWidth()
-                    && column("Author Name").maxWidth > 1_000 && column("Date").maxWidth > 1_000,
-                "columns: only Commit ID is capped, at the full object ID width")
+                ["Commit ID", "Author Name", "Date"].allSatisfy { column($0).maxWidth > 1_000 },
+                "columns: no text column is capped")
             func total() -> CGFloat { table.tableColumns.filter { !$0.isHidden }.reduce(0) { $0 + $1.width } }
             let message = column("Message").width
             let author = column("Author Name").width
@@ -86,8 +85,8 @@ extension UIIntegrationTests {
                 }
             }
             #expect(
-                column("Message").width == held && column("Commit ID").width == column("Commit ID").maxWidth,
-                "columns: Message stays where it was released once Commit ID is at its maximum: \(held) then \(column("Message").width)")
+                column("Message").width == held && held == column("Message").minWidth,
+                "columns: Message stays at its minimum where it was released: \(held) then \(column("Message").width)")
             drag("Message", by: message - held)
             #expect(column("Message").width == message && column("Commit ID").width == commit, "columns: dragging back restores the widths")
             let boundary = edge("Author Name").x
@@ -125,6 +124,82 @@ extension UIIntegrationTests {
             window.setContentSize(NSSize(width: 900, height: 300))
             scroll.layoutSubtreeIfNeeded()
             grid.fitMessageColumn()
+        }
+
+        @MainActor
+        @Test("Dragged column edges stay where they are released") private static func draggedColumnEdgesStay() async throws {
+            let grid = RevisionGridViewController()
+            grid.view.frame = NSRect(x: 0, y: 0, width: 960, height: 800)
+            let commits = (0..<60).map { makeCommit("commit \($0)", parents: $0 < 59 ? ["commit \($0 + 1)"] : []) }
+            grid.apply(commits: commits)
+            for _ in 0..<200 where grid.visibleCommitCount < commits.count { try await Task.sleep(for: .milliseconds(10)) }
+            let scroll = try #require(grid.view as? NSScrollView)
+            let table = try #require(scroll.documentView as? RevisionTableView)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 800), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer {
+                window.contentView = nil
+                window.close()
+            }
+            window.contentView = scroll
+            scroll.layoutSubtreeIfNeeded()
+            grid.fitMessageColumn()
+            func column(_ name: String) -> NSTableColumn { table.tableColumn(withIdentifier: .init(name))! }
+            func edge(_ name: String) -> CGFloat { table.rect(ofColumn: table.column(withIdentifier: .init(name))).maxX }
+            func widths() -> [CGFloat] { table.tableColumns.filter { !$0.isHidden }.map(\.width) }
+            func drag(_ name: String, by delta: CGFloat, steps: Int = 8) -> [CGFloat] {
+                let start = NSPoint(x: edge(name), y: 5)
+                let origin = table.convert(start, to: nil)
+                var last: [CGFloat] = []
+                table.trackColumnResize(table.column(withIdentifier: .init(name)), from: start) { handler in
+                    for step in 1...steps {
+                        _ = handler(
+                            NSEvent.mouseEvent(
+                                with: step == steps ? .leftMouseUp : .leftMouseDragged,
+                                location: NSPoint(x: origin.x + delta * CGFloat(step) / CGFloat(steps), y: origin.y), modifierFlags: [], timestamp: 0,
+                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!)
+                        window.contentView?.layoutSubtreeIfNeeded()
+                        window.displayIfNeeded()
+                    }
+                    last = widths()
+                }
+                return last
+            }
+            let clip = scroll.contentView.bounds.width
+            let author = column("Author Name").width
+            #expect(drag("Message", by: column("Message").minWidth - column("Message").width, steps: 200) == widths(), "releasing Message changes nothing")
+            #expect(column("Message").width == column("Message").minWidth && column("Author Name").width == author, "Message reaches its minimum")
+            let date = edge("Date")
+            #expect(drag("Date", by: -40, steps: 200) == widths(), "releasing the edge before the hash changes nothing")
+            #expect(abs(edge("Date") - date + 40) < 1 && column("Message").width == column("Message").minWidth, "the edge before the hash stays")
+            #expect(drag("Commit ID", by: -200, steps: 200) == widths(), "releasing the hash's own edge changes nothing")
+            let narrowed = widths()
+            grid.fitMessageColumn()
+            #expect(widths() == narrowed, "a later layout keeps the released widths")
+            window.setContentSize(NSSize(width: 1060, height: 800))
+            scroll.layoutSubtreeIfNeeded()
+            grid.fitMessageColumn()
+            #expect(abs(column("Message").width - column("Message").minWidth - 100) < 1, "Message takes only what the window gained")
+            window.setContentSize(NSSize(width: 960, height: 800))
+            scroll.layoutSubtreeIfNeeded()
+            grid.fitMessageColumn()
+            #expect(widths() == narrowed, "and gives it back")
+            _ = drag("Commit ID", by: 600)
+            #expect(table.frame.width > clip, "a wide hash column scrolls")
+            scroll.contentView.scroll(to: NSPoint(x: table.frame.width - clip, y: 0))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            let before = column("Date").width
+            _ = drag("Date", by: -20)
+            #expect(abs(column("Date").width - before + 20) < 1, "a drag in a scrolled grid moves as far as the pointer")
+        }
+
+        @Test("Revision links stored by the Windows app are read") private static func revisionLinksDeclaredAsUTF16() throws {
+            let definitions = try RevisionLinkDefinition.decode(
+                """
+                <?xml version="1.0" encoding="utf-16"?>
+                <ArrayOfGitExtLinkDef><GitExtLinkDef><Name>Vue d\u{e9}p\u{f4}t</Name><Enabled>true</Enabled></GitExtLinkDef></ArrayOfGitExtLinkDef>
+                """)
+            #expect(definitions.map(\.name) == ["Vue d\u{e9}p\u{f4}t"] && definitions.first?.enabled == true)
         }
 
         @Test("Filter arguments") private static func testFilterArguments() {

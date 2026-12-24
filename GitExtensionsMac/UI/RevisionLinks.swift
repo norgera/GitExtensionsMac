@@ -20,7 +20,8 @@ struct RevisionLinkDefinition: Equatable {
 
     static func decode(_ xml: String?) throws -> [Self] {
         guard let xml, !xml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        let document = try XMLDocument(xmlString: xml, options: .nodeLoadExternalEntitiesNever)
+        let content = xml.replacingOccurrences(of: #"^\s*<\?xml[^>]*\?>"#, with: "", options: .regularExpression)
+        let document = try XMLDocument(xmlString: content, options: .nodeLoadExternalEntitiesNever)
         guard document.dtd == nil, let root = document.rootElement(), root.name == "ArrayOfGitExtLinkDef" else {
             throw CocoaError(.fileReadCorruptFile)
         }

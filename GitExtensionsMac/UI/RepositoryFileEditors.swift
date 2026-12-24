@@ -888,16 +888,15 @@ final class FileEditorWindowController: NSWindowController, NSWindowDelegate {
         var rows: [NSView] = [toolbar]
         if showWarning {
             let icon = NSImageView(image: RepositoryFileEditorDialogs.image("Warning", symbol: "exclamationmark.triangle.fill", description: "Warning") ?? NSImage())
-            icon.contentTintColor = .systemOrange
             let label = NSTextField(wrappingLabelWithString: Self.warningText)
             label.textColor = .black
             let panel = NSStackView(views: [icon, label])
             panel.orientation = .horizontal
-            panel.alignment = .top
-            panel.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+            panel.alignment = .centerY
+            panel.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
             panel.wantsLayer = true
-
-            panel.layer?.backgroundColor = NSColor(calibratedRed: 1, green: 0.95, blue: 0.7, alpha: 1).cgColor
+            panel.layer?.backgroundColor = NSColor(srgbRed: 230 / 255, green: 99 / 255, blue: 99 / 255, alpha: 1).cgColor
+            panel.heightAnchor.constraint(greaterThanOrEqualTo: label.heightAnchor, constant: 10).isActive = true
             panel.setAccessibilityIdentifier("FileEditor.Warning")
             rows.append(panel)
         }

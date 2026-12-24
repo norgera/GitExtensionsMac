@@ -50,9 +50,14 @@ enum RevisionGridPresentation {
     }
 
     static func commitIDText(_ commit: Commit, width: CGFloat, characterWidth: CGFloat) -> String {
-        guard let objectID = commit.objectID, characterWidth > 0 else { return "" }
+        guard let objectID = commit.objectID else { return "" }
+        return String(objectID.string.prefix(commitIDLength(width: width, characterWidth: characterWidth)))
+    }
+
+    static func commitIDLength(width: CGFloat, characterWidth: CGFloat) -> Int {
+        guard characterWidth > 0 else { return 0 }
         let count = Int((width - 8) / characterWidth)
-        return count > 1 ? String(objectID.string.prefix(min(count, objectID.string.count))) : ""
+        return count > 1 ? min(count, 64) : 0
     }
 
     static func bodyAndNotes(_ bodyOrSubject: String, notes: String) -> String {

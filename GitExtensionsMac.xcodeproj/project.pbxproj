@@ -116,6 +116,8 @@
 		AACB7A0340F5D968273A504B /* FileStatusRenamed.png in Resources */ = {isa = PBXBuildFile; fileRef = 9B7DD03D72969BA265BED088 /* FileStatusRenamed.png */; };
 		AAF927CD473648F6A13A8002 /* BranchCheckout.png in Resources */ = {isa = PBXBuildFile; fileRef = A5188E3B4AD7450B8DA2FE21 /* BranchCheckout.png */; };
 		AFFF6DCC57064504A161AC7D /* SaveAs.png in Resources */ = {isa = PBXBuildFile; fileRef = 9ED7676CBA51409CB07815D8 /* SaveAs.png */; };
+		6996448950247DCB02B44645 /* Save.png in Resources */ = {isa = PBXBuildFile; fileRef = 881EFAA0803C61E58EF70A14 /* Save.png */; };
+		EA75900435470E481D156F1D /* Warning.png in Resources */ = {isa = PBXBuildFile; fileRef = 6A44FFED492DB6E8834C9705 /* Warning.png */; };
 		B05E2B543496A977EC1540D6 /* RepositoryStatusMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9629DA9C6EFCB698E30DFAA /* RepositoryStatusMonitor.swift */; };
 		B05F9680EB57E5E56D89A267 /* ReloadRevisionsDirty.png in Resources */ = {isa = PBXBuildFile; fileRef = 32D81EDBA449107195B4CCF9 /* ReloadRevisionsDirty.png */; };
 		B0BF019F451D4C93BDBDE099 /* CopyPaths.png in Resources */ = {isa = PBXBuildFile; fileRef = 688A474F7CEE44CCB9825498 /* CopyPaths.png */; };
@@ -593,6 +595,8 @@
 		9DF7C1F6769B328B1A8946C7 /* GitUI.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = GitUI.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		9E8DFE99C873C006EE7C3F47 /* PullFetch.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = PullFetch.png; sourceTree = "<group>"; };
 		9ED7676CBA51409CB07815D8 /* SaveAs.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = SaveAs.png; sourceTree = "<group>"; };
+		881EFAA0803C61E58EF70A14 /* Save.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Save.png; sourceTree = "<group>"; };
+		6A44FFED492DB6E8834C9705 /* Warning.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = Warning.png; sourceTree = "<group>"; };
 		A018F546C0831373DFAAD472 /* RepoStateStaged.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = RepoStateStaged.png; sourceTree = "<group>"; };
 		A0A529566FF46CA2C18E4E3A /* Branch.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Branch.png; sourceTree = "<group>"; };
 		A10000000000000000000001 /* GitRepositoryCreation.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GitRepositoryCreation.swift; sourceTree = "<group>"; };
@@ -1217,6 +1221,8 @@
 				083909527C7E4CCA9C875D2C /* ResetCurrentBranchToHere.png */,
 				0780DC4704A848E49B43ADA2 /* TagCreate.png */,
 				9ED7676CBA51409CB07815D8 /* SaveAs.png */,
+				881EFAA0803C61E58EF70A14 /* Save.png */,
+				6A44FFED492DB6E8834C9705 /* Warning.png */,
 				F1B91A1DC4374CEE945E0436 /* RecentRepositories.png */,
 				480702730AD74860BD0173AF /* RevertCommit.png */,
 				53B3CC2430EF4C0C87D0480E /* CherryPick.png */,
@@ -1821,6 +1827,8 @@
 				7D6DAFD8C4CC41078C7A878D /* ResetCurrentBranchToHere.png in Resources */,
 				10240015539D42EB9F81DB32 /* TagCreate.png in Resources */,
 				AFFF6DCC57064504A161AC7D /* SaveAs.png in Resources */,
+				6996448950247DCB02B44645 /* Save.png in Resources */,
+				EA75900435470E481D156F1D /* Warning.png in Resources */,
 				80663BDFC302422CADDC0A90 /* RecentRepositories.png in Resources */,
 				D5BD4953C0854413A0798189 /* RevertCommit.png in Resources */,
 				387CF442FD2540D698E28F1A /* CherryPick.png in Resources */,
