@@ -337,6 +337,7 @@
 		FD5961B19FF98A3E1B3778A3 /* CommitInfoTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDEC203A59831F24DA7D3B89 /* CommitInfoTests.swift */; };
 		FD65D96CC51CB72C5A09CAA0 /* RepositoryFileEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD46EE0ED7E87C48EF6E51E8 /* RepositoryFileEditorTests.swift */; };
 		FD6AC9ED00BEC642E56CCB84 /* RepositoryOutlineViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E135854250EF778F4D3C7FD3 /* RepositoryOutlineViewController.swift */; };
+		FD7483AE8FD56B0C89F1A5E1 /* PullWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDA4B6D237AEA73AFA2BA5E1 /* PullWindowTests.swift */; };
 		FD7483AE8FD56B0C89F10509 /* SparseWorkingCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDA4B6D237AEA73AFA2BE34A /* SparseWorkingCopyTests.swift */; };
 		FD74DC702A103F772DD2F21D /* RevisionGridFilter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD2757EF6C4BC54BC3D51700 /* RevisionGridFilter.swift */; };
 		FD763DFA76355023BE8E9327 /* RepositoryHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD5AD3192FED2FC6473313E9 /* RepositoryHistory.swift */; };
@@ -843,6 +844,7 @@
 		FD9100000000000000000006 /* User80.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = User80.png; sourceTree = "<group>"; };
 		FD978C3019F26176AC2DA7C8 /* GitLostObjects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitLostObjects.swift; sourceTree = "<group>"; };
 		FD9C28BA673ED075714423AD /* ApplicationShellForms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ApplicationShellForms.swift; sourceTree = "<group>"; };
+		FDA4B6D237AEA73AFA2BA5E1 /* PullWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PullWindowTests.swift; sourceTree = "<group>"; };
 		FDA4B6D237AEA73AFA2BE34A /* SparseWorkingCopyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SparseWorkingCopyTests.swift; sourceTree = "<group>"; };
 		FDA99ECC471A1603119D1BCB /* GitRepositoryFileEditors.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitRepositoryFileEditors.swift; sourceTree = "<group>"; };
 		FDAB5E5676D3600B848F361C /* RevisionGridTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RevisionGridTests.swift; sourceTree = "<group>"; };
@@ -1545,6 +1547,7 @@
 				FDAB5E5676D3600B848F361C /* RevisionGridTests.swift */,
 				293D6CD0A7D3743BB7F72268 /* RevisionIdentityTests.swift */,
 				CE8000000000000000000009 /* SettingsAndHistoryTests.swift */,
+				FDA4B6D237AEA73AFA2BA5E1 /* PullWindowTests.swift */,
 				FDA4B6D237AEA73AFA2BE34A /* SparseWorkingCopyTests.swift */,
 			);
 			path = UIIntegration;
@@ -2107,6 +2110,7 @@
 				FDB1A0000000000000000007 /* BlameTests.swift in Sources */,
 				FDF1A0000000000000000003 /* FileHistoryTests.swift in Sources */,
 				FDCA10000000000000000005 /* RevisionComparisonTests.swift in Sources */,
+				FD7483AE8FD56B0C89F1A5E1 /* PullWindowTests.swift in Sources */,
 				FD7483AE8FD56B0C89F10509 /* SparseWorkingCopyTests.swift in Sources */,
 				FD65D96CC51CB72C5A09CAA0 /* RepositoryFileEditorTests.swift in Sources */,
 				FDE6E77FD04EDE51D979D1B5 /* FileStatusTests.swift in Sources */,

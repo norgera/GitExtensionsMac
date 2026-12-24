@@ -223,6 +223,9 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             combo.completes = true
             combo.numberOfVisibleItems = 15
         }
+        remoteCombo.setAccessibilityIdentifier("Pull.Remote")
+        urlCombo.setAccessibilityIdentifier("Pull.URL")
+        remoteBranchCombo.setAccessibilityIdentifier("Pull.RemoteBranch")
         remoteCombo.delegate = self
         remoteCombo.target = self
         remoteCombo.action = #selector(remoteChanged)
@@ -370,7 +373,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         return stack
     }
 
-    private func populateRemotes(selecting requested: String? = nil) {
+    private func populateRemotes(selecting requested: String? = nil, keepingInput: Bool = false) {
         let previous = requested ?? remoteCombo.stringValue
         remoteCombo.removeAllItems()
         remoteCombo.addItem(withObjectValue: "[ All ]")
@@ -383,7 +386,11 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         urlCombo.removeAllItems()
         settings.remoteRepositoryHistory.forEach { urlCombo.addItem(withObjectValue: $0) }
         context.remotes.map(\.fetchURL).filter { !$0.isEmpty }.forEach { urlCombo.addItem(withObjectValue: $0) }
-        updateRemoteURL(resetRemoteBranch: true)
+        if keepingInput, urlChoice.state == .on {
+            populateURLBranches()
+        } else {
+            updateRemoteURL(resetRemoteBranch: !keepingInput || remoteCombo.stringValue != requested)
+        }
     }
 
     private func applyInitialAction() {
@@ -413,7 +420,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
                 guard !Task.isCancelled else { operationTask = nil; return }
                 let selectedRemote = remoteCombo.stringValue
                 context = refreshedContext
-                populateRemotes(selecting: selectedRemote)
+                populateRemotes(selecting: selectedRemote, keepingInput: true)
                 pullState = state
                 unshallow.isHidden = !state.isShallow
                 conflictsButton.isEnabled = !state.conflictedPaths.isEmpty || state.rebaseInProgress || state.mergeInProgress
@@ -448,7 +455,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         let all = name == "[ All ]"
         mergeMode.isEnabled = !all
         rebaseMode.isEnabled = !all
-        if all { setMode(.fetch, resetLocal: true) }
+        if all { setMode(.fetch, resetLocal: resetRemoteBranch) }
         populateRemoteBranches(preserveSelection: !resetRemoteBranch)
         loadAdvertisedRemoteBranches()
         updateEnabledState()
@@ -471,8 +478,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         }.filter { $0 != "HEAD" } ?? []
         let names = Array(Set(advertised ?? cached)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         names.forEach { remoteBranchCombo.addItem(withObjectValue: $0) }
-        if !selected.isEmpty, names.contains(selected) { remoteBranchCombo.stringValue = selected }
-        else { remoteBranchCombo.stringValue = "" }
+        remoteBranchCombo.stringValue = selected
     }
 
     private func loadAdvertisedRemoteBranches() {
@@ -601,15 +607,17 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         operationTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { operationTask = nil }
-            guard let prepared = await prepare(request) else { return }
+            let prepared: RepositoryPullRequest
+            switch await prepare(request) {
+            case .proceed(let value): prepared = value
+            case .stayOpen: return
+            case .close: window.performClose(nil); return
+            }
             persistExecutionChoices(prepared)
             scriptHooks?.begin()
             defer { scriptHooks?.end() }
-            let hooks = scriptHooks
-            let process = await PullProcessDialog.run(request: prepared, source: source, parent: window, beforeExecution: {
-                if prepared.mode != .fetch, await hooks?.run(.beforePull) == false { throw CancellationError() }
-                guard await hooks?.run(.beforeFetch) != false else { throw CancellationError() }
-            })
+            guard await PullProcessDialog.runBeforeScripts(for: prepared, scriptHooks: scriptHooks) else { return }
+            let process = await PullProcessDialog.run(request: prepared, source: source, parent: window)
             switch process {
             case .success(let result):
                 onRepositoryChanged(result.selectedCommitID)
@@ -652,30 +660,22 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         }
     }
 
-    private func prepare(_ original: RepositoryPullRequest) async -> RepositoryPullRequest? {
-        guard let state = pullState else { return original }
+    private enum Preparation {
+        case proceed(RepositoryPullRequest)
+        case stayOpen
+        case close
+    }
+
+    private func prepare(_ original: RepositoryPullRequest) async -> Preparation {
+        guard let state = pullState else { return .proceed(original) }
         var localBranch = original.localBranch?.trimmingCharacters(in: .whitespacesAndNewlines)
         var remoteBranch = original.remoteBranch?.trimmingCharacters(in: .whitespacesAndNewlines)
         if localBranch?.isEmpty == true { localBranch = nil }
         if remoteBranch?.isEmpty == true { remoteBranch = nil }
 
-        if executeImmediately,
-           initialAction == .fetchPruneAll,
-           settings.pullPreferences.confirmFetchAndPruneAll {
-            let alert = MutationDialogs.question(
-                "Prune remote branches from \(original.source == .allRemotes ? "[ All ]" : original.source.commandValue)",
-                "Warning! The fetch with prune will remove all the remote-tracking references which no longer exist on remotes. Do you want to proceed?"
-            )
-            alert.alertStyle = .informational
-            alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = MutationDialogs.dontShowAgain
-            let confirmed = await begin(alert) == .alertFirstButtonReturn
-            if alert.suppressionButton?.state == .on {
-                var preferences = settings.pullPreferences
-                preferences.confirmFetchAndPruneAll = false
-                settings.savePullPreferences(preferences)
-            }
-            guard confirmed else { return nil }
+        if executeImmediately, initialAction == .fetchPruneAll, let window = view.window {
+            let source = original.source == .allRemotes ? "[ All ]" : original.source.commandValue
+            guard await PullProcessDialog.confirmFetchAndPrune(from: source, window: window) else { return .close }
         }
 
         if original.mode == .rebase,
@@ -684,7 +684,11 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             let alert = MutationDialogs.question(
                 "Rebase merge commit?", "The current commit is a merge.\nAre you sure you want to rebase this merge?", defaultNo: true)
             alert.addButton(withTitle: "Cancel")
-            guard await begin(alert) == .alertFirstButtonReturn else { return nil }
+            switch await begin(alert) {
+            case .alertFirstButtonReturn: break
+            case .alertSecondButtonReturn: return .stayOpen
+            default: return .close
+            }
         }
 
         if original.mode != .fetch,
@@ -699,7 +703,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             alert.addButton(withTitle: "Continue")
             switch await begin(alert) {
             case .alertSecondButtonReturn:
-                guard await checkoutBranchForDetachedHead() else { return nil }
+                guard await checkoutBranchForDetachedHead() else { return .close }
                 let refreshed = try? await source.loadPullState()
                 pullState = refreshed
                 localBranch = refreshed?.currentBranch
@@ -707,21 +711,19 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             case .alertThirdButtonReturn:
                 break
             default:
-                return nil
+                return .close
             }
         }
+        if pullState?.isDetached == true { localBranch = nil }
 
-        if case .remote(let remote) = original.source,
+        let remote = original.source.commandValue
+        if original.source != .allRemotes,
            remoteBranch == nil,
            let localBranch,
            !localBranch.isEmpty {
             if original.mode == .fetch, localBranch == state.currentBranch {
                 self.localBranchField.stringValue = ""
-                return copy(
-                    original,
-                    localBranch: nil,
-                    remoteBranch: nil
-                )
+                return .proceed(copy(original, localBranch: nil, remoteBranch: nil))
             }
             let configuredRemote = state.configuredRemote?.trimmingCharacters(in: .whitespacesAndNewlines)
             let shouldDeriveRemoteBranch = original.mode == .fetch
@@ -735,16 +737,12 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
                     : "You asked to pull from the remote '\(remote)',\nbut did not specify a remote branch.\nBecause this is not the default configured remote for your local branch,\nyou must specify a remote branch."
                 alert.addButton(withTitle: "\(verb) from \(remote)/\(localBranch)")
                 alert.addButton(withTitle: "Cancel")
-                guard await begin(alert) == .alertFirstButtonReturn else { return nil }
+                guard await begin(alert) == .alertFirstButtonReturn else { return .stayOpen }
                 remoteBranch = localBranch
             }
         }
 
-        return copy(
-            original,
-            localBranch: localBranch,
-            remoteBranch: remoteBranch
-        )
+        return .proceed(copy(original, localBranch: localBranch, remoteBranch: remoteBranch))
     }
 
     private func copy(
@@ -1042,27 +1040,42 @@ enum PullProcessDialog {
         request: RepositoryPullRequest,
         source: any RepositoryPullingDataSource,
         parent: NSWindow,
-        beforeExecution: @escaping @Sendable () async throws -> Void = {},
         scriptHooks: ApplicationScriptHooks? = nil
     ) async -> Result<RepositoryPullResult, Error>? {
         scriptHooks?.begin()
         defer { scriptHooks?.end() }
+        guard await runBeforeScripts(for: request, scriptHooks: scriptHooks) else { return nil }
         let title = request.mode == .fetch ? "Fetch" : "Pull"
         let initialStatus = request.mode == .fetch
             ? "Fetching…"
             : (request.mode == .rebase ? "Pulling with rebase…" : "Pulling with merge…")
         let result = await run(title: title, initialStatus: initialStatus, parent: parent) { output in
-            try await source.performPull(request, beforeExecution: {
-                try await beforeExecution()
-                if request.mode != .fetch, await scriptHooks?.run(.beforePull) == false { throw CancellationError() }
-                guard await scriptHooks?.run(.beforeFetch) != false else { throw CancellationError() }
-            }, output: output)
+            try await source.performPull(request, output: output)
         }
         if case .success(let value) = result, value.outcome == .completed {
             _ = await scriptHooks?.run(.afterFetch)
             if request.mode != .fetch { _ = await scriptHooks?.run(.afterPull) }
         }
         return result
+    }
+
+    static func runBeforeScripts(for request: RepositoryPullRequest, scriptHooks: ApplicationScriptHooks?) async -> Bool {
+        if request.mode != .fetch, await scriptHooks?.run(.beforePull) == false { return false }
+        return await scriptHooks?.run(.beforeFetch) != false
+    }
+
+    static func confirmFetchAndPrune(from source: String, window: NSWindow) async -> Bool {
+        let settings = AppSettingsStore.shared
+        let alert = MutationDialogs.question(
+            "Prune remote branches from \(source)",
+            "Warning! The fetch with prune will remove all the remote-tracking references which no longer exist on remotes. Do you want to proceed?"
+        )
+        alert.alertStyle = .informational
+        return await MutationDialogs.confirmSuppressible(alert, window: window, isSuppressed: !settings.pullPreferences.confirmFetchAndPruneAll) {
+            var preferences = settings.pullPreferences
+            preferences.confirmFetchAndPruneAll = false
+            settings.savePullPreferences(preferences)
+        }
     }
 
     static func runPrune(

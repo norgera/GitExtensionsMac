@@ -2378,6 +2378,9 @@ final class GitUICommands {
               let source = repositoryModule as? any RepositoryPullingDataSource else { return }
         Task { @MainActor [weak self, weak browser, weak window] in
             guard let self, let browser, let window else { return }
+            if prune {
+                guard await PullProcessDialog.confirmFetchAndPrune(from: remote, window: window) else { return }
+            }
             scriptHooks.begin()
             defer { scriptHooks.end() }
             let processResult = await PullProcessDialog.run(

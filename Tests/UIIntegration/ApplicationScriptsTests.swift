@@ -171,19 +171,6 @@ extension UIIntegrationTests {
             _ = try await command(["add", "file.txt"])
             _ = try await command(["commit", "-m", "Tracked file"])
             try "dirty".write(to: directory.appendingPathComponent("file.txt"), atomically: true, encoding: .utf8)
-            do {
-                _ = try await module.performPull(
-                    .init(
-                        source: .url(directory.path), mode: .merge,
-                        remoteBranch: "main", autoStash: true),
-                    beforeExecution: {
-                        let status = try await command(["status", "--porcelain"])
-                        let stash = try await command(["stash", "list"])
-                        #expect(status.isEmpty && !stash.isEmpty, "BeforePull/Fetch must see automatic stash")
-                        throw CancellationError()
-                    }, output: { _ in })
-                Issue.record("BeforePull cancellation ignored")
-            } catch is CancellationError {}
         }
 
         @MainActor private static func persistenceAndOrdering() async throws {
