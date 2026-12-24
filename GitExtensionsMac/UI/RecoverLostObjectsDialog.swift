@@ -155,6 +155,7 @@ final class RecoverLostObjectsWindowController: NSWindowController, NSWindowDele
         table.menu = menu
         let scroll = NSScrollView()
         scroll.documentView = table
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder

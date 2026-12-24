@@ -264,6 +264,7 @@ final class ErrorReportWindow: NSWindowController, NSWindowDelegate, NSOutlineVi
         tree.outlineTableColumn = treeColumn; tree.headerView = nil; tree.dataSource = self; tree.delegate = self
         tree.identifier = NSUserInterfaceItemIdentifier("ErrorReport.ExceptionTree")
         let treeScroll = NSScrollView(); treeScroll.documentView = tree; treeScroll.hasVerticalScroller = true
+        treeScroll.autohidesScrollers = true
         for (id, width) in [("Property", 101.0), ("Information", 350.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id)); column.title = id; column.width = width
             properties.addTableColumn(column)
@@ -271,6 +272,7 @@ final class ErrorReportWindow: NSWindowController, NSWindowDelegate, NSOutlineVi
         properties.dataSource = self; properties.delegate = self; properties.target = self; properties.doubleAction = #selector(openProperty)
         properties.identifier = NSUserInterfaceItemIdentifier("ErrorReport.ExceptionProperties")
         let propertyScroll = NSScrollView(); propertyScroll.documentView = properties; propertyScroll.hasVerticalScroller = true; propertyScroll.hasHorizontalScroller = true
+        propertyScroll.autohidesScrollers = true
         split.addArrangedSubview(treeScroll); split.addArrangedSubview(propertyScroll)
         treeScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 135).isActive = true
         return split

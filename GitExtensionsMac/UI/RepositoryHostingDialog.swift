@@ -451,6 +451,7 @@ private final class HostingProcessViewController: NSViewController, NSWindowDele
         outputView.isEditable = false; outputView.isVerticallyResizable = true; outputView.autoresizingMask = [.width, .height]
         outputView.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))
         let scroll = NSScrollView(); scroll.documentView = outputView; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder
+        scroll.autohidesScrollers = true
         keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
         keepOpen.isHidden = !useDialogSettings
         keepOpen.target = self; keepOpen.action = #selector(keepOpenChanged)
@@ -513,7 +514,7 @@ private final class HostingProcessViewController: NSViewController, NSWindowDele
 
 private func label(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
 private func scrolled(_ view: NSView) -> NSScrollView {
-    let scroll = NSScrollView(); scroll.documentView = view; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder; return scroll
+    let scroll = NSScrollView(); scroll.documentView = view; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.borderType = .bezelBorder; return scroll
 }
 private func textView() -> NSTextView {
     let view = NSTextView(); view.isRichText = false; view.isVerticallyResizable = true; view.isHorizontallyResizable = false

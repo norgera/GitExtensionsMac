@@ -96,6 +96,7 @@ final class CommitDetailViewController: NSViewController, NSTextViewDelegate {
             stackBottom
         ])
         scrollView.documentView = documentView
+        scrollView.autohidesScrollers = true
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.borderType = .noBorder

@@ -528,6 +528,7 @@ final class HotkeysSettingsEditor: NSView, NSTableViewDataSource, NSTableViewDel
             table.setAccessibilityIdentifier(id)
             let scroll = NSScrollView()
             scroll.documentView = table
+            scroll.autohidesScrollers = true
             scroll.hasVerticalScroller = true
             scroll.hasHorizontalScroller = true
             scroll.borderType = .bezelBorder

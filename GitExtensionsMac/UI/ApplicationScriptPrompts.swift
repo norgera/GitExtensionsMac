@@ -176,6 +176,7 @@ final class ScriptChoiceWindow: NSWindowController, NSTableViewDataSource, NSTab
         table.target = self; table.doubleAction = #selector(acceptChoice)
         table.identifier = NSUserInterfaceItemIdentifier("Script.Choices")
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         let root = NSStackView(); root.orientation = .vertical; root.spacing = 4
         root.edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 4, right: 2)
         panel.contentView = root; root.addArrangedSubview(scroll)

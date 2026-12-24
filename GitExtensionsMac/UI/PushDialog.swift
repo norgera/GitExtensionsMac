@@ -407,6 +407,7 @@ private final class PushDialogViewController: NSViewController,
         branchTable.headerView = header
         let scroll = NSScrollView()
         scroll.documentView = branchTable
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder
@@ -1736,6 +1737,7 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
         outputView.textContainer?.widthTracksTextView = false
         let scroll = NSScrollView()
         scroll.documentView = outputView
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder

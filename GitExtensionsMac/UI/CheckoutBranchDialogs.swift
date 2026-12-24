@@ -1028,6 +1028,7 @@ final class MultipleBranchSelectionViewController:
         table.dataSource = self
         let scroll = NSScrollView()
         scroll.documentView = table
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         let ok = NSButton(title: "OK", target: self, action: #selector(accept))

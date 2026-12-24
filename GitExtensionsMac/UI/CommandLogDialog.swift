@@ -83,6 +83,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         }
         table.allowsEmptySelection = false
         list.documentView = table
+        list.autohidesScrollers = true
         let output = NSScrollView(frame: NSRect(x: 0, y: 0, width: 643, height: 130))
         output.hasVerticalScroller = true; output.hasHorizontalScroller = true
         detail.isEditable = false
@@ -95,6 +96,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         detail.autoresizingMask = [.width]
         detail.textContainer?.widthTracksTextView = true
         output.documentView = detail
+        output.autohidesScrollers = true
         detail.setWordWrap(true)
         split.addArrangedSubview(list); split.addArrangedSubview(output)
         let logTab = NSTabViewItem(identifier: "log"); logTab.label = "Command log"; logTab.view = split
@@ -109,6 +111,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         cacheTable.shortcutKeys = ["l"]
         cacheTable.shortcut = { [weak self] _ in self?.clearCache() }
         cacheList.documentView = cacheTable
+        cacheList.autohidesScrollers = true
         let cacheOutput = NSScrollView(frame: NSRect(x: 0, y: 0, width: 643, height: 231))
         cacheOutput.hasVerticalScroller = true; cacheOutput.hasHorizontalScroller = true
         cacheDetail.isEditable = false; cacheDetail.isRichText = false
@@ -119,6 +122,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         cacheDetail.font = AppSettingsStore.shared.monospaceFont; cacheDetail.isVerticallyResizable = true
         cacheDetail.autoresizingMask = [.width]; cacheDetail.textContainer?.widthTracksTextView = true
         cacheOutput.documentView = cacheDetail; cacheDetail.setWordWrap(true)
+        cacheOutput.autohidesScrollers = true
         cacheSplit.addArrangedSubview(cacheList); cacheSplit.addArrangedSubview(cacheOutput)
         let cacheTab = NSTabViewItem(identifier: "cache"); cacheTab.label = "Command cache"; cacheTab.view = cacheSplit
         tabs.addTabViewItem(logTab); tabs.addTabViewItem(cacheTab); tabs.delegate = self
@@ -196,7 +200,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         if !entries.isEmpty {
             let row = followsTail ? entries.count - 1 : entries.firstIndex { $0.id == selected } ?? 0
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            if followsTail { table.scrollRowToVisible(row) }
+            if followsTail { window?.layoutIfNeeded(); table.scrollRowToVisible(row) }
         }
         updateDetail()
     }
@@ -223,7 +227,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         if !cachedEntries.isEmpty {
             let row = followsTail ? cachedEntries.count - 1 : min(max(0, selected), cachedEntries.count - 1)
             cacheTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            if followsTail { cacheTable.scrollRowToVisible(row) }
+            if followsTail { window?.layoutIfNeeded(); cacheTable.scrollRowToVisible(row) }
             updateCacheDetail()
         }
     }

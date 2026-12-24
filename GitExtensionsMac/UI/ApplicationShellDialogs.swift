@@ -298,6 +298,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         outlineView.setAccessibilityIdentifier("SettingsTree")
         let sidebar = NSScrollView()
         sidebar.documentView = outlineView
+        sidebar.autohidesScrollers = true
         sidebar.hasVerticalScroller = true
         sidebar.borderType = .bezelBorder
         searchField.placeholderString = "Type to find"
@@ -326,6 +327,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         document.addSubview(content)
         let contentScroll = NSScrollView(frame: NSRect(x: sidebarWidth + 1, y: 0, width: contentMinimumWidth, height: paneHeight))
         contentScroll.documentView = document
+        contentScroll.autohidesScrollers = true
         contentScroll.hasVerticalScroller = true
         contentScroll.borderType = .bezelBorder
         content.translatesAutoresizingMaskIntoConstraints = false
@@ -2237,6 +2239,7 @@ final class FontChooserViewController: NSViewController, NSTableViewDataSource, 
         familyTable.setAccessibilityIdentifier("FontChooser.Families")
         let scroll = NSScrollView()
         scroll.documentView = familyTable
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         scroll.widthAnchor.constraint(equalToConstant: 220).isActive = true

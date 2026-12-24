@@ -205,6 +205,7 @@ private final class ManageWorktreesViewController: NSViewController, NSTableView
         table.allowsMultipleSelection = false; table.target = self; table.doubleAction = #selector(openSelected)
         table.onReturn = { [weak self] in self?.openSelected() }
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
         for (button, action) in [(create, #selector(createWorktree)), (prune, #selector(pruneWorktrees)), (delete, #selector(deleteSelected)), (open, #selector(openSelected))] { button.target = self; button.action = action }
         let tableSpacer = NSView(); tableSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let tableActions = NSStackView(views: [tableSpacer, delete, open]); tableActions.spacing = 8

@@ -295,6 +295,7 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
         grid.beginIncrementalLoad(preferredCommitID: selected); grid.showLoading(spinner: true)
         readTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            grid.focusRevisionList()
             do {
                 if let reader { await reader.cancel() }
                 let request = try await history.fileHistoryReadRequest()

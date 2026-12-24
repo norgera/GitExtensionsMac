@@ -243,6 +243,7 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         messageView.textContainerInset = NSSize(width: 4, height: 4)
         let messageScroll = NSScrollView()
         messageScroll.documentView = messageView
+        messageScroll.autohidesScrollers = true
         messageScroll.hasVerticalScroller = true
         messageScroll.borderType = .noBorder
         messageScroll.drawsBackground = true

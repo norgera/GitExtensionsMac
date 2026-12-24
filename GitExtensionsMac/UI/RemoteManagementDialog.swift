@@ -201,6 +201,7 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         outline.dataSource = self
         let scroll = NSScrollView()
         scroll.documentView = outline
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
 
@@ -320,6 +321,7 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         trackingTable.dataSource = self
         let scroll = NSScrollView()
         scroll.documentView = trackingTable
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder

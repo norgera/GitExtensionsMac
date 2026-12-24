@@ -1708,6 +1708,7 @@ enum FileSearchWindow {
             table.doubleAction = #selector(choose)
             table.target = self
             scroll.documentView = table
+            scroll.autohidesScrollers = true
             scroll.hasVerticalScroller = true
             scroll.borderType = .bezelBorder
             for view in [label, field, scroll] as [NSView] {

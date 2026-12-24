@@ -215,6 +215,24 @@ extension UIIntegrationTests {
             #expect(tabs.selectedTabViewItem?.label == "Command log")
         }
 
+        @Test("The log opens on its newest entry") @MainActor private static func opensOnNewestEntry() async throws {
+            let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            for _ in 0..<40 {
+                CommandLog.shared.finish(
+                    CommandLog.shared.start(GitCommand(arguments: ["--version"], accessesRemote: false, changesRepositoryState: false), directory: directory))
+            }
+            let controller = CommandLogWindowController()
+            let window = try #require(controller.window)
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            let table = try #require(views(window.contentView!).compactMap { $0 as? NSTableView }.first { $0.accessibilityIdentifier() == "CommandLog.Table" })
+            window.layoutIfNeeded()
+            let visible = try #require(table.enclosingScrollView).documentVisibleRect
+            #expect(table.numberOfRows >= 40 && table.selectedRow == table.numberOfRows - 1)
+            #expect(visible.maxY >= table.rect(ofRow: table.selectedRow).maxY - 1, "the newest entry is in view: \(visible), \(table.rect(ofRow: table.selectedRow))")
+        }
+
         @Test("Log entries read as in upstream") private static func entryText() throws {
             let started = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 4, hour: 5, minute: 6, second: 7)))
             var entry = CommandLogEntry(

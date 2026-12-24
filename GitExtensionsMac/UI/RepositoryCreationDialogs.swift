@@ -584,6 +584,7 @@ private final class RepositoryCreationProcessViewController: NSViewController, N
         outputView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         outputView.textContainer?.widthTracksTextView = false
         let scroll = NSScrollView(); scroll.documentView = outputView; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.borderType = .bezelBorder
+        scroll.autohidesScrollers = true
         keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
         keepOpen.target = self; keepOpen.action = #selector(keepOpenChanged)
         abortButton.target = self; abortButton.action = #selector(abort)

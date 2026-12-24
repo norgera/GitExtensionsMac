@@ -83,6 +83,7 @@ private final class SubmoduleProcessViewController: NSViewController, NSWindowDe
         output.textContainer?.widthTracksTextView = false
         output.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         let scroll = NSScrollView(); scroll.documentView = output; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
         progress.style = .bar; progress.isIndeterminate = true
         keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
         keepOpen.target = self; keepOpen.action = #selector(keepOpenChanged)
@@ -352,6 +353,7 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
         table.dataSource = self; table.delegate = self
         table.allowsMultipleSelection = false; table.rowSizeStyle = .medium
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
         output.isSelectable = true; output.maximumNumberOfLines = 4
         let actions: [(String, Selector)] = [("Add submodule", #selector(add)), ("Update", #selector(update)), ("Synchronize", #selector(synchronize)), ("Pull", #selector(pull)), ("Remove", #selector(remove))]
         buttons = actions.map { $0.0 == "Pull" ? NSButton(title: $0.0, target: self, action: $0.1) : LeadingImageButton(title: $0.0, target: self, action: $0.1) }

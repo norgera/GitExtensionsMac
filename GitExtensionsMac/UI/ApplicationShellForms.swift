@@ -123,6 +123,7 @@ final class RecentRepositoriesSettingsDialog: NSViewController, NSTableViewDataS
             table.menu = menu
             let scroll = NSScrollView()
             scroll.documentView = table
+            scroll.autohidesScrollers = true
             scroll.hasVerticalScroller = true
             scroll.hasHorizontalScroller = true
             scroll.borderType = .bezelBorder
@@ -822,6 +823,7 @@ final class AvailableEncodingsDialog: NSViewController, NSTableViewDataSource, N
             table.setAccessibilityIdentifier(identifier)
             let scroll = NSScrollView()
             scroll.documentView = table
+            scroll.autohidesScrollers = true
             scroll.hasVerticalScroller = true
             scroll.borderType = .bezelBorder
             return scroll

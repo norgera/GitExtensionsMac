@@ -319,6 +319,7 @@ private final class MergeDialogViewController: NSViewController, NSWindowDelegat
         mergeMessage.isAutomaticDashSubstitutionEnabled = false
         let messageScroll = NSScrollView()
         messageScroll.documentView = mergeMessage
+        messageScroll.autohidesScrollers = true
         messageScroll.hasVerticalScroller = true
         messageScroll.borderType = .bezelBorder
         messageScroll.translatesAutoresizingMaskIntoConstraints = false
@@ -714,6 +715,7 @@ private final class MergeTargetSelectionViewController: NSViewController, NSWind
         ])
         let scroll = NSScrollView()
         scroll.documentView = document
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder
@@ -837,6 +839,7 @@ private final class MergeProcessViewController: NSViewController, NSWindowDelega
         outputView.textContainer?.widthTracksTextView = false
         let scroll = NSScrollView()
         scroll.documentView = outputView
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder

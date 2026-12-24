@@ -361,6 +361,7 @@ final class UserRepositoriesListViewController: NSViewController, NSCollectionVi
         repositoryMenu.delegate = self
         let scroll = NSScrollView()
         scroll.documentView = collectionView
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false

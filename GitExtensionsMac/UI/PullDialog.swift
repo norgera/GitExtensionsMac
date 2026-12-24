@@ -153,6 +153,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         document.addSubview(form)
         let scroll = NSScrollView()
         scroll.documentView = document
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -1177,6 +1178,7 @@ private final class PullProcessViewController: NSViewController, NSWindowDelegat
         outputView.textContainer?.widthTracksTextView = false
         let scroll = NSScrollView()
         scroll.documentView = outputView; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.borderType = .bezelBorder
+        scroll.autohidesScrollers = true
         keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
         keepOpen.target = self; keepOpen.action = #selector(keepOpenChanged)
         abortButton.target = self; abortButton.action = #selector(abort)

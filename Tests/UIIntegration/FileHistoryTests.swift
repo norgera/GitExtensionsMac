@@ -319,6 +319,8 @@ extension UIIntegrationTests {
             window.controller.selectTab("diff")
             try await wait("actual merge parent") { window.controller.shownItem?.first == .object(firstParent) }
             #expect(window.controller.shownItem?.second == .object(merge), "merge comparison target")
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            #expect(window.window?.firstResponder === views(window.controller.grid.view).compactMap { $0 as? NSTableView }.first, "the commit list has the keyboard")
         }
         @Test("Opening with HEAD filtered out selects its nearest listed ancestor") private static func filteredHeadSelectsAncestor() async throws {
             let fixture = try FileStatusFixture.make()

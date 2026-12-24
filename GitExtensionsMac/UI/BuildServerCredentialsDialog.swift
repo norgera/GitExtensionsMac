@@ -145,6 +145,7 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
         tree.headerView = nil; tree.delegate = self; tree.dataSource = self
         tree.target = self; tree.doubleAction = #selector(accept)
         let scroll = NSScrollView(); scroll.documentView = tree; scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 320).isActive = true
         root.addArrangedSubview(scroll); root.addArrangedSubview(status)

@@ -290,6 +290,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         table.dataSource = self
         table.target = self; table.doubleAction = #selector(showPatchDetails)
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.borderType = .bezelBorder
+        scroll.autohidesScrollers = true
 
         addFilesButton.target = self; addFilesButton.action = #selector(addFiles)
         commitButton.target = self; commitButton.action = #selector(openCommit)
@@ -914,6 +915,7 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
         mergeButton.menu = contextMenu
         let scroll = NSScrollView()
         scroll.documentView = table
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder

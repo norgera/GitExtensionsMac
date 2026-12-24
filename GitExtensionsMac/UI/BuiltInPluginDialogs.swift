@@ -133,6 +133,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
         table.usesAlternatingRowBackgroundColors = true
         let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
         scroll.documentView = table; scroll.borderType = .bezelBorder; stack.addArrangedSubview(scroll)
+        scroll.autohidesScrollers = true
         scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
     }
@@ -142,6 +143,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
         output.autoresizingMask = [.width]; output.textContainer?.widthTracksTextView = true
         output.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         scroll.documentView = output; scroll.borderType = .bezelBorder; stack.addArrangedSubview(scroll)
+        scroll.autohidesScrollers = true
         scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
         scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
     }
@@ -548,6 +550,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             let legend = NSTextView(); legend.isEditable = false; legend.isSelectable = true; legend.drawsBackground = false
             legend.string = page.lines.joined(separator: "\n")
             let legendScroll = NSScrollView(); legendScroll.documentView = legend; legendScroll.hasVerticalScroller = true; legendScroll.drawsBackground = false
+            legendScroll.autohidesScrollers = true
             legend.autoresizingMask = [.width]; legend.textContainer?.widthTracksTextView = true
             let pie = BuiltInStatisticsChart(values: page.slices)
             let inner = NSSplitView(); inner.isVertical = true; inner.dividerStyle = .thin

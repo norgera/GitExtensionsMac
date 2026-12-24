@@ -290,6 +290,7 @@ final class RevisionLinksSettingsEditor: NSView, NSTableViewDataSource, NSTableV
         categories.setAccessibilityIdentifier("RevisionLinks.Categories")
         let scroll = NSScrollView()
         scroll.documentView = categories
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         addButton.target = self
@@ -483,6 +484,7 @@ final class RevisionLinksSettingsEditor: NSView, NSTableViewDataSource, NSTableV
         links.reloadData()
         let scroll = NSScrollView()
         scroll.documentView = links
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder

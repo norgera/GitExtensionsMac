@@ -1012,6 +1012,7 @@ final class AddToGitIgnoreWindowController: NSWindowController, NSTableViewDataS
         preview.setAccessibilityIdentifier("AddToGitIgnore.Preview")
         let scroll = NSScrollView()
         scroll.documentView = preview
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
 

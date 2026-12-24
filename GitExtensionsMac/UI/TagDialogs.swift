@@ -68,6 +68,7 @@ enum TagDialogs {
         message.string = initial.message
         let messageScroll = NSScrollView()
         messageScroll.documentView = message
+        messageScroll.autohidesScrollers = true
         messageScroll.hasVerticalScroller = true
         messageScroll.borderType = .bezelBorder
         messageScroll.widthAnchor.constraint(equalToConstant: 330).isActive = true

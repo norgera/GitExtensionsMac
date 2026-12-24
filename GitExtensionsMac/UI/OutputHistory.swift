@@ -39,6 +39,7 @@ final class OutputHistoryViewController: NSViewController {
         textView.textContainerInset = NSSize(width: 6, height: 6)
         textView.onClear = { [weak self] in self?.journal.clearOutputHistory() }
         scroll.documentView = textView
+        scroll.autohidesScrollers = true
         view = scroll
         observer = journal.observeOutputHistory { [weak self] in Task { @MainActor in self?.reload() } }
         preferencesObserver = NotificationCenter.default.addObserver(forName: .appPreferencesDidChange, object: nil, queue: .main) { [weak self] _ in

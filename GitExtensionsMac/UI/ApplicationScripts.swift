@@ -209,6 +209,7 @@ final class ScriptsSettingsEditor: NSView, NSTableViewDataSource, NSTableViewDel
         table.setAccessibilityIdentifier("Scripts.List")
         let list = NSScrollView()
         list.documentView = table; list.hasVerticalScroller = true; list.borderType = .bezelBorder
+        list.autohidesScrollers = true
 
         let buttons: [(NSButton, String, String, Selector)] = [
             (addButton, "RemoteAdd", "Add", #selector(add)), (deleteButton, "RemoteDelete", "Delete", #selector(deleteScript)),
@@ -592,6 +593,7 @@ final class ScriptArgumentsHelpWindow: NSWindowController, NSWindowDelegate {
         textView.setAccessibilityIdentifier("Scripts.ArgumentsHelp.Text")
         let scroll = NSScrollView()
         scroll.documentView = textView
+        scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
         panel.contentView = scroll
