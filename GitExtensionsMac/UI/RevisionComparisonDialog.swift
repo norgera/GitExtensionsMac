@@ -99,7 +99,7 @@ final class RevisionPairViewController: NSViewController {
         func endpoint(_ title: String, _ label: NSTextField, first: Bool) -> NSBox {
             label.lineBreakMode = .byTruncatingMiddle
             label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            label.setContentHuggingPriority(.required, for: .horizontal)
             let branch = NSButton(title: "", target: self, action: #selector(pickBranch(_:)))
             branch.image = AppKitFactory.resourceImage("BranchCheckout"); branch.toolTip = "Select another branch"; branch.tag = first ? 0 : 1
             let commit = NSButton(title: "", target: self, action: #selector(pickCommit(_:)))
@@ -111,19 +111,25 @@ final class RevisionPairViewController: NSViewController {
                 button.heightAnchor.constraint(equalToConstant: 22).isActive = true
             }
             commit.toolTip = "Select another commit"; commit.tag = first ? 0 : 1
-            let row = NSStackView(views: [label, branch, commit]); row.spacing = 5; row.distribution = .fill
+            label.widthAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
+            let row = NSStackView(views: [label, branch, commit]); row.spacing = 6; row.distribution = .fill
             row.translatesAutoresizingMaskIntoConstraints = false
             let box = NSBox(); box.title = title; box.translatesAutoresizingMaskIntoConstraints = false
             box.contentView?.addSubview(row)
             if let content = box.contentView {
                 NSLayoutConstraint.activate([row.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 5),
-                    row.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -5),
+                    row.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -5),
                     row.topAnchor.constraint(equalTo: content.topAnchor, constant: 3), row.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -3)])
             }
             return box
         }
-        firstText.textColor = .systemRed; secondText.textColor = .systemGreen
-        let swap = NSButton(title: "⇄", target: self, action: #selector(swapClicked)); swap.toolTip = "Swap BASE and Compare commits"
+        for (label, color, fallback) in [(firstText, "AnsiTerminalRedBackNormal", NSColor.systemRed), (secondText, "AnsiTerminalGreenBackNormal", NSColor.systemGreen)] {
+            label.textColor = .labelColor
+            label.drawsBackground = true
+            label.backgroundColor = ApplicationColors.color(color, fallback: fallback.withAlphaComponent(0.13))
+        }
+        let swap = NSButton(title: "", target: self, action: #selector(swapClicked)); swap.toolTip = "Swap BASE and Compare commits"
+        swap.image = AppKitFactory.resourceImage("Renamed"); swap.imagePosition = .imageOnly
         let a = endpoint("BASE", firstText, first: true), b = endpoint("Compare", secondText, first: false)
         let endpoints = NSStackView(views: [a, swap, b]); endpoints.translatesAutoresizingMaskIntoConstraints = false
         endpoints.distribution = .fill; endpoints.spacing = 8

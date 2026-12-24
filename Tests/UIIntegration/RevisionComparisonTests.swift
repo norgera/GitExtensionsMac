@@ -148,6 +148,19 @@ extension UIIntegrationTests {
             #expect(
                 pickers.count == 4 && pickers.allSatisfy { $0.title.isEmpty && $0.imagePosition == .imageOnly },
                 "endpoint branch/commit pickers use source image-only controls")
+            window.window?.contentView?.layoutSubtreeIfNeeded()
+            let endpointLabels = descendants(pair.view).compactMap { $0 as? NSTextField }.filter { $0.toolTip == topic.id.description || $0.toolTip == main.id.description }
+            #expect(
+                endpointLabels.count == 2 && endpointLabels.allSatisfy { $0.drawsBackground && $0.textColor == .labelColor && $0.frame.width >= 200 },
+                "endpoint names have FormDiff's coloured backgrounds and minimum width")
+            for label in endpointLabels {
+                let picker = pickers.first { $0.superview === label.superview && $0.tag == 0 || $0.superview === label.superview && $0.tag == 1 }
+                #expect(abs((picker?.frame.minX ?? 0) - label.frame.maxX - 6) <= 1, "pickers follow the name: \(picker?.frame ?? .zero) \(label.frame)")
+            }
+            #expect(
+                descendants(pair.view).contains { ($0 as? NSButton)?.toolTip == "Swap BASE and Compare commits" && ($0 as? NSButton)?.imagePosition == .imageOnly },
+                "swap uses its icon")
+            #expect(abs((pair.diff.dividerPosition ?? 0) - 345) <= 1, "file list width as FormDiff: \(pair.diff.dividerPosition ?? 0)")
             #expect(
                 !pair.diff.filesController.canUseFindInCommitFilesGitGrep && !pair.diff.filesController.canAutoRefresh,
                 "FormDiff preserves source standalone file-list capabilities")
