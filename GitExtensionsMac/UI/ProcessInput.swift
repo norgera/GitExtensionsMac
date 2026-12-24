@@ -22,6 +22,15 @@ final class ProcessOutputWriter {
         self.textView = textView
     }
 
+    static func wrapLines(in textView: NSTextView) {
+        textView.minSize = .zero
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+    }
+
     func write(_ text: String, color: NSColor = .textColor) {
         guard let storage = textView.textStorage else { return }
         let attributes: [NSAttributedString.Key: Any] = [

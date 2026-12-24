@@ -79,10 +79,8 @@ private final class SubmoduleProcessViewController: NSViewController, NSWindowDe
     override func loadView() {
         let root = NSView()
         output.isEditable = false; output.isSelectable = true; output.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))
-        output.isHorizontallyResizable = true; output.isVerticallyResizable = true
-        output.textContainer?.widthTracksTextView = false
-        output.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        let scroll = NSScrollView(); scroll.documentView = output; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
+        ProcessOutputWriter.wrapLines(in: output)
+        let scroll = NSScrollView(); scroll.documentView = output; scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         progress.style = .bar; progress.isIndeterminate = true
         keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
@@ -512,9 +510,16 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
         guard !busy, let owner = view.window else { return }; busy = true; selectionChanged(); showMessage("")
         operation = Task { @MainActor in
             let source = self.source
-            let result = await SubmoduleDialogs.run(title: "Submodules", owner: owner) { output in try await source.performSubmoduleAction(action, output: output) }
-            if result.changed { changed() }
-            showMessage(result.succeeded ? "" : result.output)
+            if case .remove = action {
+                do {
+                    let result = try await source.performSubmoduleAction(action, output: { _ in })
+                    if result.changed { changed() }
+                    showMessage(result.succeeded ? "" : result.output)
+                } catch { showMessage(error.localizedDescription) }
+            } else {
+                let result = await SubmoduleDialogs.run(title: "Submodules", owner: owner) { output in try await source.performSubmoduleAction(action, output: output) }
+                if result.changed { changed() }
+            }
             busy = false; selectionChanged(); reload()
         }
     }

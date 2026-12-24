@@ -77,6 +77,60 @@ extension GitIntegrationTests {
             try #require(after.submodules.isEmpty, "stale on-disk .gitmodules does not leave stale nodes")
         }
 
+        @Test("Submodules window removes silently and wraps failed output") @MainActor static func managerWindow() async throws {
+            let fixture = try SubmoduleFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: LocalSubmoduleRunner())
+            _ = try await module.loadRepositoryState()
+            let added = try await module.addSubmodule(.init(source: "../child", path: "lib", branch: "main"), output: { _ in })
+            try #require(added.succeeded, "\(added.output)")
+            _ = try fixture.git(["commit", "-q", "-m", "Child"])
+            _ = try fixture.git(["update-index", "--cacheinfo", "160000,\(String(repeating: "1", count: 40)),lib"])
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            var changed = false
+            let manager = SubmoduleDialogs.manage(source: module, owner: owner, changed: { changed = true }, open: { _, _ in }, pullRepository: nil, closed: {})
+            defer { manager.close() }
+            let window = try #require(manager.window)
+            func views<T: NSView>(_ type: T.Type, in window: NSWindow) -> [T] {
+                DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? T }
+            }
+            func press(_ title: String, in window: NSWindow) throws {
+                try #require(views(NSButton.self, in: window).first { $0.title == title }).performClick(nil)
+            }
+            let list = try #require(views(NSTableView.self, in: window).first)
+            try await RepositoryWorkflowTests.waitUntil("submodule listed") { list.selectedRow == 0 }
+
+            try press("Update", in: window)
+            try await RepositoryWorkflowTests.waitUntil("failed update finishes") {
+                window.attachedSheet.map { views(NSButton.self, in: $0).contains { $0.title == "OK" && $0.isEnabled } } ?? false
+            }
+            let process = try #require(window.attachedSheet)
+            process.contentView?.layoutSubtreeIfNeeded()
+            let text = try #require(views(NSTextView.self, in: process).first { $0.string.contains("submodule update") })
+            let visible = try #require(text.enclosingScrollView).contentView.bounds.width
+            #expect(text.frame.width <= visible + 1 && (text.textContainer?.size.width ?? .infinity) <= visible, "long lines wrap")
+            try press("OK", in: process)
+            try await RepositoryWorkflowTests.waitUntil("process closes") { window.attachedSheet == nil }
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!views(NSTextField.self, in: window).contains { !$0.isHidden && $0.stringValue.contains("fatal") }, "the failure is only shown in the process window")
+
+            _ = try fixture.git(["reset", "-q"])
+            changed = false
+            try press("Remove", in: window)
+            try await RepositoryWorkflowTests.waitUntil("question") { window.attachedSheet != nil }
+            let question = try #require(window.attachedSheet)
+            try press("Yes", in: question)
+            var showedProcess = false
+            try await RepositoryWorkflowTests.waitUntil("submodule removed") {
+                if let sheet = window.attachedSheet, sheet !== question { showedProcess = true }
+                return showedProcess || (changed && list.numberOfRows == 0)
+            }
+            #expect(!showedProcess, "Remove runs without a process window")
+            #expect(try fixture.git(["ls-files", "--", "lib", ".gitmodules"]).isEmpty)
+        }
+
         @Test("Bare repository") static func bareRepository() async throws {
             let fixture = try SubmoduleFixture()
             defer { try? FileManager.default.removeItem(at: fixture.root) }

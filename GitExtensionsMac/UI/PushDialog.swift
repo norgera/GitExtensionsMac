@@ -1724,19 +1724,11 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
         outputView.isSelectable = true
         outputView.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))
         outputView.textContainerInset = NSSize(width: 6, height: 6)
-        outputView.frame = NSRect(x: 0, y: 0, width: 676, height: 330)
-        outputView.minSize = .zero
-        outputView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        outputView.isVerticallyResizable = true
-        outputView.isHorizontallyResizable = true
-        outputView.autoresizingMask = [.width, .height]
-        outputView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        outputView.textContainer?.widthTracksTextView = false
+        ProcessOutputWriter.wrapLines(in: outputView)
         let scroll = NSScrollView()
         scroll.documentView = outputView
         scroll.autohidesScrollers = true
         scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder
         keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
         keepOpen.target = self; keepOpen.action = #selector(keepOpenChanged)
