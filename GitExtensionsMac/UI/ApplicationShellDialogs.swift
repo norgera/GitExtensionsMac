@@ -525,11 +525,13 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         let heading = NSTextField(labelWithString: title)
         heading.font = AppSettingsStore.shared.applicationFont(size: 16, weight: .bold)
         content.addArrangedSubview(heading)
+        if Self.globalOnlyPages.contains(node.id) {
+            content.addArrangedSubview(SettingsSourceHeader(options: SettingsSourceHeader.globalOnly, selected: "global"))
+        }
         switch node.id {
         case "application":
             showChecklist()
         case "general":
-            content.addArrangedSubview(SettingsSourceHeader(options: SettingsSourceHeader.globalOnly, selected: "global"))
             let exactRenames = toggle("Follow exact renames and copies only", value: fileHistoryDraft.followRenamesInFileHistoryExactOnly) { self.fileHistoryDraft.followRenamesInFileHistoryExactOnly = $0 }
             exactRenames.isEnabled = fileHistoryDraft.followRenamesInFileHistory
             let submoduleStatus = toggle("Show submodule status in browse menu", value: browseDisplayDraft.showSubmoduleStatus) { self.browseDisplayDraft.showSubmoduleStatus = $0 }
@@ -587,23 +589,27 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         case "git_config", "git_advanced":
             showGitConfiguration(advanced: node.id == "git_advanced")
         case "sorting":
-            let revisionSort = popup("Sort revisions by:", values: RevisionSortOrder.allCases.map(\.settingsTitle), selected: revisionSortDraft.settingsTitle) { value in
+            let revisionSort = popup("Sort revisions by", values: RevisionSortOrder.allCases.map(\.settingsTitle), selected: revisionSortDraft.settingsTitle) { value in
                 self.revisionSortDraft = RevisionSortOrder.allCases.first { $0.settingsTitle == value } ?? .gitDefault
             }
             revisionSort.toolTip = "Sorting revisions may delay rendering of the revision graph."
-            content.addArrangedSubview(withHelp(revisionSort, tooltip: revisionSort.toolTip!, anchor: "sorting-sort-author-date", identifier: "Settings.Sorting.RevisionHelp"))
-            content.addArrangedSubview(popup("Sort branches by:", values: RepositoryTreeSortBy.allCases.map(\.title), selected: treeDraft.sortBy.title) { value in
+            let branchSort = popup("Sort branches by", values: RepositoryTreeSortBy.allCases.map(\.title), selected: treeDraft.sortBy.title) { value in
                 self.treeDraft.sortBy = RepositoryTreeSortBy.allCases.first { $0.title == value } ?? .gitDefault
-            })
-            content.addArrangedSubview(popup("Order branches:", values: RepositoryTreeSortOrder.allCases.map(\.settingsTitle), selected: treeDraft.sortOrder.settingsTitle) { value in
+            }
+            let branchOrder = popup("Order branches", values: RepositoryTreeSortOrder.allCases.map(\.settingsTitle), selected: treeDraft.sortOrder.settingsTitle) { value in
                 self.treeDraft.sortOrder = RepositoryTreeSortOrder.allCases.first { $0.settingsTitle == value } ?? .descending
-            })
-            let branches = pathField("Prioritized branches:", value: treeDraft.prioritizedBranchNames) { self.treeDraft.prioritizedBranchNames = $0 }
+            }
+            let branches = pathField("Prioritized branches", value: treeDraft.prioritizedBranchNames) { self.treeDraft.prioritizedBranchNames = $0 }
             branches.toolTip = "Regex to prioritize branch names in the left panel and commit info.\nThe branches matching the pattern will be shown before the others.\nSeparate the priorities with ';'."
-            content.addArrangedSubview(withHelp(branches, tooltip: branches.toolTip!, anchor: "sorting-sort-prioritized-branches", identifier: "Settings.Sorting.BranchesHelp"))
-            let remotes = pathField("Prioritized remotes:", value: treeDraft.prioritizedRemoteNames) { self.treeDraft.prioritizedRemoteNames = $0 }
+            let remotes = pathField("Prioritized remotes", value: treeDraft.prioritizedRemoteNames) { self.treeDraft.prioritizedRemoteNames = $0 }
             remotes.toolTip = "Regex to prioritize remote names in the left panel and commit info.\nThe remotes matching the pattern will be shown before the others.\nSeparate the priorities with ';'."
-            content.addArrangedSubview(withHelp(remotes, tooltip: remotes.toolTip!, anchor: "sorting-sort-prioritized-remotes", identifier: "Settings.Sorting.RemotesHelp"))
+            content.addArrangedSubview(settingsGroup("Sorting", [
+                withHelp(revisionSort, tooltip: revisionSort.toolTip!, anchor: "sorting-sort-author-date", identifier: "Settings.Sorting.RevisionHelp"),
+                branchSort,
+                branchOrder,
+                withHelp(branches, tooltip: branches.toolTip!, anchor: "sorting-sort-prioritized-branches", identifier: "Settings.Sorting.BranchesHelp"),
+                withHelp(remotes, tooltip: remotes.toolTip!, anchor: "sorting-sort-prioritized-remotes", identifier: "Settings.Sorting.RemotesHelp")
+            ]))
         case "fonts":
             var rows: [NSView] = []
             for role in ApplicationFontRole.allCases {
@@ -927,6 +933,11 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         SettingsFormRow.layOut(in: content)
     }
 
+    private static let globalOnlyPages: Set<String> = [
+        "application", "general", "appearance", "sorting", "colors", "fonts", "scripts", "hotkeys", "advanced", "confirmations",
+        "browse", "commit", "diff", "blame", "ssh", "git_paths"
+    ]
+
     private static let blameWarning = "Could prevent blame to calculate the accurate line number when blaming previous revisions."
 
     private static let searchKeywords: [String: String] = [
@@ -977,7 +988,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
     }
 
     private func renderChecklist() {
-        content.arrangedSubviews.dropFirst().forEach { content.removeArrangedSubview($0); $0.removeFromSuperview() }
+        content.arrangedSubviews.dropFirst(2).forEach { content.removeArrangedSubview($0); $0.removeFromSuperview() }
         content.addArrangedSubview(note("The checklist below validates the basic settings needed for Git Extensions to work properly."))
 
         for check in checklist where check.kind != .editor {
@@ -1485,41 +1496,46 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                     .merging(pending(.local), uniquingKeysWith: { _, new in new }))
             } else { values = try pending(distributedScope) }
             let scope = distributedScope
-            var windowRows: [String: [NSView]] = [:]
-            for (key, label) in [(DistributedSettings.remoteBranches, "Get remote branches directly from the remote"), (DistributedSettings.mergeLog, "Add log messages")] {
+            func inheritedToggle(_ key: String, _ title: String) -> NSButton {
+                let button = InheritedValueCheckbox(checkboxWithTitle: title, target: nil, action: nil)
                 let value = distributedEdits[scope]?[key] ?? values[key] ?? ""
-                let row = popup(label + ":", values: ["Not set", "true", "false"], selected: value.isEmpty ? "Not set" : value.lowercased()) { value in
-                    let value = value == "Not set" ? "" : value
-                    self.distributedEdits[scope, default: [:]][key] = value
-                    if scope == .global {
-                        if key == DistributedSettings.remoteBranches { self.pushDraft.loadRemoteBranchesDirectly = value == "true" }
-                        else { self.mergeDraft.addLogMessages = value == "true" }
-                    }
+                button.setInherited(value.isEmpty ? nil : value.lowercased() == "true")
+                button.isEnabled = scope != .effective
+                button.callback = { [weak self, weak button] in
+                    guard let self, let button else { return }
+                    let enabled = button.state == .on
+                    distributedEdits[scope, default: [:]][key] = enabled ? "true" : "false"
+                    guard scope == .global else { return }
+                    if key == DistributedSettings.remoteBranches { pushDraft.loadRemoteBranchesDirectly = enabled }
+                    else { mergeDraft.addLogMessages = enabled }
                 }
-                (row as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSControl }.forEach { $0.isEnabled = scope != .effective }
-                windowRows[key == DistributedSettings.remoteBranches ? "push" : "merge", default: []].append(row)
+                button.target = button
+                button.action = #selector(InheritedValueCheckbox.invoke)
+                return button
             }
             let key = DistributedSettings.mergeLogCount
-            let row = pathField("Merge log messages count:", value: distributedEdits[scope]?[key] ?? values[key] ?? "") { value in
-                self.distributedEdits[scope, default: [:]][key] = value
-                if scope == .global, let count = Int(value) { self.mergeDraft.logMessagesCount = count }
+            let count = CallbackTextField(string: distributedEdits[scope]?[key] ?? values[key] ?? "")
+            count.delegate = count
+            count.placeholderString = "no value set"
+            count.isEnabled = scope != .effective
+            count.setAccessibilityLabel("Merge log messages count")
+            count.widthAnchor.constraint(equalToConstant: 100).isActive = true
+            count.callback = { [weak self, weak count] in
+                guard let self, let count else { return }
+                distributedEdits[scope, default: [:]][key] = count.stringValue
+                if scope == .global, let number = Int(count.stringValue) { mergeDraft.logMessagesCount = number }
+                let valid = count.stringValue.isEmpty || DistributedSettings.normalizedMergeLogCount(count.stringValue) != nil
+                count.drawsBackground = true
+                count.backgroundColor = valid ? .textBackgroundColor : .systemRed
+                count.toolTip = valid ? nil : "Invalid number: applying will remove this override."
             }
-            if let field = (row as? NSStackView)?.arrangedSubviews.compactMap({ $0 as? CallbackTextField }).first {
-                let changed = field.callback
-                field.placeholderString = "no value set"
-                field.callback = { [weak field] in
-                    changed?()
-                    guard let field else { return }
-                    let valid = field.stringValue.isEmpty || DistributedSettings.normalizedMergeLogCount(field.stringValue) != nil
-                    field.drawsBackground = true
-                    field.backgroundColor = valid ? .textBackgroundColor : .systemRed
-                    field.toolTip = valid ? nil : "Invalid number: applying will remove this override."
-                }
-            }
-            (row as? NSStackView)?.arrangedSubviews.compactMap { $0 as? NSControl }.forEach { $0.isEnabled = scope != .effective }
-            windowRows["merge", default: []].append(row)
-            content.addArrangedSubview(settingsGroup("Push window", windowRows["push"] ?? []))
-            content.addArrangedSubview(settingsGroup("Merge window", windowRows["merge"] ?? []))
+            let messages = NSStackView(views: [inheritedToggle(DistributedSettings.mergeLog, "Add log messages"), count])
+            messages.orientation = .horizontal
+            messages.spacing = 6
+            content.addArrangedSubview(settingsGroup("Push window", [
+                inheritedToggle(DistributedSettings.remoteBranches, "Get remote branches directly from the remote")
+            ]))
+            content.addArrangedSubview(settingsGroup("Merge window", [messages]))
             let prompt = settingsGroup("AI prompt for diff", aiPromptControls(scope: scope, values: values))
             content.addArrangedSubview(prompt)
             prompt.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -36).isActive = true
@@ -2480,11 +2496,10 @@ final class SettingsSourceHeader: NSStackView {
         selectedID = optionIDs.contains(selected) ? selected : optionIDs.first ?? selected
         super.init(frame: .zero)
         orientation = .vertical
-        alignment = .width
+        alignment = .leading
         spacing = 6
         let label = NSTextField(labelWithString: "Settings source:")
         label.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        label.alignment = .left
         var units: [NSView] = []
         for (index, option) in options.enumerated() {
             let radio = NSButton(radioButtonWithTitle: option.title, target: self, action: #selector(radioClicked(_:)))
@@ -2501,13 +2516,15 @@ final class SettingsSourceHeader: NSStackView {
         }
         let line = SettingsSourceRule()
         line.heightAnchor.constraint(equalToConstant: 3).isActive = true
-        addArrangedSubview(label)
-        let row = NSStackView(views: units)
+        let isSingle = options.count == 1
+        if !isSingle { addArrangedSubview(label) }
+        let row = NSStackView(views: isSingle ? [label] + units : units)
         row.orientation = .horizontal
         row.spacing = 12
         addArrangedSubview(row)
         addArrangedSubview(line)
-        setCustomSpacing(8, after: arrangedSubviews[1])
+        setCustomSpacing(8, after: row)
+        line.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         updateSelection()
     }
 

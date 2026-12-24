@@ -1237,8 +1237,8 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         let isHighlighted = highlightedNodes.contains(node.id) && !outlineView.selectedRowIndexes.contains(row)
         cell.textField?.drawsBackground = isHighlighted
         if isHighlighted {
-            cell.textField?.backgroundColor = ApplicationColors.color("Info", fallback: NSColor(calibratedRed: 1, green: 1, blue: 0.88, alpha: 1))
-            cell.textField?.textColor = ApplicationColors.color("InfoText", fallback: .black)
+            cell.textField?.backgroundColor = ApplicationColors.infoBackground
+            cell.textField?.textColor = ApplicationColors.infoText
         }
     }
 

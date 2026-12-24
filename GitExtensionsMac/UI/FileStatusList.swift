@@ -1834,7 +1834,7 @@ final class FindInCommitFilesGitGrepWindowController: NSWindowController, NSWind
         let footer = NSStackView(views: [showSearchBox, NSView(), find])
         let grid = NSGridView(views: [[findLabel, findBox], [optionsLabel, optionsField], [NSGridCell.emptyContentView, matchCase], [NSGridCell.emptyContentView, wholeWord], [help, footer]])
         grid.yPlacement = .center
-        grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 0).xPlacement = .leading
         grid.column(at: 1).xPlacement = .fill
         grid.rowSpacing = 6
         grid.row(at: 4).topPadding = 6

@@ -470,7 +470,7 @@ private final class PushDialogViewController: NSViewController,
                 updateRemoteSelection(resetBranch: true)
                 createPullRequest.isEnabled = canCreatePullRequest
                 pushButton.isEnabled = true
-                statusLabel.stringValue = state.isDetached ? "Detached HEAD — enter an explicit destination branch" : "Ready"
+                statusLabel.stringValue = state.isDetached ? "Detached HEAD — enter an explicit destination branch" : ""
                 operationTask = nil
                 attemptImmediateExecutionIfReady()
             } catch is CancellationError {
@@ -581,7 +581,7 @@ private final class PushDialogViewController: NSViewController,
                 let remoteBranches = try await source.loadPushRemoteBranches(named: remoteName)
                 guard !Task.isCancelled, remoteCombo.stringValue == remoteName else { return }
                 buildMultipleRows(remoteNames: remoteBranches.map(\.name), cached: remoteBranches)
-                statusLabel.stringValue = "Ready"
+                statusLabel.stringValue = ""
             } catch is CancellationError {
                 return
             } catch {

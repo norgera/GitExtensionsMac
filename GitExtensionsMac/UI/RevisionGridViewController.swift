@@ -1413,8 +1413,8 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
             indicator.translatesAutoresizingMaskIntoConstraints = false
             let label = NSTextField(labelWithString: "Loading")
             label.drawsBackground = true
-            label.backgroundColor = ApplicationColors.color("Info", fallback: NSColor(calibratedRed: 1, green: 1, blue: 0.88, alpha: 1))
-            label.textColor = ApplicationColors.color("InfoText", fallback: .black)
+            label.backgroundColor = ApplicationColors.infoBackground
+            label.textColor = ApplicationColors.infoText
             label.font = AppSettingsStore.shared.applicationFont(size: 11)
             label.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(indicator)

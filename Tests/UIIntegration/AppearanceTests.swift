@@ -43,6 +43,18 @@ extension UIIntegrationTests {
             #expect(AvatarPreferences().luminanceThreshold == 0.5, "threshold unchanged")
         }
 
+        @Test("Information colors follow the appearance") static func informationColors() throws {
+            for (name, background, text) in [(NSAppearance.Name.aqua, 0xFFFFE1, 0x000000), (.darkAqua, 0x50503C, 0xBEBEBE)] {
+                try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
+                    for (color, expected) in [(ApplicationColors.infoBackground, background), (ApplicationColors.infoText, text)] {
+                        let value = color.usingColorSpace(.sRGB)
+                        let rgb = value.map { [$0.redComponent, $0.greenComponent, $0.blueComponent].map { Int(($0 * 255).rounded()) } }
+                        #expect(rgb == [expected >> 16 & 255, expected >> 8 & 255, expected & 255], "\(name.rawValue)")
+                    }
+                }
+            }
+        }
+
         static var sourceThemes: URL {
             TestResources.themes
         }

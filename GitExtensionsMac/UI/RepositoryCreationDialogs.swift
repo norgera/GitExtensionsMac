@@ -172,21 +172,31 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
         let sourceBrowse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseSource))
         let destinationBrowse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseDestination))
         for button in [sourceBrowse, destinationBrowse] { button.title = "Browse" }
-        let sourceRow = fieldAndButton(sourceField, sourceBrowse)
-        let destinationRow = fieldAndButton(destinationField, destinationBrowse)
         let grid = NSGridView(views: [
-            [formLabel("Repository to clone:"), sourceRow],
-            [formLabel("Destination:"), destinationRow],
-            [formLabel("Subdirectory to create:"), subdirectoryField],
-            [formLabel("Branch:"), branchField]
+            [formLabel("Repository to clone:"), sourceField, sourceBrowse],
+            [formLabel("Destination:"), destinationField, destinationBrowse],
+            [formLabel("Subdirectory to create:"), subdirectoryField, NSGridCell.emptyContentView],
+            [formLabel("Branch:"), branchField, NSGridCell.emptyContentView]
         ])
         grid.yPlacement = .center
-        grid.rowSpacing = 9; grid.columnSpacing = 12
-        grid.column(at: 0).xPlacement = .trailing
+        grid.rowSpacing = 9; grid.columnSpacing = 8
+        grid.column(at: 0).xPlacement = .leading
         grid.column(at: 1).xPlacement = .fill
-        grid.column(at: 1).width = 420
+        for field in [sourceField, destinationField, subdirectoryField, branchField] as [NSView] {
+            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
+        sourceField.widthAnchor.constraint(greaterThanOrEqualToConstant: 260).isActive = true
+        grid.column(at: 2).width = max(sourceBrowse.fittingSize.width, destinationBrowse.fittingSize.width)
 
-        destinationStatus.textColor = .secondaryLabelColor
+        let destinationInfo = NSBox()
+        destinationInfo.boxType = .custom
+        destinationInfo.titlePosition = .noTitle
+        destinationInfo.borderWidth = 1
+        destinationInfo.borderColor = .separatorColor
+        destinationInfo.fillColor = ApplicationColors.infoBackground
+        destinationInfo.contentViewMargins = NSSize(width: 6, height: 5)
+        destinationInfo.contentView = destinationStatus
         errorLabel.textColor = .systemRed
         errorLabel.isHidden = true
         cloneButton.target = self; cloneButton.action = #selector(clone)
@@ -201,7 +211,7 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
         let repositoryType = AppKitFactory.titledBox("Repository type", kinds)
         let options = NSStackView(views: [recursive, fullHistory])
         options.orientation = .horizontal; options.alignment = .centerY; options.spacing = 16
-        let content = NSStackView(views: [grid, destinationStatus, repositoryType, options, errorLabel, buttons])
+        let content = NSStackView(views: [grid, destinationInfo, repositoryType, options, errorLabel, buttons])
         content.orientation = .vertical; content.alignment = .leading; content.spacing = 10
         content.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(content)
@@ -212,7 +222,7 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
             content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             grid.widthAnchor.constraint(equalTo: content.widthAnchor),
             repositoryType.widthAnchor.constraint(equalTo: content.widthAnchor),
-            destinationStatus.widthAnchor.constraint(equalTo: content.widthAnchor),
+            destinationInfo.widthAnchor.constraint(equalTo: content.widthAnchor),
             errorLabel.widthAnchor.constraint(equalTo: content.widthAnchor),
             buttons.widthAnchor.constraint(equalTo: content.widthAnchor)
         ])
@@ -430,9 +440,9 @@ private final class InitializeRepositoryViewController: NSViewController, NSWind
         let last = AppSettingsStore.shared.repositoryCreationPreferences.cloneDestinationPath
         directoryField.stringValue = initialDirectory?.path ?? last
         let browse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseDirectory))
-        let row = NSGridView(views: [[formLabel("Directory:"), fieldAndButton(directoryField, browse)]])
+        let row = NSGridView(views: [[formLabel("Directory"), fieldAndButton(directoryField, browse)]])
         row.yPlacement = .center
-        row.column(at: 0).xPlacement = .trailing; row.column(at: 1).xPlacement = .fill; row.column(at: 1).width = 390
+        row.column(at: 0).xPlacement = .leading; row.column(at: 1).xPlacement = .fill; row.column(at: 1).width = 390
         personal.state = .on; bare.state = .off
         personal.target = self; personal.action = #selector(repositoryKindChanged(_:))
         bare.target = self; bare.action = #selector(repositoryKindChanged(_:))
@@ -441,7 +451,10 @@ private final class InitializeRepositoryViewController: NSViewController, NSWind
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel)); cancel.keyEquivalent = "\u{1b}"
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let buttons = NSStackView(views: [spacer, cancel, createButton]); buttons.orientation = .horizontal; buttons.spacing = 8
-        let content = NSStackView(views: [row, personal, bare, errorLabel, buttons])
+        let kinds = NSStackView(views: [personal, bare])
+        kinds.orientation = .vertical; kinds.alignment = .leading; kinds.spacing = 7
+        let repositoryType = AppKitFactory.titledBox("Repository type", kinds)
+        let content = NSStackView(views: [row, repositoryType, errorLabel, buttons])
         content.orientation = .vertical; content.alignment = .leading; content.spacing = 10; content.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(content)
         NSLayoutConstraint.activate([
@@ -450,6 +463,7 @@ private final class InitializeRepositoryViewController: NSViewController, NSWind
             content.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
             content.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
             row.widthAnchor.constraint(equalTo: content.widthAnchor),
+            repositoryType.widthAnchor.constraint(equalTo: content.widthAnchor),
             errorLabel.widthAnchor.constraint(equalTo: content.widthAnchor),
             buttons.widthAnchor.constraint(equalTo: content.widthAnchor)
         ])

@@ -72,6 +72,17 @@ extension UIIntegrationTests {
                 #expect(clipped.isEmpty, "\(page) at \(window.frame.width): controls extend past the visible width \(clipped.map { ($0 as? NSButton)?.title ?? String(describing: type(of: $0)) })")
             }
             #expect(checkedRows > 20, "form rows were measured")
+            window.setContentSize(NSSize(width: 1040, height: 720))
+            for page in controller.categoryIDs where !["git", "plugins", "build_server"].contains(page) && !page.hasPrefix("plugin") {
+                controller.goToCategory(page)
+                controller.view.layoutSubtreeIfNeeded()
+                let document = try #require(scroll.documentView)
+                let shown = descendants(document).compactMap { $0 as? SettingsSourceHeader }.first
+                #expect(shown != nil, "\(page) names its settings source")
+                guard let shown, let radio = shown.radios.first else { continue }
+                let left = document.convert(radio.bounds, from: radio).minX
+                #expect(left < 150, "\(page): settings source starts at the left edge, not \(left)")
+            }
             let header = SettingsSourceHeader(options: DistributedSettingsScope.allCases.map { ($0.rawValue, $0.title) }, selected: "effective")
             #expect(header.radios.map(\.title) == ["Effective", "Local for current repository", "Distributed with current repository", "Global for all repositories"], "upstream source captions and order")
             let arrows = descendants(header).compactMap { $0 as? NSTextField }.filter { $0.stringValue == "<<" }
@@ -120,6 +131,7 @@ extension UIIntegrationTests {
             #expect(controller.checklist.first?.status == .invalid, "missing Git shown asynchronously")
             let repair = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "SettingsCheck.git" }
             #expect(repair != nil, "checklist diagnostic is actionable")
+            #expect(descendants(controller.view).contains { $0 is SettingsSourceHeader }, "the results keep the settings source")
             #expect(repair?.imagePosition == .imageLeft && repair?.title.isEmpty == false, "diagnostic shows text alongside status icon")
             #expect(store.checkSettingsAtStartup, "invalid diagnostics do not disable startup checks")
             let located = await GitSettingsChecklist.locateGit()
@@ -324,9 +336,11 @@ extension UIIntegrationTests {
                 let title = descendants(controller.view).compactMap { $0 as? NSTextField }.first { $0.stringValue == label }!
                 return title.superview!.subviews.filter { $0 !== title }.compactMap { $0 as? T }.first!
             }
-            func select(_ popup: NSPopUpButton, title: String) {
-                popup.selectItem(withTitle: title)
-                _ = popup.sendAction(popup.action!, to: popup.target)
+            func countField(_ controller: SettingsViewController) -> NSTextField {
+                descendants(controller.view).compactMap { $0 as? NSTextField }.first { $0.accessibilityLabel() == "Merge log messages count" }!
+            }
+            func checkbox(_ controller: SettingsViewController, _ title: String) -> NSButton {
+                descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == title }!
             }
             func select(_ header: SettingsSourceHeader, title: String) {
                 header.choose(DistributedSettingsScope.allCases.first { $0.title == title }!.rawValue)
@@ -353,21 +367,21 @@ extension UIIntegrationTests {
             defer { panel.close() }
             try await wait("repository scope loaded") { scopeControl(controller) != nil }
             #expect(scopeControl(controller)?.selectedID == DistributedSettingsScope.local.rawValue, "repository entry selects local")
-            #expect(field(controller, "Merge log messages count:", as: NSTextField.self).stringValue == "50", "local value in hosted UI")
+            #expect(countField(controller).stringValue == "50", "local value in hosted UI")
             let graph = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "Render graph with diagonals" }!
             #expect(!graph.isEnabled, "graph preferences are global-only")
 
-            var number = field(controller, "Merge log messages count:", as: NSTextField.self)
+            var number = countField(controller)
             number.stringValue = "51"
             number.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: number))
             select(scopeControl(controller)!, title: DistributedSettingsScope.effective.title)
-            number = field(controller, "Merge log messages count:", as: NSTextField.self)
+            number = countField(controller)
             #expect(number.stringValue == "51" && !number.isEnabled, "effective sees unsaved local draft and is read-only")
             select(scopeControl(controller)!, title: DistributedSettingsScope.distributed.title)
-            number = field(controller, "Merge log messages count:", as: NSTextField.self)
+            number = countField(controller)
             #expect(number.stringValue.isEmpty && number.isEnabled, "explicit distributed missing stays unset")
             select(scopeControl(controller)!, title: DistributedSettingsScope.local.title)
-            #expect(field(controller, "Merge log messages count:", as: NSTextField.self).stringValue == "51", "local draft survives scope changes")
+            #expect(countField(controller).stringValue == "51", "local draft survives scope changes")
             let apply = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!
             apply.performClick(nil)
             try await wait("local Apply persisted and notified once") { notifications == 1 && apply.isEnabled }
@@ -379,9 +393,20 @@ extension UIIntegrationTests {
             select(scopeControl(controller)!, title: DistributedSettingsScope.global.title)
             let globalGraph = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "Render graph with diagonals" }!
             #expect(globalGraph.isEnabled, "graph editable globally")
-            select(field(controller, "Add log messages:", as: NSPopUpButton.self), title: "Not set")
-            descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!.performClick(nil)
-            try await wait("global unset applied") { DistributedSettings.globalValues(AppSettingsStore(defaults: defaults))[key] == nil }
+            let addLog = checkbox(controller, "Add log messages")
+            let wasOn = addLog.state == .on
+            addLog.performClick(nil)
+            #expect((addLog.state == .on) != wasOn, "a set value toggles between on and off")
+            checkbox(controller, "Apply").performClick(nil)
+            try await wait("global checkbox applied") {
+                DistributedSettings.globalValues(AppSettingsStore(defaults: defaults))[key] == (wasOn ? "false" : "true")
+            }
+            select(scopeControl(controller)!, title: DistributedSettingsScope.distributed.title)
+            let remoteBranches = checkbox(controller, "Get remote branches directly from the remote")
+            #expect(remoteBranches.state == .mixed && remoteBranches.isEnabled, "a value missing at this level is indeterminate")
+            select(scopeControl(controller)!, title: DistributedSettingsScope.effective.title)
+            #expect(!checkbox(controller, "Add log messages").isEnabled, "effective checkboxes are read-only")
+            select(scopeControl(controller)!, title: DistributedSettingsScope.global.title)
             controller.goToCategory("general")
             #expect(scopeControl(controller) == nil, "General remains upstream global-only")
             controller.goToCategory("fonts")
@@ -427,10 +452,10 @@ extension UIIntegrationTests {
             defer { otherPanel.close() }
             try await wait("second repository scopes loaded") { scopeControl(other) != nil }
             #expect(
-                field(other, "Merge log messages count:", as: NSTextField.self).stringValue == "60",
+                countField(other).stringValue == "60",
                 "switching repository does not reuse first repository drafts")
 
-            number = field(other, "Merge log messages count:", as: NSTextField.self)
+            number = countField(other)
             number.stringValue = "99"
             number.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: number))
             descendants(other.view).compactMap { $0 as? NSButton }.first { $0.title == "Cancel" }!.performClick(nil)

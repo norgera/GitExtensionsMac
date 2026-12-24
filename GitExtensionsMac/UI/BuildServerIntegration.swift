@@ -624,6 +624,9 @@ final class BuildReportViewController: NSViewController, WKNavigationDelegate {
 }
 
 final class InheritedValueCheckbox: NSButton {
+    var callback: (() -> Void)?
+    @objc func invoke() { callback?() }
+
     func setInherited(_ value: Bool?) {
         allowsMixedState = value == nil
         state = value.map { $0 ? .on : .off } ?? .mixed

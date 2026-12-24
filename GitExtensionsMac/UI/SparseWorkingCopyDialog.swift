@@ -116,16 +116,14 @@ final class SparseWorkingCopyWindowController: NSWindowController, NSWindowDeleg
         let headerBox = Self.backgroundBox(header, color: .textBackgroundColor)
 
         let notEnabled = NSTextField(wrappingLabelWithString: Strings.notEnabled)
-        notEnabled.textColor = ApplicationColors.color("InfoText", fallback: .black)
+        notEnabled.textColor = ApplicationColors.infoText
         let enableButton = Self.button(Strings.enable) { [weak self] in self?.setSparseCheckoutEnabled(true) }
         enableButton.toolTip = Strings.enableHint
         enableButton.setAccessibilityIdentifier("Sparse.Enable")
         let disabledRow = NSStackView(views: [notEnabled, enableButton])
         disabledRow.edgeInsets = NSEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
         notEnabled.setContentHuggingPriority(.init(1), for: .horizontal)
-        let disabledPanel = Self.backgroundBox(disabledRow, color: ApplicationColors.color("Info", fallback: NSColor(calibratedRed: 1, green: 1, blue: 0.88, alpha: 1)))
-
-        disabledPanel.appearance = NSAppearance(named: .aqua)
+        let disabledPanel = Self.backgroundBox(disabledRow, color: ApplicationColors.infoBackground)
         let disabledSeparator = Self.separator()
 
         let enabledLabel = NSTextField(labelWithString: Strings.isEnabled + " ")

@@ -1262,7 +1262,7 @@ extension UIIntegrationTests {
                         destinations.last?.absoluteString == ApplicationShellLinks.documentationURL.absoluteString + "settings.html#" + vector.1,
                         "actual help action dispatches pinned StandardHtmlUserManual destination")
                 }
-                let orderRow = try #require(views.first { $0.subviews.contains { ($0 as? NSTextField)?.stringValue == "Order branches:" } }, "branch order row")
+                let orderRow = try #require(views.first { $0.subviews.contains { ($0 as? NSTextField)?.stringValue == "Order branches" } }, "branch order row")
                 let order = try #require(allSubviews(orderRow).compactMap { $0 as? NSPopUpButton }.first, "branch order popup")
                 try #require(
                     order.title == "Z ↑ A" && store.repositoryTreePreferences.sortOrder == .descending, "fresh Settings presents source descending default")
@@ -1283,7 +1283,7 @@ extension UIIntegrationTests {
                 let reopenedWindow = NSWindow(contentViewController: reopened)
                 defer { reopenedWindow.close() }
                 let reopenedRow = try #require(
-                    allSubviews(reopened.view).first { $0.subviews.contains { ($0 as? NSTextField)?.stringValue == "Order branches:" } },
+                    allSubviews(reopened.view).first { $0.subviews.contains { ($0 as? NSTextField)?.stringValue == "Order branches" } },
                     "reopened branch order row")
                 let restored = try #require(allSubviews(reopenedRow).compactMap { $0 as? NSPopUpButton }.first, "reopened branch order")
                 try #require(restored.title == "A ↓ Z", "existing saved ascending selection is never reset to new default")

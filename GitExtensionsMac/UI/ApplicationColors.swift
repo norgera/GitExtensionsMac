@@ -498,6 +498,17 @@ final class ApplicationThemeRuntime {
 enum ApplicationColors {
     private(set) static var generation = 0
     static func invalidate() { generation &+= 1 }
+    static let infoBackground = systemColor(light: 0xFFFFE1, dark: 0x50503C)
+    static let infoText = systemColor(light: 0x000000, dark: 0xBEBEBE)
+
+    private static func systemColor(light: Int, dark: Int) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(
+                srgbRed: CGFloat(value >> 16 & 255) / 255, green: CGFloat(value >> 8 & 255) / 255, blue: CGFloat(value & 255) / 255, alpha: 1)
+        }
+    }
+
     static func color(_ name: String, fallback: NSColor) -> NSColor {
         color(name, fallback: fallback, store: .shared)
     }

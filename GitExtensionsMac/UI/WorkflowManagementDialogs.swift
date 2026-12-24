@@ -529,7 +529,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         heading.isHidden = false; scroll.isHidden = false
         status.stringValue = active
             ? (state.hasConflicts ? "Rebase is currently in progress with merge conflicts." : "Rebase is currently in progress.")
-            : "Ready."
+            : ""
         table.reloadData()
         AppKitFactory.autosizeColumns(table, ["Status", "Action", "Date"], includeHeader: true)
         table.sizeToFit()

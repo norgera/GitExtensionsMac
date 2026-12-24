@@ -880,7 +880,7 @@ final class CreateHostedPullRequestWindowController: NSWindowController, NSWindo
         body.identifier = .init("pullRequest.body")
         let grid = NSGridView(views: [[label("Target repository:"), targetRepository], [label("Your branch:"), yourBranch], [label("Target branch:"), targetBranch]])
         grid.yPlacement = .center
-        grid.column(at: 0).xPlacement = .trailing
+        grid.column(at: 0).xPlacement = .leading
         let data = NSStackView(views: [label("Title:"), titleField, label("Body:"), scrolled(body)])
         data.orientation = .vertical; data.alignment = .width
         let group = NSBox(); group.title = "Pull request data"; group.contentView = data

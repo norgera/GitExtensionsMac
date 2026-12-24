@@ -246,7 +246,8 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         messageScroll.hasVerticalScroller = true
         messageScroll.borderType = .noBorder
         messageScroll.drawsBackground = true
-        messageScroll.backgroundColor = .controlBackgroundColor
+        messageScroll.backgroundColor = ApplicationColors.infoBackground
+        messageView.drawsBackground = false
         messageScroll.translatesAutoresizingMaskIntoConstraints = false
         messageScroll.heightAnchor.constraint(equalToConstant: 72).isActive = true
 
@@ -511,7 +512,7 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
             messageView.string = context.stashes.isEmpty ? "There are no stashes." : ""
         case .stash:
             messageView.isEditable = false
-            messageView.textColor = .secondaryLabelColor
+            messageView.textColor = .labelColor
             messageView.string = selectedStash?.subject ?? ""
         }
         updateButtonStates()

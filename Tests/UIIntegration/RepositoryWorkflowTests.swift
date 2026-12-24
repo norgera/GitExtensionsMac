@@ -1612,15 +1612,15 @@ extension UIIntegrationTests {
                 }
             }
             let labels = descendants(controller.view).compactMap { $0 as? NSTextField }.filter { !$0.isEditable }.map(\.stringValue)
-            let expected = ["Sort revisions by:", "Sort branches by:", "Order branches:", "Prioritized branches:", "Prioritized remotes:"]
+            let expected = ["Sort revisions by", "Sort branches by", "Order branches", "Prioritized branches", "Prioritized remotes"]
             let positions = expected.compactMap { labels.firstIndex(of: $0) }
             #expect(positions.count == 5 && positions == positions.sorted(), "upstream Sorting controls in order: \(labels)")
-            #expect(row("Sort revisions by:")?.toolTip == "Sorting revisions may delay rendering of the revision graph.", "revision sort warning")
-            let revisionPopup = descendants(row("Sort revisions by:")!).compactMap { $0 as? NSPopUpButton }.first!
+            #expect(row("Sort revisions by")?.toolTip == "Sorting revisions may delay rendering of the revision graph.", "revision sort warning")
+            let revisionPopup = descendants(row("Sort revisions by")!).compactMap { $0 as? NSPopUpButton }.first!
             #expect(revisionPopup.itemTitles == ["GitDefault", "AuthorDate", "Topology"], "revision sort values")
             revisionPopup.selectItem(withTitle: "Topology")
             NSApp.sendAction(revisionPopup.action!, to: revisionPopup.target, from: revisionPopup)
-            let branchField = descendants(row("Prioritized branches:")!).compactMap { $0 as? NSTextField }.first { $0.isEditable }!
+            let branchField = descendants(row("Prioritized branches")!).compactMap { $0 as? NSTextField }.first { $0.isEditable }!
             #expect(branchField.stringValue == defaultPatterns, "default branch priority shown")
             branchField.stringValue = "develop;main"
             NSApp.sendAction(branchField.action!, to: branchField.target, from: branchField)
