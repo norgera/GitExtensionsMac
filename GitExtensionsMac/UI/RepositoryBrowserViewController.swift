@@ -1730,7 +1730,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         let previousRevisions = revisions
         let previousRepositoryID = repositoryIdentity?.currentRepository.id
         let sameRepository = previousRepositoryID == state.identity.currentRepository.id
-        var requestedSelection = preferredCommitID ?? openingSelection.first ?? (sameRepository ? selectedCommitID : nil)
+        var requestedSelection = openingSelection.first ?? (sameRepository ? selectedCommitID : nil) ?? preferredCommitID
 
         if sameRepository, openingSelection.isEmpty, let head = state.identity.headID, head != repositoryIdentity?.headID {
             requestedSelection = .object(head)

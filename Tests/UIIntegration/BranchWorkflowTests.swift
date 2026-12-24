@@ -266,6 +266,44 @@ extension UIIntegrationTests {
             try await wait("scripts run", seconds: 3) { events == [.beforeFetch, .afterFetch] }
         }
 
+        @Test("A revert left uncommitted keeps the selected commits") private static func selectionAfterRevert() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            for name in ["one", "two", "three"] {
+                try fixture.write("\(name).txt", "\(name)\n")
+                try fixture.commitAll(name)
+            }
+            let browser = RepositoryBrowserViewController(repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = browser
+            window.makeKeyAndOrderFront(nil)
+            defer { browser.viewWillDisappear(); window.close() }
+            func controllers(_ root: NSViewController) -> [NSViewController] { [root] + root.children.flatMap(controllers) }
+            func buttons() -> [NSButton] {
+                window.attachedSheet?.contentView.map { DialogBehaviorTests.allSubviews($0).compactMap { $0 as? NSButton } } ?? []
+            }
+            let grid = try #require(controllers(browser).compactMap { $0 as? RevisionGridViewController }.first)
+            try await wait("history loads") { !grid.isShowingLoading && browser.revisions.contains { $0.subject == "one" } }
+            let one = try #require(browser.revisions.first { $0.subject == "one" })
+            let two = try #require(browser.revisions.first { $0.subject == "two" })
+            grid.selectCommits(ids: [two.id, one.id])
+            try await wait("two commits are selected") { Set(grid.selectedRevisionIDsBySelectionOrder) == [one.id, two.id] }
+
+            browser.uiCommands.startRevert([two])
+            try await wait("the dialog opens") { buttons().contains { $0.title == "Revert this commit" && $0.isEnabled } }
+            let automatic = try #require(buttons().first { $0.title == "Automatically create a commit" })
+            if automatic.state == .on { automatic.performClick(nil) }
+            try #require(buttons().first { $0.title == "Revert this commit" }).performClick(nil)
+            try await wait("the revert is staged and shown") {
+                buttons().first { $0.title == "OK" && $0.isEnabled }?.performClick(nil)
+                return window.attachedSheet == nil && !grid.isShowingLoading && browser.repositoryStatus?.workingDirectoryChangeCount != nil
+                    && ((try? fixture.git(["diff", "--cached", "--name-only"])) ?? "") == "two.txt\n" && !grid.selectedRevisionIDsBySelectionOrder.isEmpty
+            }
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+            #expect(Set(grid.selectedRevisionIDsBySelectionOrder) == [one.id, two.id], "HEAD did not move, so the selection stays")
+        }
+
         @Test("Several cherry-picks and reverts go on after Git refuses one") private static func sequenceAfterFailure() async throws {
             let store = AppSettingsStore.shared
             let saved = store.cherryPickPreferences
