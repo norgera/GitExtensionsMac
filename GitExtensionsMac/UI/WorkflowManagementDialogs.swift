@@ -291,7 +291,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         table.target = self; table.doubleAction = #selector(showPatchDetails)
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.borderType = .bezelBorder
 
-        addFilesButton.target = self; addFilesButton.action = #selector(openCommit)
+        addFilesButton.target = self; addFilesButton.action = #selector(addFiles)
         commitButton.target = self; commitButton.action = #selector(openCommit)
         editTodoButton.target = self; editTodoButton.action = #selector(editTodo)
         solveButton.target = self; solveButton.action = #selector(resolveConflicts)
@@ -494,7 +494,12 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
             async let loadedState = source.loadRebaseState()
             async let context = source.loadRepositoryState().rebaseContext
             let (state, refreshedContext) = try await (loadedState, context)
-            if rebaseConfiguration == nil { rebaseConfiguration = try await source.loadRebaseConfiguration() }
+            if rebaseConfiguration == nil {
+                let configuration = try await source.loadRebaseConfiguration()
+                rebaseConfiguration = configuration
+                if configuration.autoSquash { autosquashOption.state = .on }
+                if configuration.updateRefs { updateRefsOption.state = .on }
+            }
             apply(state: state, context: refreshedContext)
         } catch is CancellationError {
             status.stringValue = "Rebase operation cancelled."
@@ -508,8 +513,6 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         currentBranch.stringValue = "Current branch: \(state.currentBranch ?? "(detached HEAD)")"
         populateReferences(from: context)
         if let configuration = rebaseConfiguration {
-            if autosquashOption.state == .off { autosquashOption.state = configuration.autoSquash ? .on : .off }
-            if updateRefsOption.state == .off { updateRefsOption.state = configuration.updateRefs ? .on : .off }
             updateRefsOption.isHidden = !configuration.supportsUpdateRefs
             autoStashOption.isEnabled = configuration.isDirty && !state.inProgress
         }
@@ -597,18 +600,14 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         guard task == nil, let panel else { return }
         let upstream = targetField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !upstream.isEmpty else {
-            status.stringValue = "Please select a branch."
-            NSSound.beep()
+            Task { await MutationDialogs.showValidationError("Please select a branch", caption: "Error", window: panel) }
             return
         }
-        let useRange = specificRangeOption.state == .on
-        let from = useRange ? fromField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        let branch = useRange ? toField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        if useRange, from?.isEmpty != false || branch?.isEmpty != false {
-            status.stringValue = "Specific range requires both From and To revisions."
-            NSSound.beep()
-            return
-        }
+        let rangeStart = fromField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rangeEnd = toField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let useRange = specificRangeOption.state == .on && !rangeStart.isEmpty && !rangeEnd.isEmpty
+        let from = useRange ? rangeStart : nil
+        let branch = useRange ? rangeEnd : nil
         var preferences = AppSettingsStore.shared.preferences
         preferences.autoStashDuringRebase = autoStashOption.state == .on
         if !squashesFixups { AppSettingsStore.shared.save(preferences) }
@@ -635,8 +634,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
                     ))
                     setBusy(false, status: "Edit the rebase todo.")
                     task = nil
-                    guard let target,
-                          let request = await MutationDialogs.nativeInteractiveRebaseRequest(
+                    guard let request = await MutationDialogs.nativeInteractiveRebaseRequest(
                             target: target,
                             upstream: upstream,
                             todo: todo,
@@ -712,6 +710,12 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
             guard let self else { return }
             if await WorkflowManagementDialogs.resolveConflicts(source: source, window: panel, scriptHooks: scriptHooks) { repositoryChanged = true }
             task = nil; reload()
+        }
+    }
+    @objc private func addFiles() {
+        GitUICommands.commands(for: source as AnyObject)?.startAddFiles { [weak self] in
+            self?.repositoryChanged = true
+            self?.reload()
         }
     }
     @objc private func openCommit() {

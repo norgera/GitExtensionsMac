@@ -247,7 +247,7 @@ enum MutationDialogs {
     }
 
     static func nativeInteractiveRebaseRequest(
-        target: Commit,
+        target: Commit?,
         upstream: String,
         todo: String,
         initialActions: [ObjectID: RepositoryRebaseTodoAction],
@@ -284,7 +284,7 @@ enum MutationDialogs {
         let (scroll, textView) = nativeRebaseTodoEditor()
         let alert = NSAlert()
         alert.messageText = "Interactive rebase"
-        alert.informativeText = "Edit Git’s rebase todo for \(target.shortID): \(target.subject). Reorder lines or use pick, reword, edit, squash, fixup, and drop. For reword, replace the subject on that line with the new message."
+        alert.informativeText = "Edit Git’s rebase todo for \(target.map { "\($0.shortID): \($0.subject)" } ?? upstream). Reorder lines or use pick, reword, edit, squash, fixup, and drop. For reword, replace the subject on that line with the new message."
         alert.alertStyle = .warning
         alert.addButton(withTitle: "Start rebase")
         alert.addButton(withTitle: "Cancel")

@@ -603,6 +603,108 @@ extension UIIntegrationTests {
             }
         }
 
+        @Test("Starting a rebase follows upstream's checks") private static func startingRebase() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.conflictRepository()
+            try fixture.git(["merge", "--abort"], in: repo)
+            let base = try fixture.git(["merge-base", "main", "topic"], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+            try fixture.git(["checkout", "-q", "-b", "side", base], in: repo)
+            try "side\n".write(to: repo.appendingPathComponent("side.txt"), atomically: true, encoding: .utf8)
+            try fixture.git(["add", "side.txt"], in: repo)
+            try fixture.git(["commit", "-q", "-m", "Side"], in: repo)
+            try fixture.git(["config", "rebase.updateRefs", "true"], in: repo)
+            let module = try await fixture.module(repo)
+            let controller = RebaseManagerViewController(source: module, showAdvancedOptions: true)
+            let panel = NSPanel(contentViewController: controller)
+            panel.isReleasedWhenClosed = false
+            controller.panel = panel
+            panel.orderFront(nil)
+            defer { panel.close() }
+            var closed: Bool?
+            controller.onClose = { closed = $0 }
+            func controls<T: NSView>(_ type: T.Type, in window: NSWindow) -> [T] {
+                DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? T }
+            }
+            func button(_ title: String, in window: NSWindow) throws -> NSButton {
+                try #require(controls(NSButton.self, in: window).first { $0.title == title })
+            }
+            func answer(_ title: String) async throws {
+                let sheet = try #require(panel.attachedSheet)
+                try button(title, in: sheet).performClick(nil)
+                try await wait("sheet closes") { panel.attachedSheet !== sheet }
+            }
+            func shows(_ text: String) -> Bool {
+                guard let sheet = panel.attachedSheet else { return false }
+                return controls(NSTextField.self, in: sheet).contains { $0.stringValue.contains(text) }
+            }
+            let target = try #require(controls(NSComboBox.self, in: panel).first)
+            let start = try button("Rebase", in: panel)
+            let updateRefs = try button("Update dependent refs", in: panel)
+            try await wait("options load") { updateRefs.state == .on && !target.stringValue.isEmpty }
+
+            target.stringValue = ""
+            start.performClick(nil)
+            try await wait("missing branch message", seconds: 5) { shows("Please select a branch") }
+            try await answer("OK")
+
+            updateRefs.performClick(nil)
+            target.stringValue = "does-not-exist"
+            start.performClick(nil)
+            try await wait("failed rebase can be closed") {
+                panel.attachedSheet.map { controls(NSButton.self, in: $0).contains { $0.title == "OK" && $0.isEnabled } } ?? false
+            }
+            try await answer("OK")
+            try await wait("ready again") { start.isEnabled }
+            try await Task.sleep(for: .seconds(1))
+            #expect(updateRefs.state == .off, "a failed attempt keeps the chosen options")
+
+            let interactive = try button("Interactive Rebase", in: panel)
+            interactive.performClick(nil)
+            target.stringValue = "main"
+            start.performClick(nil)
+            try await wait("todo editor opens", seconds: 15) { shows("Edit Git’s rebase todo") }
+            try await answer("Cancel")
+            try await wait("ready after the editor") { start.isEnabled }
+            interactive.performClick(nil)
+
+            controller.specificRangeOption.performClick(nil)
+            controller.fromField.stringValue = ""
+            start.performClick(nil)
+            try await wait("rebase without a complete range", seconds: 20) {
+                if let sheet = panel.attachedSheet, let ok = controls(NSButton.self, in: sheet).first(where: { $0.title == "OK" }), ok.isEnabled { ok.performClick(nil) }
+                return closed == true
+            }
+            let parent = try fixture.git(["rev-parse", "side^"], in: repo)
+            #expect(try parent == fixture.git(["rev-parse", "main"], in: repo), "an incomplete range rebases the whole branch")
+        }
+
+        @Test("Rebase window opens Add files") private static func rebaseAddFiles() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.conflictRepository()
+            try fixture.git(["merge", "--abort"], in: repo)
+            _ = try? fixture.git(["rebase", "topic"], in: repo)
+            let module = try await fixture.module(repo)
+            let browser = RepositoryBrowserViewController(repositoryModule: module)
+            let owner = NSWindow(contentViewController: browser)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            let controller = RebaseManagerViewController(source: module)
+            let panel = NSPanel(contentViewController: controller)
+            panel.isReleasedWhenClosed = false
+            controller.panel = panel
+            defer { panel.close() }
+            let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let add = try #require(DialogBehaviorTests.allSubviews(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "Add files…" })
+            try await wait("rebase state loads") { !(add.superview?.isHidden ?? true) }
+            add.performClick(nil)
+            func opened() -> [NSWindow] { NSApp.windows.filter { !existing.contains(ObjectIdentifier($0)) && $0.isVisible } }
+            defer { opened().forEach { $0.close() } }
+            try await wait("a window opens") { !opened().isEmpty }
+            #expect(opened().map(\.title) == ["Add files"], "\(opened().map(\.title))")
+        }
+
         @Test("A rebasing pull with conflicts opens the Rebase window") private static func rebasingPullOpensRebase() async throws {
             let fixture = try Fixture()
             defer { fixture.remove() }

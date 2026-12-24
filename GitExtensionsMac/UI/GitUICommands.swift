@@ -951,6 +951,11 @@ final class GitUICommands {
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
+    func startAddFiles(added: @escaping () -> Void) {
+        guard let source = repositoryModule as? any RepositoryAddingFilesDataSource else { return }
+        startAddFiles(source: source, added: added)
+    }
+
     private func startAddFiles(source: any RepositoryAddingFilesDataSource, paths: [String] = [], added: @escaping () -> Void = {}) {
         let controller = CommandLineAddFilesWindow(source: source, paths: paths) { [weak self] in
             self?.notifyRepositoryChanged()
