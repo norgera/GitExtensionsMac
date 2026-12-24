@@ -68,6 +68,7 @@ final class RevisionDiffViewController: RetainingSplitViewController {
     private var isImplicitSelection = false
     private var didSetInitialDivider = false
     var restoredFileListWidth: ((CGFloat) -> CGFloat?)?
+    var defaultFileListWidth: CGFloat = 300
 
     var scriptFileContext: [String: [String]] {
         ["SelectedRelativePaths": filesController.currentlySelectedFiles().map(\.path),
@@ -217,7 +218,7 @@ final class RevisionDiffViewController: RetainingSplitViewController {
         super.viewDidLayout()
         guard !didSetInitialDivider, splitView.bounds.width > 0, view.window != nil else { return }
         didSetInitialDivider = true
-        setRetainedPosition(restoredFileListWidth?(primaryLength) ?? 300)
+        setRetainedPosition(restoredFileListWidth?(primaryLength) ?? defaultFileListWidth)
     }
 
     func setDiffs(revisions: [Commit], headID: ObjectID?) {

@@ -194,6 +194,9 @@ extension UIIntegrationTests {
                 commitWindow.window!.contentRect(forFrameRect: commitWindow.window!.frame).size == NSSize(width: 717, height: 529)
                     && commitWindow.window!.minSize == NSSize(width: 150, height: 148), "pinned CommitDiff actual Designer client/minimum dimensions")
             #expect(
+                abs((commitWindow.infoController.view.frame.height) - 200) <= 1 && abs((commitWindow.diffController.dividerPosition ?? 0) - 260) <= 1,
+                "commit info height and file list width as CommitDiff: \(commitWindow.infoController.view.frame.height) \(commitWindow.diffController.dividerPosition ?? 0)")
+            #expect(
                 !commitWindow.diffController.filesController.isToolbarItemVisible("btnCollapseGroups")
                     && !commitWindow.diffController.filesController.isToolbarItemVisible("btnRefresh"),
                 "single-parent standalone commit list excludes source-inapplicable collapse/refresh controls")
@@ -202,6 +205,9 @@ extension UIIntegrationTests {
             let content = comparison.contentViewController as! RevisionComparisonGridController
             try await wait("comparison stream") { !content.isLoading && !content.revisions.isEmpty && !content.grid.isShowingLoading }
             #expect(!content.view.subviews.contains { $0 is NSStackView }, "comparison grid has no extra branch/text filter toolbar")
+            #expect(
+                abs((content.diff.dividerPosition ?? 0) - 188) <= 1,
+                "file list width as FormLog: \(content.diff.dividerPosition ?? 0)")
             #expect(
                 !content.diff.filesController.canUseFindInCommitFilesGitGrep && !content.diff.filesController.canAutoRefresh,
                 "FormLog standalone file-list capability gates")

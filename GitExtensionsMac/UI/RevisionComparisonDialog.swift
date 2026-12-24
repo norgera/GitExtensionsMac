@@ -16,6 +16,7 @@ final class CommitDiffWindowController: NSWindowController, NSWindowDelegate {
         split.splitView.isVertical = false
         super.init(window: nil)
         infoController.source = infoSource
+        diffController.defaultFileListWidth = 260
         split.addSplitViewItem(NSSplitViewItem(viewController: infoController))
         split.splitViewItems[0].minimumThickness = 100
         split.splitViewItems[0].preferredThicknessFraction = 0.3
@@ -27,7 +28,7 @@ final class CommitDiffWindowController: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: 150, height: 148)
         window.setFrameAutosaveName("GitExtensionsMac.CommitDiff")
         window.contentView?.layoutSubtreeIfNeeded()
-        split.setRetainedPosition(160)
+        split.setRetainedPosition(200)
         window.isReleasedWhenClosed = false
         self.window = window
         window.delegate = self
@@ -135,6 +136,7 @@ final class RevisionPairViewController: NSViewController {
         directoryButton.target = self; directoryButton.action = #selector(directoryClicked)
         let options = NSStackView(views: [baseCheckbox, directoryButton]); options.spacing = 20
         options.translatesAutoresizingMaskIntoConstraints = false
+        diff.defaultFileListWidth = 345
         diff.filesController.supportsFindInCommitFilesGitGrep = false
         diff.filesController.canAutoRefresh = false
         addChild(diff); diff.view.translatesAutoresizingMaskIntoConstraints = false
@@ -226,6 +228,7 @@ final class RevisionComparisonGridController: NSViewController {
         ])
         split.view.topAnchor.constraint(equalTo: root.topAnchor).isActive = true
         if !choosing {
+            diff.defaultFileListWidth = 188
             diff.filesController.supportsFindInCommitFilesGitGrep = false
             diff.filesController.canAutoRefresh = false
         }

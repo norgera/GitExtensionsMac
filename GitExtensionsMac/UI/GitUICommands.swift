@@ -1612,7 +1612,7 @@ final class GitUICommands {
         guard let source = repositoryModule as? any RepositoryRevisionComparingDataSource, let owner = owner ?? browser?.view.window else { return nil }
         let content = RevisionComparisonGridController(source: source)
         content.grid.dataSource = repositoryModule as? any RepositoryRevisionGridDataSource
-        let controller = RevisionComparisonWindowController(content: content, title: "Diff", size: NSSize(width: 900, height: 650), autosave: "GitExtensionsMac.CompareRevisions")
+        let controller = RevisionComparisonWindowController(content: content, title: "Diff", size: NSSize(width: 750, height: 529), autosave: "GitExtensionsMac.CompareRevisions")
         configureComparisonDiff(content.diff, owner: controller.window)
         content.grid.onViewSelected = { [weak self, weak controller] in self?.startViewRevisions($0, owner: controller?.window) }
         configureComparisonGrid(content, controller: controller)
