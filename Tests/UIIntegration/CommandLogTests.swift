@@ -215,6 +215,34 @@ extension UIIntegrationTests {
             #expect(tabs.selectedTabViewItem?.label == "Command log")
         }
 
+        @Test("Log entries read as in upstream") private static func entryText() throws {
+            let started = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 4, hour: 5, minute: 6, second: 7)))
+            var entry = CommandLogEntry(
+                id: UUID(), startedAt: started, arguments: ["-c", "color.ui=never", "log", "-1"], directory: "/tmp/repo", accessesRemote: false,
+                mayChangeRepository: false)
+            #expect(entry.columnLine == "05:06:07.000   running                git log -1", "a running command leaves its later columns blank")
+            entry.processID = 4321
+            entry.isOnMainThread = true
+            entry.duration = 1.2345
+            entry.exitStatus = 0
+            let separator = Locale.current.groupingSeparator ?? ""
+            let duration = "1\(separator)234 ms"
+            let padded = String(repeating: " ", count: max(0, 9 - duration.count)) + duration
+            #expect(entry.columnLine == "05:06:07.000 \(padded)    4321 UI   0 git log -1", "columns line up")
+            entry.duration = 0.004
+            #expect(entry.columnLine.contains("     04 ms    4321"), "short durations keep two digits")
+            let detail = entry.detail.components(separatedBy: "\n")
+            #expect(
+                detail.map { String($0.prefix(13)) } == [
+                    "File name:   ", "Arguments:   ", "Working dir: ", "Process ID:  ", "Started at:  ", "UI Thread?:  ", "Duration:    ", "Exit code:   ",
+                    "Error:       ", "Call stack:  ",
+                ], "detail labels and order")
+            #expect(detail[0].hasSuffix("git") && detail[1].hasSuffix("-c color.ui=never log -1") && detail[6].hasSuffix("4 ms") && detail[7].hasSuffix("0"))
+            entry.exitStatus = nil
+            entry.failedToExecute = true
+            #expect(entry.columnLine.contains(" UI exc git"), "a command that could not start shows exc")
+        }
+
         @MainActor private static func verifyWindowActions() {
             let controller = CommandLogWindowController()
             let window = controller.window!

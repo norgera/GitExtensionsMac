@@ -50,6 +50,58 @@ package struct CommandLogEntry: Sendable, Identifiable, Equatable {
         return Self.quoted(["git"] + Self.argumentsWithoutConfiguration(arguments))
     }
 
+    package var columnLine: String {
+        let time = Self.timeFormatter.string(from: startedAt)
+        let elapsed = duration.map { (Self.durationFormatter.string(from: NSNumber(value: $0 * 1000)) ?? "") + " ms" } ?? "running"
+        let exit = exitStatus.map(String.init) ?? (failedToExecute || cancelled ? "exc" : "")
+        return [time, Self.padded(elapsed, 9), Self.padded(processID.map(String.init) ?? "", 7), isOnMainThread ? "UI" : "  ",
+                Self.padded(exit, 3), displayCommand].joined(separator: " ") + (cancelled ? "  cancelled" : "")
+    }
+
+    package var detail: String {
+        let error = cancelled ? "cancelled" : failedToExecute ? "could not be started" : "not captured"
+        let elapsed = duration.map { (Self.detailFormatter.string(from: NSNumber(value: $0 * 1000)) ?? "") + " ms" } ?? "still running"
+        return [
+            "File name:   " + executable,
+            "Arguments:   " + Self.quoted(arguments),
+            "Working dir: " + directory,
+            "Process ID:  " + (processID.map(String.init) ?? "unknown"),
+            "Started at:  " + startedAt.ISO8601Format(.init(includingFractionalSeconds: true, timeZone: .current)),
+            "UI Thread?:  " + (isOnMainThread ? "True" : "False"),
+            "Duration:    " + elapsed,
+            "Exit code:   " + (exitStatus.map(String.init) ?? "unknown"),
+            "Error:       " + error,
+            "Call stack:  " + (callStack.isEmpty ? "not captured" : "\n" + callStack.joined(separator: "\n"))
+        ].joined(separator: "\n")
+    }
+
+    private static func padded(_ text: String, _ width: Int) -> String {
+        String(repeating: " ", count: max(0, width - text.count)) + text
+    }
+
+    private static let timeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "HH:mm:ss.SSS"
+        return formatter
+    }()
+
+    private static let durationFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        formatter.minimumIntegerDigits = 2
+        formatter.maximumFractionDigits = 0
+        return formatter
+    }()
+
+    private static let detailFormatter: NumberFormatter = {
+        let formatter = NumberFormatter()
+        formatter.usesGroupingSeparator = false
+        formatter.minimumIntegerDigits = 1
+        formatter.maximumFractionDigits = 3
+        return formatter
+    }()
+
     static func argumentsWithoutConfiguration(_ arguments: [String]) -> [String] {
         var skip = false
         return arguments.filter {

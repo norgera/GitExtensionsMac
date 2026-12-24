@@ -173,10 +173,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
             field.font = AppSettingsStore.shared.monospaceFont
             return field
         }
-        let entry = entries[row]
-        let duration = entry.duration.map { String(format: "%.0f ms", $0 * 1000) } ?? "running"
-        let state = entry.cancelled ? "cancelled" : entry.exitStatus.map(String.init) ?? (entry.failedToExecute ? "error" : "")
-        let field = TableLabel(labelWithString: "\(Self.time.string(from: entry.startedAt))  \(duration)  \(entry.processID.map(String.init) ?? "")  \(entry.isOnMainThread ? "UI" : "")  \(state)  \(entry.displayCommand)")
+        let field = TableLabel(labelWithString: entries[row].columnLine)
         field.font = AppSettingsStore.shared.monospaceFont
         return field
     }
@@ -187,7 +184,6 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         refresh()
         window?.makeFirstResponder(tabViewItem?.identifier as? String == "cache" ? cacheTable : table)
     }
-    private static let time: DateFormatter = { let value = DateFormatter(); value.dateFormat = "HH:mm:ss.SSS"; return value }()
     private func refresh() {
         if tabs.selectedTabViewItem?.identifier as? String == "cache" { refreshCache(); return }
         let updated = CommandLog.shared.snapshot()
@@ -195,6 +191,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         let followsTail = entries.isEmpty || table.selectedRow == entries.count - 1
         let selected = entries.indices.contains(table.selectedRow) ? entries[table.selectedRow].id : nil
         entries = updated
+        fitColumn(table, entries.map(\.columnLine))
         table.reloadData()
         if !entries.isEmpty {
             let row = followsTail ? entries.count - 1 : entries.firstIndex { $0.id == selected } ?? 0
@@ -203,11 +200,17 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         }
         updateDetail()
     }
+    private func fitColumn(_ table: NSTableView, _ lines: [String]) {
+        let font = AppSettingsStore.shared.monospaceFont
+        let longest = lines.max { $0.utf16.count < $1.utf16.count }.map { ($0 as NSString).size(withAttributes: [.font: font]).width } ?? 0
+        table.tableColumns.first?.maxWidth = .greatestFiniteMagnitude
+        table.tableColumns.first?.width = max(table.enclosingScrollView?.contentSize.width ?? 0, longest + 12)
+    }
     private func updateDetail() {
         if entries.isEmpty { return }
         guard entries.indices.contains(table.selectedRow) else { detail.string = ""; return }
         let entry = entries[table.selectedRow]
-        detail.string = "Command: \(entry.commandLine)\nWorking dir: \(entry.directory)\nProcess ID: \(entry.processID.map(String.init) ?? "unknown")\nUI thread: \(entry.isOnMainThread)\nStarted at: \(entry.startedAt.ISO8601Format())\nDuration: \(entry.duration.map { String(format: "%.3f ms", $0 * 1000) } ?? "still running")\nExit code: \(entry.exitStatus.map(String.init) ?? "unknown")\nCancelled: \(entry.cancelled)\nLaunch error: \(entry.failedToExecute)\nRemote: \(entry.accessesRemote)\nMay change repository: \(entry.mayChangeRepository)\nOutput bytes: \(entry.stdoutBytes) stdout, \(entry.stderrBytes) stderr\nOutput bodies: not captured (credential safety)\nCall stack:\n\(entry.callStack.isEmpty ? "not captured" : entry.callStack.joined(separator: "\n"))"
+        detail.string = entry.detail
     }
     private func refreshCache() {
         let updated = CommandCache.shared.snapshot()
@@ -215,10 +218,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         let followsTail = cachedEntries.isEmpty || cacheTable.selectedRow == cachedEntries.count - 1
         let selected = cacheTable.selectedRow
         cachedEntries = updated
-        let font = AppSettingsStore.shared.monospaceFont
-        let longest = cachedEntries.map { ($0.displayString as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        cacheTable.tableColumns.first?.maxWidth = .greatestFiniteMagnitude
-        cacheTable.tableColumns.first?.width = max(cacheTable.enclosingScrollView?.contentSize.width ?? 0, longest + 12)
+        fitColumn(cacheTable, cachedEntries.map(\.displayString))
         cacheTable.reloadData()
         if !cachedEntries.isEmpty {
             let row = followsTail ? cachedEntries.count - 1 : min(max(0, selected), cachedEntries.count - 1)
