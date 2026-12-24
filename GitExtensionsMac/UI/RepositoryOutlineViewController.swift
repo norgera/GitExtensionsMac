@@ -106,13 +106,19 @@ enum RepositoryTreeBuilder {
     static func build(
         references: RepositoryReferenceState,
         navigation: RepositoryNavigationState,
-        preferences: RepositoryTreePreferences
+        preferences: RepositoryTreePreferences,
+        aheadBehind: [String: AheadBehindData] = [:]
     ) -> [RepositoryTreeNode] {
         let effectiveSortOrder: RepositoryTreeSortOrder = preferences.sortBy == .gitDefault
             ? .ascending
             : preferences.sortOrder
+        let localDisplay = Dictionary(aheadBehind.values.map { ("refs/heads/" + $0.branch, $0.display()) }, uniquingKeysWith: { first, _ in first })
+        let remoteDisplay = Dictionary(
+            aheadBehind.values.sorted { $0.branch < $1.branch }.map { ($0.remoteRef, $0.display(reverse: true)) },
+            uniquingKeysWith: { first, _ in first })
         let localBranches = buildBranchTree(
             references.branches,
+            aheadBehind: localDisplay,
             isRemote: false,
             namespace: "local",
             sortBy: preferences.sortBy,
@@ -130,6 +136,7 @@ enum RepositoryTreeBuilder {
                 toolTip: remote.fetchURL,
                 children: buildBranchTree(
                     remote.branches,
+                    aheadBehind: remoteDisplay,
                     isRemote: true,
                     namespace: remote.name,
                     sortBy: preferences.sortBy,
@@ -300,6 +307,7 @@ enum RepositoryTreeBuilder {
 
     private static func buildBranchTree(
         _ branches: [Branch],
+        aheadBehind: [String: String],
         isRemote: Bool,
         namespace: String,
         sortBy: RepositoryTreeSortBy,
@@ -314,18 +322,15 @@ enum RepositoryTreeBuilder {
             for (index, part) in parts.enumerated() {
                 let prefix = parts.prefix(index + 1).joined(separator: "/")
                 if index == parts.count - 1 {
-                    let aheadBehind = branch.ahead > 0 || branch.behind > 0
-                        ? " (↑\(branch.ahead) ↓\(branch.behind))"
-                        : ""
                     let fullName = isRemote ? "\(namespace)/\(branch.name)" : branch.name
                     let state = [
                         branch.isCurrent ? "current" : nil,
                         branch.remoteName.map { "tracks \($0)" },
-                        aheadBehind.isEmpty ? nil : "ahead \(branch.ahead), behind \(branch.behind)"
+                        branch.ahead == 0 && branch.behind == 0 ? nil : "ahead \(branch.ahead), behind \(branch.behind)"
                     ].compactMap { $0 }.joined(separator: ", ")
                     let node = RepositoryTreeNode(
                         id: "\(isRemote ? "remote-branch" : "branch"):\(fullName)",
-                        title: part + aheadBehind,
+                        title: aheadBehind[branch.id].map { "\(part) (\($0))" } ?? part,
                         kind: isRemote ? .remoteBranch(branch) : .branch(branch),
                         symbolName: isRemote ? "BranchRemote" : "BranchLocal",
                         toolTip: state.isEmpty ? fullName : "\(fullName)\n\(state)"
@@ -542,11 +547,18 @@ enum RepositoryTreeBuilder {
             let rhsPriority = nodePriority($1, patterns: patterns)
             if lhsPriority != rhsPriority { return lhsPriority < rhsPriority }
             let result = versionAware
-                ? $0.title.localizedStandardCompare($1.title)
-                : $0.title.caseInsensitiveCompare($1.title)
+                ? sortTitle($0).localizedStandardCompare(sortTitle($1))
+                : sortTitle($0).caseInsensitiveCompare(sortTitle($1))
             return order == .ascending ? result == .orderedAscending : result == .orderedDescending
         }
         for node in nodes { sortRecursively(&node.children, order: order, versionAware: versionAware, patterns: patterns) }
+    }
+
+    private static func sortTitle(_ node: RepositoryTreeNode) -> String {
+        switch node.kind {
+        case .branch(let branch), .remoteBranch(let branch): branch.name.split(separator: "/").last.map(String.init) ?? branch.name
+        default: node.title
+        }
     }
 
     private static func nodePriority(_ node: RepositoryTreeNode, patterns: String) -> Int {
@@ -795,6 +807,7 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
     private var menuFocusedNode: RepositoryTreeNode?
     private var repositoryReferences: RepositoryReferenceState?
     private var repositoryNavigation: RepositoryNavigationState?
+    private var repositoryAheadBehind: [String: AheadBehindData] = [:]
     private var hasAppliedRepositoryState = false
     private var ignoreSelectionChangedEvent = false
 
@@ -917,9 +930,11 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
     func apply(
         identity: RepositoryIdentityState,
         references: RepositoryReferenceState,
-        navigation: RepositoryNavigationState
+        navigation: RepositoryNavigationState,
+        aheadBehind: [String: AheadBehindData] = [:]
     ) {
         repositoryReferences = references
+        repositoryAheadBehind = aheadBehind
         repositoryNavigation = navigation
         isBareRepository = identity.currentRepository.isBare
         rebuildTree(preservingExpansion: hasAppliedRepositoryState)
@@ -1027,7 +1042,8 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         visibleRoots = RepositoryTreeBuilder.build(
             references: repositoryReferences,
             navigation: repositoryNavigation,
-            preferences: preferences
+            preferences: preferences,
+            aheadBehind: AppSettingsStore.shared.browseDisplayPreferences.showAheadBehind ? repositoryAheadBehind : [:]
         )
         if !hasExpandedBisect, visibleRoots.first?.id == RepositoryTreeBuilder.bisectRootID {
             hasExpandedBisect = true

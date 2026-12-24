@@ -220,6 +220,8 @@ extension UIIntegrationTests {
                 let row = try #require((0..<table.numberOfRows).first { (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == name })
                 return try #require(table.view(atColumn: 3, row: row, makeIfNecessary: true) as? NSButton)
             }
+            let mainRow = try #require((0..<table.numberOfRows).first { (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue == "main" })
+            #expect((table.view(atColumn: 2, row: mainRow, makeIfNecessary: true) as? NSTextField)?.stringValue == "0↑↓", "a branch in sync with its remote")
             try pushCheck("topic").performClick(nil)
             try await reload()
             #expect(try pushCheck("topic").state == .on && pushCheck("main").state == .off, "the ticked branch stays ticked")

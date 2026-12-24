@@ -506,7 +506,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         revisionGridController.setShowsTagReferences(AppSettingsStore.shared.tagPreferences.showTagsInRevisionGrid)
         revisionGridController.reloadAppearance()
         if let repositoryIdentity, let repositoryReferences, let repositoryNavigation {
-            outlineController.apply(identity: repositoryIdentity, references: repositoryReferences, navigation: repositoryNavigation)
+            outlineController.apply(identity: repositoryIdentity, references: repositoryReferences, navigation: repositoryNavigation, aheadBehind: repositoryAheadBehind)
         }
         updateToolbarRepositoryState()
         if let selectedCommitID, let commit = revisions.first(where: { $0.id == selectedCommitID }) {
@@ -1810,7 +1810,8 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         outlineController.apply(
             identity: state.identity,
             references: state.references,
-            navigation: state.navigation
+            navigation: state.navigation,
+            aheadBehind: state.aheadBehind
         )
 
         refreshToolbarNavigationState()
@@ -1822,7 +1823,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         statusLabel.stringValue = "Ready"
         let revisionCount = revisions.filter { !$0.isArtificial }.count
         let branchState = state.references.branches.first(where: \.isCurrent).map { branch in
-            let counts = AppSettingsStore.shared.browseDisplayPreferences.branchCounts(ahead: branch.ahead, behind: branch.behind)
+            let counts = AppSettingsStore.shared.browseDisplayPreferences.branchCounts(repositoryAheadBehind[branch.name])
             return "   \(branch.name)\(counts)"
         } ?? unbornBranchName.map { "   \($0)" } ?? "   Detached HEAD"
         repositoryStateLabel.stringValue = "\(revisionCount) revisions\(branchState)"
@@ -1927,7 +1928,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         guard let repositoryReferences else { return }
         let revisionCount = revisions.filter { !$0.isArtificial }.count
         let branchState = repositoryReferences.branches.first(where: \.isCurrent).map { branch in
-            let counts = AppSettingsStore.shared.browseDisplayPreferences.branchCounts(ahead: branch.ahead, behind: branch.behind)
+            let counts = AppSettingsStore.shared.browseDisplayPreferences.branchCounts(repositoryAheadBehind[branch.name])
             return "   \(branch.name)\(counts)"
         } ?? unbornBranchName.map { "   \($0)" } ?? "   Detached HEAD"
         repositoryStateLabel.stringValue = "\(revisionCount) revisions\(branchState)"

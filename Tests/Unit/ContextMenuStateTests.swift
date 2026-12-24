@@ -596,6 +596,35 @@ extension UnitTests {
             #expect(restored == ["branch:main", "tag:release/v1"], "tree: refresh restores surviving selections and drops stale refs")
         }
 
+        @Test("Branch titles show ahead and behind") private static func branchTitlesShowAheadBehind() throws {
+            func branch(_ name: String, remote: Bool = false) -> Branch {
+                Branch(
+                    id: (remote ? "refs/remotes/origin/" : "refs/heads/") + name, name: name, commitID: testObjectID(name), isCurrent: false,
+                    isRemote: remote, remoteName: remote ? "origin" : nil, ahead: 0, behind: 0)
+            }
+            func data(_ name: String, _ remote: String, _ ahead: String, _ behind: String) -> AheadBehindData {
+                AheadBehindData(branch: name, remoteRef: "refs/remotes/origin/" + remote, aheadCount: ahead, behindCount: behind)
+            }
+            let roots = RepositoryTreeBuilder.build(
+                references: RepositoryReferenceState(
+                    branches: ["ahead", "behind", "gone", "both", "same", "none"].map { branch($0) }, tags: [], referencesByCommit: [:]),
+                navigation: RepositoryNavigationState(
+                    remotes: [
+                        Remote(
+                            id: "origin", name: "origin", fetchURL: "/fixture",
+                            branches: ["topic/ahead", "behind", "both", "same", "other"].map { branch($0, remote: true) })
+                    ], stashes: [], worktrees: [], submodules: []),
+                preferences: .init(),
+                aheadBehind: Dictionary(uniqueKeysWithValues: [
+                    data("ahead", "topic/ahead", "2", ""), data("behind", "behind", "0", "3"), data("both", "both", "2", "1"),
+                    data("same", "same", "0", ""), data("gone", "gone", "gone", ""),
+                ].map { ($0.branch, $0) }))
+            #expect(roots[0].children.map(\.title) == ["ahead (2↑)", "behind (3↓)", "both (2↑ 1↓)", "gone (✗)", "none", "same (0↑↓)"])
+            let remote = try #require(roots[1].children.first)
+            #expect(remote.children.map(\.title) == ["behind (3↑)", "both (2↓ 1↑)", "other", "same (0↓↑)", "topic"])
+            #expect(remote.children.last?.children.map(\.title) == ["ahead (2↓)"])
+        }
+
         @Test("Submodule tree structure") private static func testSubmoduleTreeStructure() {
             let paths = ["libraries/child/nested/leaf", "libraries/child", "Tags/other"]
             let modules = paths.map { path in

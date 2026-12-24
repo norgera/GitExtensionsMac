@@ -73,8 +73,8 @@ struct BrowseDisplayPreferences: Codable, Equatable, Sendable {
         showChangedFilesOnCommitButton ? "Commit (\(changedFiles))" : "Commit"
     }
 
-    func branchCounts(ahead: Int, behind: Int) -> String {
-        showAheadBehind && (ahead > 0 || behind > 0) ? " ↑\(ahead) ↓\(behind)" : ""
+    func branchCounts(_ data: AheadBehindData?) -> String {
+        showAheadBehind ? data.map { " " + $0.display() } ?? "" : ""
     }
 }
 

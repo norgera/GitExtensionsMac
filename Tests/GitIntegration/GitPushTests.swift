@@ -94,8 +94,8 @@ extension GitIntegrationTests {
                 headID: testObjectID("1"),
                 isBare: false,
                 localBranches: [
-                    RepositoryPushBranchState(name: "topic", objectID: testObjectID("1"), trackingRemote: nil, mergeWith: nil, ahead: 0, behind: 0),
-                    RepositoryPushBranchState(name: "origin-copy", objectID: testObjectID("1"), trackingRemote: nil, mergeWith: nil, ahead: 0, behind: 0),
+                    RepositoryPushBranchState(name: "topic", objectID: testObjectID("1"), trackingRemote: nil, mergeWith: nil),
+                    RepositoryPushBranchState(name: "origin-copy", objectID: testObjectID("1"), trackingRemote: nil, mergeWith: nil),
                 ],
                 remoteBranches: [],
                 tags: [],
@@ -105,7 +105,8 @@ extension GitIntegrationTests {
                         puttyKeyFile: nil, color: nil, prefix: nil, pushRefSpecs: [], isDisabled: false
                     )
                 ],
-                autoSetupMerge: true
+                autoSetupMerge: true,
+                aheadBehind: [:]
             )
             try #require(trackingState.shouldOfferTrackingReference(for: "topic"), "tracking prompt: an ordinary untracked branch is offered upstream creation")
             try #require(

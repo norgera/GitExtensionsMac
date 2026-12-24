@@ -481,8 +481,8 @@ extension UIIntegrationTests {
             withStore { store, defaults in
                 var value = store.browseDisplayPreferences
                 #expect(value.commitTitle(changedFiles: 3) == "Commit (3)")
-                #expect(value.branchCounts(ahead: 2, behind: 1) == " ↑2 ↓1")
-                #expect(value.branchCounts(ahead: 0, behind: 0).isEmpty)
+                #expect(value.branchCounts(.init(branch: "main", remoteRef: "refs/remotes/origin/main", aheadCount: "2", behindCount: "1")) == " 2↑ 1↓")
+                #expect(value.branchCounts(nil).isEmpty)
                 value.showChangedFilesOnCommitButton = false
                 value.showAheadBehind = false
                 value.showArtificialRevisionCounts = false
@@ -493,7 +493,7 @@ extension UIIntegrationTests {
                 let restored = AppSettingsStore(defaults: defaults).browseDisplayPreferences
                 #expect(restored == value)
                 #expect(restored.commitTitle(changedFiles: 3) == "Commit")
-                #expect(restored.branchCounts(ahead: 2, behind: 1).isEmpty)
+                #expect(restored.branchCounts(.init(branch: "main", remoteRef: "refs/remotes/origin/main", aheadCount: "2", behindCount: "1")).isEmpty)
                 let inherited = try! JSONDecoder().decode(BrowseDisplayPreferences.self, from: Data("{}".utf8))
                 #expect(inherited == BrowseDisplayPreferences())
                 let item = SubmoduleTreeItem(

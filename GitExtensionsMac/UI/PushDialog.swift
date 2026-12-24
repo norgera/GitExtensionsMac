@@ -623,13 +623,16 @@ private final class PushDialogViewController: NSViewController,
         let previousRows = branchRowsRemote == remoteName ? branchRows : []
         branchRowsRemote = remoteName
         let uniqueRemoteNames = Array(Set(remoteNames)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let remotePrefix = "refs/remotes/\(remoteName)/"
         branchRows = state.localBranches.map { local in
             let tracksSelected = local.trackingRemote?.caseInsensitiveCompare(remoteName) == .orderedSame
-            let destination = tracksSelected ? (local.mergeWith ?? local.name) : ""
+            let tracked = AppSettingsStore.shared.browseDisplayPreferences.showAheadBehind
+                ? state.aheadBehind[local.name].flatMap { $0.remoteRef.hasPrefix(remotePrefix) ? $0 : nil } : nil
+            let destination = tracked.map { String($0.remoteRef.dropFirst(remotePrefix.count)) } ?? (tracksSelected ? (local.mergeWith ?? local.name) : "")
             let remote = cached.first(where: { $0.name == local.name })
             let comparison: String
-            if tracksSelected {
-                comparison = aheadBehind(ahead: local.ahead, behind: local.behind)
+            if let tracked {
+                comparison = tracked.display()
             } else if let remote {
                 comparison = remote.objectID == local.objectID ? "=" : "<>"
             } else {
@@ -648,14 +651,6 @@ private final class PushDialogViewController: NSViewController,
             if previous.localBranch != nil { match?.remoteBranch = previous.remoteBranch }
         }
         branchTable.reloadData()
-    }
-
-    private func aheadBehind(ahead: Int, behind: Int) -> String {
-        if ahead == 0, behind == 0 { return "=" }
-        var values: [String] = []
-        if ahead > 0 { values.append("\(ahead)↑") }
-        if behind > 0 { values.append("\(behind)↓") }
-        return values.joined(separator: " ")
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { branchRows.count }

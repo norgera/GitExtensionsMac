@@ -2085,7 +2085,7 @@ extension GitIntegrationTests {
             }
             let state = try await source.loadPushState()
             let main = try #require(state.localBranches.first(where: { $0.name == "main" }), "commit and push: main branch reloads")
-            try #require(main.trackingRemote == "publish" && main.ahead == 0 && main.behind == 0, "commit and push: upstream and ahead/behind state refresh")
+            try #require(main.trackingRemote == "publish" && state.aheadBehind["main"]?.display() == "0↑↓", "commit and push: upstream and ahead/behind state refresh")
         }
 
         private static func testStashCreationOptions(_ fixture: MutationGitFixture) async throws {

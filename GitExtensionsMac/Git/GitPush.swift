@@ -89,8 +89,6 @@ package struct RepositoryPushBranchState: Hashable, Sendable {
     package let objectID: ObjectID
     package let trackingRemote: String?
     package let mergeWith: String?
-    package let ahead: Int
-    package let behind: Int
 }
 
 package struct RepositoryPushRemoteBranchState: Hashable, Sendable {
@@ -108,6 +106,7 @@ package struct RepositoryPushState: Sendable {
     package let tags: [String]
     package let remotes: [RepositoryRemoteConfiguration]
     package let autoSetupMerge: Bool
+    package let aheadBehind: [String: AheadBehindData]
 
     package var isDetached: Bool { currentBranch == nil && headID != nil }
 
@@ -359,9 +358,7 @@ extension GitRepositoryModule: RepositoryPushingDataSource {
                 name: branch.name,
                 objectID: branch.commitID,
                 trackingRemote: reference?.trackingRemote,
-                mergeWith: reference?.mergeWith,
-                ahead: branch.ahead,
-                behind: branch.behind
+                mergeWith: reference?.mergeWith
             )
         }
         let remoteBranches = (state.navigation.remotes.flatMap(\.branches) + state.references.branches)
@@ -380,7 +377,8 @@ extension GitRepositoryModule: RepositoryPushingDataSource {
             remoteBranches: remoteBranches,
             tags: state.references.tags.map(\.name),
             remotes: remotes,
-            autoSetupMerge: autoSetupMerge
+            autoSetupMerge: autoSetupMerge,
+            aheadBehind: state.aheadBehind
         )
     }
 
