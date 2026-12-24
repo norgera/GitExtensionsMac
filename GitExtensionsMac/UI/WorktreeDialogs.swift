@@ -91,6 +91,7 @@ private final class CreateWorktreeViewController: NSViewController, NSTextFieldD
         for button in [existing, new] { button.target = self; button.action = #selector(modeChanged(_:)) }
         branches.target = self; branches.action = #selector(branchChanged)
         name.delegate = self; path.delegate = self
+        path.usesSingleLineMode = true; path.lineBreakMode = .byClipping
         let browse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browsePath))
         create.target = self; create.action = #selector(accept); create.keyEquivalent = "\r"
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelForm)); cancel.keyEquivalent = "\u{1b}"

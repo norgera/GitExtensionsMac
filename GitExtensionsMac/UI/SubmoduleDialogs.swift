@@ -345,7 +345,7 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 782, height: 372))
         for (name, width) in [("Name", 110.0), ("Status", 100.0)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(name)); column.title = name; column.width = width; table.addTableColumn(column)
-            column.minWidth = name == "Name" ? 60 : 100
+            column.minWidth = name == "Name" ? 40 : 100
             column.resizingMask = name == "Name" ? [.autoresizingMask, .userResizingMask] : [.userResizingMask]
         }
         table.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -441,6 +441,8 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
         didRestoreSplitter = true
         view.layoutSubtreeIfNeeded()
         splitterManager.restoreSplitters()
+        view.layoutSubtreeIfNeeded()
+        table.sizeToFit()
     }
     func windowDidBecomeKey(_ notification: Notification) { if !busy, isViewLoaded { reload() } }
     private var selected: Submodule? {

@@ -79,6 +79,8 @@ extension UIIntegrationTests {
             #expect(abs(pullFrame.maxX - local.maxX) < 4 && pullFrame.minX - branch.maxX < 12 && pullFrame.width < 40, "Branch fills the row up to the Pull button")
             let addButton = buttons.first { $0.title == "Add submodule" }!
             #expect(addButton.convert(addButton.bounds, to: root).minY < 20, "nothing is reserved below the buttons")
+            let list = try #require(allSubviews(root).compactMap { $0 as? NSTableView }.first)
+            #expect(list.frame.width <= list.enclosingScrollView!.contentView.bounds.width + 1, "Name fills the list without scrolling sideways")
             for title in ["Update", "Synchronize", "Remove", "Pull"] {
                 try #require(buttons.first { $0.title == title }?.isEnabled == true, Comment(rawValue: "empty manager retains enabled source action " + title))
             }
@@ -562,6 +564,21 @@ extension UIIntegrationTests {
             try #require(owner.attachedSheet === deleteWindow, "Delete Branch stays open when the deletion is declined")
             button(deleteWindow, "Delete").performClick(nil)
             try #require(await deletion.value && requested == [[currentBranch], [currentBranch]], "Delete Branch closes once the deletion succeeds")
+            let cancelledDeletion = Task {
+                await CheckoutBranchDialogs.deleteBranches(availableBranches: deletable, initiallySelected: [currentBranch], owner: owner) { _, _ in
+                    Issue.record("a cancelled deletion must not run")
+                    return true
+                }
+            }
+            try await RepositoryWorkflowTests.waitUntil("Delete Branch reopens") { owner.attachedSheet?.title == "Delete branch" }
+            button(owner.attachedSheet!, "Cancel").performClick(nil)
+            try #require(await !cancelledDeletion.value && owner.attachedSheet == nil, "Cancel closes Delete Branch without deleting")
+            let cancelledRename = Task {
+                await CheckoutBranchDialogs.renameBranch(name: "topic", existingNames: ["topic"], source: module, owner: owner)
+            }
+            try await RepositoryWorkflowTests.waitUntil("Rename Branch can be cancelled") { owner.attachedSheet?.title == "Rename branch" }
+            button(owner.attachedSheet!, "Cancel").performClick(nil)
+            try #require(await cancelledRename.value == nil && owner.attachedSheet == nil, "Cancel closes Rename Branch")
             let rename = Task {
                 await CheckoutBranchDialogs.renameBranch(name: "topic", existingNames: ["topic", currentBranch], source: module, owner: owner)
             }
@@ -881,6 +898,11 @@ extension UIIntegrationTests {
             try #require(previewHead == head && previewStatus == status, "preview preserves HEAD/index/worktree")
             RepositoryWorkflowTests.click(button(cleanup, "Close"))
             try await RepositoryWorkflowTests.waitUntil("cleanup closes") { owner.attachedSheet == nil }
+            let unused = Task { await BisectDialog.present(source: source, selectedRevisions: [], owner: owner, statusChanged: { _ in }) }
+            try await RepositoryWorkflowTests.waitUntil("bisect opens") { owner.attachedSheet?.title == "Bisect" }
+            button(owner.attachedSheet!, "Close").performClick(nil)
+            let unusedResult = await unused.value
+            try #require(!unusedResult.repositoryChanged && owner.attachedSheet == nil, "Close leaves Bisect without changes")
             let bisect = Task { await BisectDialog.present(source: source, selectedRevisions: [], owner: owner, statusChanged: { _ in }) }
             try await RepositoryWorkflowTests.waitUntil("bisect loaded") { owner.attachedSheet.map { button($0, "Start bisect").isEnabled } == true }
             let dialog = owner.attachedSheet!

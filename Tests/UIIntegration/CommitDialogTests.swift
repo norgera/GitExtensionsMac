@@ -630,6 +630,7 @@ extension UIIntegrationTests {
             try fixture.commitAll("base")
             _ = try fixture.git(["checkout", "--detach"])
             let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            _ = try await module.loadRepositoryState()
             let store = AppSettingsStore.shared
             let saved = store.commitPreferences
             defer { store.saveCommitPreferences(saved) }

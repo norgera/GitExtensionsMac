@@ -28,7 +28,7 @@ enum BisectDialog {
             panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
             panel.standardWindowButton(.zoomButton)?.isHidden = true
             panel.isReleasedWhenClosed = false
-            panel.setContentSize(NSSize(width: 248, height: 171))
+            panel.setContentSize(NSSize(width: 248, height: 200))
             controller.panel = panel
             owner.beginSheet(panel)
         }
@@ -80,7 +80,8 @@ private final class BisectViewController: NSViewController, NSWindowDelegate {
         stopButton.target = self
         stopButton.action = #selector(stop)
 
-        let stack = NSStackView(views: [startButton, badButton, goodButton, skipButton, stopButton])
+        let closeButton = NSButton(title: "Close", target: self, action: #selector(NSResponder.cancelOperation(_:)))
+        let stack = NSStackView(views: [startButton, badButton, goodButton, skipButton, stopButton, closeButton])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 4
@@ -93,7 +94,7 @@ private final class BisectViewController: NSViewController, NSWindowDelegate {
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -12)
         ])
-        [startButton, badButton, goodButton, skipButton, stopButton].forEach {
+        [startButton, badButton, goodButton, skipButton, stopButton, closeButton].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             $0.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
             $0.heightAnchor.constraint(equalToConstant: 25).isActive = true

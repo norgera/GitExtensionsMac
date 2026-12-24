@@ -175,6 +175,10 @@ private class BranchFormViewController<Result>: NSViewController, NSWindowDelega
 
     override func cancelOperation(_ sender: Any?) { finish(nil) }
 
+    func makeCancelButton() -> NSButton {
+        NSButton(title: "Cancel", target: self, action: #selector(NSResponder.cancelOperation(_:)))
+    }
+
     func reject(_ message: String, restoring button: NSButton) {
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -325,7 +329,7 @@ private final class CheckoutBranchViewController: BranchFormViewController<Check
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         checkoutButton.target = self; checkoutButton.action = #selector(checkout)
         checkoutButton.keyEquivalent = "\r"
-        let buttons = NSStackView(views: [spacer, checkoutButton])
+        let buttons = NSStackView(views: [spacer, makeCancelButton(), checkoutButton])
         buttons.orientation = .horizontal; buttons.alignment = .centerY; buttons.spacing = 8
 
         [branchTypeRow, selectorRow, separator, remoteOptions, changesGroup, buttons].forEach {
@@ -600,7 +604,7 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
         checkout.imagePosition = .imageLeft
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [spacer, checkout])
+        let buttons = NSStackView(views: [spacer, makeCancelButton(), checkout])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 8
@@ -710,7 +714,7 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
         create.image = AppKitFactory.resourceImage("BranchCreate", accessibilityDescription: "Create branch"); create.imagePosition = .imageLeft
         name.delegate = self
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [spacer, create]); buttons.orientation = .horizontal; buttons.spacing = 8
+        let buttons = NSStackView(views: [spacer, makeCancelButton(), create]); buttons.orientation = .horizontal; buttons.spacing = 8
         let orphanBox = NSBox(); orphanBox.title = "Orphan"
         let orphanStack = NSStackView(views: [orphan, clear]); orphanStack.orientation = .horizontal; orphanStack.alignment = .centerY; orphanStack.spacing = 6
         orphanBox.contentView = padded(orphanStack, x: 10, y: 8)
@@ -872,7 +876,7 @@ private final class DeleteBranchViewController: BranchFormViewController<Void> {
         deleteButton.keyEquivalent = "\r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [spacer, deleteButton])
+        let buttons = NSStackView(views: [spacer, makeCancelButton(), deleteButton])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 8
@@ -1069,7 +1073,7 @@ private final class RenameBranchViewController: BranchFormViewController<Reposit
     override func loadView() {
         let root = NSView()
         renameButton.target = self; renameButton.action = #selector(accept); renameButton.keyEquivalent = "\r"
-        let row = NSStackView(views: [NSTextField(labelWithString: "New name:"), name, renameButton]); row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 8
+        let row = NSStackView(views: [NSTextField(labelWithString: "New name:"), name, makeCancelButton(), renameButton]); row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 8
         pin(row, in: root, inset: 10); name.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
         view = root
     }
