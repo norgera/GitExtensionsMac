@@ -55,6 +55,27 @@ extension GitIntegrationTests {
             try creationRequire(CloneSourceParser.extract(from: "blah") == nil, "non-URL clipboard text is ignored")
         }
 
+        @Test("Clone starts from the given address before the clipboard, the history and the current remote") private static func testCloneStartingValues() throws {
+            let folder = FileManager.default.temporaryDirectory.path
+            func values(
+                requested: String? = nil, clipboard: String? = nil, history: [String] = [], remote: String? = nil, preferred: String = "",
+                repository: String? = nil, workingDirectory: String? = nil
+            ) -> [String] {
+                let value = CloneStartingValues.resolve(
+                    requested: requested, clipboard: clipboard, history: history, currentRemote: remote, preferredDestination: preferred,
+                    currentRepository: repository, workingDirectory: workingDirectory)
+                return [value.source, value.destination]
+            }
+            let given = "https://example.invalid/given.git"
+            let copied = "https://example.invalid/copied.git"
+            #expect(values(requested: given, clipboard: copied, history: ["old"], preferred: "/clones") == [given, "/clones"])
+            #expect(values(requested: folder, clipboard: copied, preferred: "/clones") == [copied, folder])
+            #expect(values(clipboard: "git clone \(copied)", history: ["old"], remote: "remote") == [copied, ""])
+            #expect(values(clipboard: "text", history: ["old", "older"], remote: "remote") == ["old", ""])
+            #expect(values(remote: "remote", repository: "/work/repo", workingDirectory: "/work/repo/dir") == ["remote", "/work"])
+            #expect(values(workingDirectory: "/work") == ["", "/work"])
+        }
+
         @Test("Clone variants and remote branches") private static func testCloneVariantsAndRemoteBranches() async throws {
             let fixture = try CreationFixture.make()
             defer { fixture.remove() }

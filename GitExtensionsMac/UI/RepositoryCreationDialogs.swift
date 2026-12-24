@@ -12,15 +12,20 @@ extension GitUICommands {
     static func startCloneRepository(
         source: any RepositoryCreating,
         owner: NSWindow,
-        initialSource: String? = nil,
-        initialDestination: URL? = nil,
+        requested: String? = nil,
+        currentRemote: String? = nil,
+        currentRepository: URL? = nil,
+        workingDirectory: URL? = nil,
         onCreated: @escaping (RepositoryCreationResult) -> Void
     ) {
         RepositoryCreationDialogs.presentClone(
             source: source,
             owner: owner,
-            initialSource: initialSource,
-            initialDestination: initialDestination,
+            starting: .resolve(
+                requested: requested, clipboard: NSPasteboard.general.string(forType: .string),
+                history: AppSettingsStore.shared.remoteRepositoryHistory, currentRemote: currentRemote,
+                preferredDestination: AppSettingsStore.shared.repositoryCreationPreferences.cloneDestinationPath,
+                currentRepository: currentRepository?.path, workingDirectory: workingDirectory?.path),
             onCreated: onCreated
         )
     }
@@ -48,15 +53,13 @@ private enum RepositoryCreationDialogs {
     static func presentClone(
         source: any RepositoryCreating,
         owner: NSWindow,
-        initialSource: String?,
-        initialDestination: URL?,
+        starting: CloneStartingValues,
         onCreated: @escaping (RepositoryCreationResult) -> Void
     ) {
         guard owner.attachedSheet == nil else { owner.attachedSheet?.makeKeyAndOrderFront(nil); return }
         let controller = CloneRepositoryViewController(
             source: source,
-            initialSource: initialSource,
-            initialDestination: initialDestination,
+            starting: starting,
             onCreated: onCreated
         )
         let panel = NSPanel(contentViewController: controller)
@@ -97,8 +100,7 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
 
     weak var panel: NSPanel?
     private let source: any RepositoryCreating
-    private let initialSource: String?
-    private let initialDestination: URL?
+    private let starting: CloneStartingValues
     private let onCreated: (RepositoryCreationResult) -> Void
     private let sourceField = NSComboBox()
     private let destinationField = NSComboBox()
@@ -115,13 +117,11 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
 
     init(
         source: any RepositoryCreating,
-        initialSource: String?,
-        initialDestination: URL?,
+        starting: CloneStartingValues,
         onCreated: @escaping (RepositoryCreationResult) -> Void
     ) {
         self.source = source
-        self.initialSource = initialSource
-        self.initialDestination = initialDestination
+        self.starting = starting
         self.onCreated = onCreated
         super.init(nibName: nil, bundle: nil)
     }
@@ -131,18 +131,11 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
 
     override func loadView() {
         let root = NSView()
-        let preferences = AppSettingsStore.shared.repositoryCreationPreferences
         sourceField.usesDataSource = false
         sourceField.addItems(withObjectValues: AppSettingsStore.shared.remoteRepositoryHistory)
         sourceField.placeholderString = "Repository URL or local path"
         sourceField.delegate = self
-        if let clipboard = Self.cloneSourceFromPasteboard() {
-            sourceField.stringValue = clipboard
-        } else if let initialSource, !initialSource.isEmpty {
-            sourceField.stringValue = initialSource
-        } else if let first = AppSettingsStore.shared.remoteRepositoryHistory.first {
-            sourceField.stringValue = first
-        }
+        sourceField.stringValue = starting.source
 
         destinationField.usesDataSource = false
         destinationField.placeholderString = "/path/to/parent directory"
@@ -152,9 +145,7 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
             if !paths.contains(parent) { paths.append(parent) }
         }
         destinationField.addItems(withObjectValues: recentParents)
-        destinationField.stringValue = preferences.cloneDestinationPath.isEmpty
-            ? (initialDestination?.path ?? "")
-            : preferences.cloneDestinationPath
+        destinationField.stringValue = starting.destination
         subdirectoryField.delegate = self
         subdirectoryField.stringValue = source.suggestedCloneSubdirectory(for: sourceField.stringValue)
         branchField.usesDataSource = false
@@ -408,10 +399,6 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
         var preferences = AppSettingsStore.shared.repositoryCreationPreferences
         preferences.cloneWindowWidth = size.width; preferences.cloneWindowHeight = size.height
         AppSettingsStore.shared.saveRepositoryCreationPreferences(preferences)
-    }
-
-    private static func cloneSourceFromPasteboard() -> String? {
-        CloneSourceParser.extract(from: NSPasteboard.general.string(forType: .string))
     }
 }
 

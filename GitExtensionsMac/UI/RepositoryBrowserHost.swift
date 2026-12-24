@@ -407,10 +407,8 @@ final class ApplicationHostViewController: NSViewController {
         GitUICommands.startCloneRepository(
             source: creator,
             owner: window,
-            initialSource: suggestedRemote?.fetchURL,
-            initialDestination: context.map {
-                URL(fileURLWithPath: $0.repository.path, isDirectory: true).deletingLastPathComponent()
-            }
+            currentRemote: suggestedRemote?.fetchURL,
+            currentRepository: context.map { URL(fileURLWithPath: $0.repository.path, isDirectory: true) }
         ) { [weak self, weak window] result in
             guard let self else { return }
             store.recordRecentRepository(result.repositoryURL)

@@ -109,7 +109,10 @@ final class GitUICommands {
         case .about: await AboutWindowController.show()
         case .clone:
             startCloneRepository(source: GitRepositoryCreator(git: GitProcess(executableURL: executable)), owner: owner,
-                                 initialSource: request.arguments.first, initialDestination: request.currentDirectory) { result in
+                                 requested: request.arguments.first,
+                                 currentRepository: CommandLineRepository.discover(
+                                    candidate: request.arguments.first.map(request.path), currentDirectory: request.currentDirectory),
+                                 workingDirectory: request.currentDirectory) { result in
                 AppSettingsStore.shared.recordRecentRepository(result.repositoryURL)
                 openRepository(result.repositoryURL)
             }

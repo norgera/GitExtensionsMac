@@ -731,7 +731,7 @@ extension UIIntegrationTests {
             defer { owner.close() }
             var created = false
             GitUICommands.startCloneRepository(
-                source: GitRepositoryCreator(git: EnvironmentGit(environment: [:])), owner: owner, initialSource: origin.path, initialDestination: destination
+                source: GitRepositoryCreator(git: EnvironmentGit(environment: [:])), owner: owner, requested: origin.path, workingDirectory: destination
             ) { _ in created = true }
             let deadline = ContinuousClock.now + .seconds(60)
             while owner.attachedSheet == nil {

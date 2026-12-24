@@ -271,6 +271,36 @@ package final class GitRepositoryCreator: RepositoryCreating, @unchecked Sendabl
     }
 }
 
+package struct CloneStartingValues: Equatable, Sendable {
+    package var source: String
+    package var destination: String
+
+    package static func resolve(
+        requested: String?, clipboard: String?, history: [String], currentRemote: String?, preferredDestination: String,
+        currentRepository: String?, workingDirectory: String?
+    ) -> Self {
+        var value = Self(source: history.first ?? "", destination: preferredDestination)
+        if let requested, CloneSourcePath.canBeGitURL(requested) {
+            value.source = requested
+        } else {
+            var isDirectory: ObjCBool = false
+            if let requested, !requested.isEmpty, FileManager.default.fileExists(atPath: requested, isDirectory: &isDirectory), isDirectory.boolValue {
+                value.destination = requested
+            }
+            if let copied = CloneSourcePath.extract(clipboard) { value.source = copied }
+            if value.source.isEmpty { value.source = currentRemote ?? "" }
+        }
+        if value.destination.isEmpty {
+            if let currentRepository {
+                if currentRepository != "/" { value.destination = (currentRepository as NSString).deletingLastPathComponent }
+            } else {
+                value.destination = workingDirectory ?? ""
+            }
+        }
+        return value
+    }
+}
+
 package enum CloneSourcePath {
     package static func isAbsoluteURI(_ value: String) -> Bool {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
