@@ -432,7 +432,8 @@ final class GitUICommands {
             client: { RepositoryHostClient(identity: $0, token: GitHubRepositoryPlugin.token) },
             lockNotifier: { [weak self] in self?.repositoryChangedNotifier.lock() },
             unlockNotifier: { [weak self] in self?.repositoryChangedNotifier.unlock(requestNotify: false) },
-            changed: { [weak self] in self?.notifyRepositoryChanged(preferredCommitID: self?.browser?.selectedCommitID) })
+            changed: { [weak self] in self?.notifyRepositoryChanged(preferredCommitID: self?.browser?.selectedCommitID) },
+            repositoryURL: browser?.repositoryIdentity.map { URL(fileURLWithPath: $0.currentRepository.path, isDirectory: true) })
     }
 
     private func withRepositoryHost(_ action: @escaping @MainActor (GitHubHostingContext) -> Void, noHost: String) {

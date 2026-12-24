@@ -44,6 +44,11 @@ final class DetailTabsViewController: NSViewController {
         }
     }
 
+    func setImage(_ image: NSImage, for controller: NSViewController) {
+        guard let index = controllers.firstIndex(where: { $0 === controller }), tabButtons.indices.contains(index) else { return }
+        tabButtons[index].tabImage = image
+    }
+
     override func loadView() {
         let root = NSView()
         let tabBar = NSVisualEffectView()
@@ -128,7 +133,9 @@ final class DetailTabsViewController: NSViewController {
 }
 
 private final class DetailTabButton: NSButton {
-    private let tabImage: NSImage?
+    var tabImage: NSImage? {
+        didSet { needsDisplay = true }
+    }
 
     var isSelectedTab = false {
         didSet { needsDisplay = true }

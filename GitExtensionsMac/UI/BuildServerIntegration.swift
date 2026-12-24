@@ -610,10 +610,20 @@ final class BuildReportViewController: NSViewController, WKNavigationDelegate {
     private var webView: WKWebView?
     private var info: BuildInfo?
     private(set) var url: URL?
+    private(set) var favicon: NSImage?
+    var onFavicon: ((NSImage) -> Void)?
+    var onLoad: ((URL) -> Void)?
+    private var needsLoad = false
+    private var faviconTask: Task<Void, Never>?
     func show(_ info: BuildInfo?) {
         guard self.info != info else { return }
         self.info = info; url = info?.url
-        if isViewLoaded { updateContent() }
+        needsLoad = embedsReport
+        if isViewLoaded { updateContent() } else if embedsReport && favicon == nil { loadViewIfNeeded() }
+    }
+    override func viewWillAppear() {
+        super.viewWillAppear()
+        loadIfNeeded(isShown: true)
     }
     var embedsReport: Bool { info?.showInBuildReportTab == true }
     override func loadView() {
@@ -629,7 +639,7 @@ final class BuildReportViewController: NSViewController, WKNavigationDelegate {
     }
     private func updateContent() {
         webView?.stopLoading()
-        guard embedsReport, let url else { webView?.removeFromSuperview(); webView = nil; link.isHidden = false; return }
+        guard embedsReport, url != nil else { webView?.removeFromSuperview(); webView = nil; link.isHidden = false; return }
         link.isHidden = true
         if webView == nil {
             let browser = WKWebView(); browser.navigationDelegate = self; browser.translatesAutoresizingMaskIntoConstraints = false
@@ -638,7 +648,30 @@ final class BuildReportViewController: NSViewController, WKNavigationDelegate {
                                          browser.topAnchor.constraint(equalTo: view.topAnchor), browser.bottomAnchor.constraint(equalTo: view.bottomAnchor)])
             webView = browser
         }
-        webView?.load(URLRequest(url: url))
+        loadIfNeeded(isShown: view.window != nil)
+    }
+    private func loadIfNeeded(isShown: Bool) {
+        guard needsLoad, isShown || favicon == nil, let url, let webView else { return }
+        needsLoad = false
+        onLoad?(url)
+        webView.load(URLRequest(url: url))
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard favicon == nil else { return }
+        faviconTask?.cancel()
+        faviconTask = Task { @MainActor [weak self, weak webView] in
+            let script = "Array.from(document.getElementsByTagName('link')).filter(l => (l.getAttribute('rel') || '').toLowerCase() === 'shortcut icon').map(l => l.href)"
+            guard let links = try? await webView?.callAsyncJavaScript("return " + script, contentWorld: .defaultClient) as? [String],
+                  links.count == 1, let address = URL(string: links[0]), let image = await Self.downloadFavicon(address), !Task.isCancelled else { return }
+            self?.favicon = image
+            self?.onFavicon?(image)
+        }
+    }
+    private static func downloadFavicon(_ url: URL) async -> NSImage? {
+        guard let (data, response) = try? await URLSession.shared.data(from: url), (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
+              response.mimeType?.lowercased().hasPrefix("image") == true, let image = NSImage(data: data) else { return nil }
+        image.size = NSSize(width: 16, height: 16)
+        return image
     }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         guard (error as NSError).code != NSURLErrorCancelled else { return }

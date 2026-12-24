@@ -562,18 +562,22 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
 
     private func configureDetailTabs(selecting controller: NSViewController? = nil) {
         let selected = controller ?? selectedDetailController ?? revisionDiffController
-        var items: [(String, String, NSViewController)] = layout.commitInfoPosition == .belowList
-            ? [("Commit", "CommitSummary", commitDetailController)] : []
-        items += [
-            ("Diff", "Diff", revisionDiffController),
-            ("File tree", "FileTree", fileTreeController)
+        let pages: [String: (String, NSViewController)] = [
+            "Commit": ("CommitSummary", commitDetailController), "Diff": ("Diff", revisionDiffController), "File tree": ("FileTree", fileTreeController),
+            "GPG": ("Key", gpgController), "Console": ("Console", consoleController), "Output": ("GitCommandLog", outputHistoryController),
+            "Build Report": ("", buildReportController)
         ]
-        if gpgTabShown { items.append(("GPG", "Key", gpgController)) }
-        if consoleTabEnabled { items.append(("Console", "Console", consoleController)) }
-        if showsBuildReportTab { items.append(("Build Report", "", buildReportController)) }
-        if outputHistoryEnabled && outputTabEnabled { items.append(("Output", "GitCommandLog", outputHistoryController)) }
+        let titles = Self.detailTabTitles(commit: layout.commitInfoPosition == .belowList, gpg: gpgTabShown, console: consoleTabEnabled,
+                                          output: outputHistoryEnabled && outputTabEnabled, buildReport: showsBuildReportTab)
+        let items = titles.compactMap { title in pages[title].map { (title, $0.0, $0.1) } }
         detailTabControllers = items.map(\.2)
         detailTabs.configure(items: items, selectedIndex: detailTabControllers.firstIndex { $0 === selected } ?? 0)
+        if let favicon = buildReportController.favicon { detailTabs.setImage(favicon, for: buildReportController) }
+    }
+
+    static func detailTabTitles(commit: Bool, gpg: Bool, console: Bool, output: Bool, buildReport: Bool) -> [String] {
+        (commit ? ["Commit"] : []) + ["Diff", "File tree"] + (gpg ? ["GPG"] : []) + (console ? ["Console"] : [])
+            + (output ? ["Output"] : []) + (buildReport ? ["Build Report"] : [])
     }
 
     private var detailTabControllers: [NSViewController] = []
@@ -1389,6 +1393,10 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         revisionGridController.onMenuStateChanged = { [weak self] in self?.publishGridMenuState() }
         revisionDiffController.onHunkMutation = { [weak self] selection in
             self?.performHunkMutation(selection)
+        }
+        buildReportController.onFavicon = { [weak self] image in
+            guard let self else { return }
+            detailTabs.setImage(image, for: buildReportController)
         }
         detailTabs.onSelectionChanged = { [weak self] _ in
             guard let self else { return }

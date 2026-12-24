@@ -630,6 +630,83 @@ extension UIIntegrationTests {
             outline.sendAction(outline.doubleAction, to: outline.target)
             #expect(outline.isItemExpanded(root) && !completed)
         }
+
+        @MainActor
+        private static func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+
+        @Test("The credentials prompt has OK and Cancel at its bottom right")
+        @MainActor
+        static func credentialsLayout() throws {
+            let controller = BuildServerCredentialsController(key: "ci.test", value: .init())
+            let window = NSWindow(contentViewController: controller)
+            window.setContentSize(NSSize(width: 580, height: 251))
+            window.layoutIfNeeded()
+            let buttons = views(controller.view).compactMap { $0 as? NSButton }
+            func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: controller.view) }
+            let ok = frame(buttons.first { $0.title == "OK" }!), cancel = frame(buttons.first { $0.title == "Cancel" }!)
+            #expect(ok.maxX <= cancel.minX && cancel.maxX > 580 - 24, "\(ok) \(cancel)")
+            #expect((controller.view.isFlipped ? 251 - cancel.maxY : cancel.minY) < 24, "\(cancel)")
+            let fields = views(controller.view).compactMap { $0 as? NSTextField }.filter(\.isBezeled)
+            #expect(fields.count == 3 && fields.allSatisfy { frame($0).width > 420 }, "\(fields.map(frame))")
+        }
+
+        @Test("The selected build stays readable in the TeamCity picker")
+        @MainActor
+        static func teamCityPickerSelectionColour() throws {
+            let cell = TeamCityBuildCellView(title: "Build (B)")
+            let normal = cell.textField!.textColor
+            cell.backgroundStyle = .emphasized
+            #expect(cell.textField!.textColor == .alternateSelectedControlTextColor && normal != .alternateSelectedControlTextColor)
+            cell.backgroundStyle = .normal
+            #expect(cell.textField!.textColor == normal)
+        }
+
+        @Test("The build report tab takes the report page's shortcut icon")
+        @MainActor
+        static func buildReportFavicon() async throws {
+            let bitmap = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 32, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+            let png = bitmap.representation(using: .png, properties: [:])!.base64EncodedString()
+            func page(_ links: String) -> URL {
+                URL(string: "data:text/html;base64," + Data("<html><head>\(links)</head><body>report</body></html>".utf8).base64EncodedString())!
+            }
+            let link = "<link rel='Shortcut Icon' href='data:image/png;base64,\(png)'>"
+            let first = BuildReportViewController()
+            var firstIcon: NSImage?
+            first.onFavicon = { firstIcon = $0 }
+            first.show(BuildInfo(status: .success, revisions: [], url: page(link)))
+            for _ in 0..<500 where firstIcon == nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(firstIcon != nil, "the first report supplies the icon before its tab is opened")
+            let report = BuildReportViewController()
+            var icons: [NSImage] = []
+            var loads = 0
+            report.onFavicon = { icons.append($0) }
+            report.onLoad = { _ in loads += 1 }
+            report.show(BuildInfo(status: .success, revisions: [], url: page("")))
+            for _ in 0..<100 where loads < 1 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(loads == 1 && icons.isEmpty)
+            report.show(BuildInfo(status: .success, revisions: [], url: page(link)))
+            for _ in 0..<500 where icons.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(icons.count == 1 && icons.first?.size == NSSize(width: 16, height: 16) && report.favicon != nil)
+            #expect(loads == 2)
+            report.show(BuildInfo(status: .failure, revisions: [], url: page(link)))
+            #expect(loads == 2, "an unselected tab that has its icon does not load the report")
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = report
+            window.orderFront(nil)
+            for _ in 0..<200 where loads < 3 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(loads == 3, "selecting the tab loads it")
+            window.close()
+        }
+
+        @Test("The build report tab comes last")
+        @MainActor
+        static func buildReportTabOrder() {
+            let titles = RepositoryBrowserViewController.detailTabTitles(commit: true, gpg: true, console: true, output: true, buildReport: true)
+            #expect(titles == ["Commit", "Diff", "File tree", "GPG", "Console", "Output", "Build Report"])
+        }
     }
 }
 

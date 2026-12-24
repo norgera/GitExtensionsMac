@@ -248,6 +248,7 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
         blame.restoreSplitters(Self.blameSplitterPrefix, infoSplit: blameSplit)
         blameTab = tab("blame", "Blame", blameSplit)
         reportTab = tab("build", "Build Report", report)
+        report.onFavicon = { [weak self] in self?.reportTab.image = $0 }
         tabs.tabStyle = .unspecified
         tabs.tabView.tabViewType = .topTabsBezelBorder
         tabs.tabViewItems = [commandTab, diffTab, viewTab, blameTab]

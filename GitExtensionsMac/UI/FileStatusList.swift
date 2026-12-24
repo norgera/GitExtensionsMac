@@ -1442,6 +1442,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
                     }
                     continue
                 }
+                guard onCommand != nil || Self.isHandledLocally(id) else { item.isEnabled = false; continue }
                 item.target = self
                 item.action = #selector(performMenuItem(_:))
             }
@@ -1469,6 +1470,10 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
                 }
             }
         }
+    }
+
+    private static func isHandledLocally(_ id: String) -> Bool {
+        ["file.copyPaths", "tree.", "sort."].contains(where: id.hasPrefix) || id == "file.find"
     }
 
     static func userScriptItems(_ scripts: [ScriptDefinition], target: AnyObject?, action: Selector?) -> [NSMenuItem] {

@@ -118,7 +118,7 @@ final class GitHubRepositoryPlugin: NSObject, GitExtensionPlugin {
     let identifier = UUID(uuidString: "2EC3E1F0-EF37-413F-BEA5-B8FE1F9C505C")!
     let name = "GitHub"
     let pluginDescription = "GitHub"
-    var icon: NSImage? { NSImage(systemSymbolName: "arrow.triangle.pull", accessibilityDescription: "GitHub") }
+    var icon: NSImage? { AppKitFactory.resourceImage("IconGitHub", accessibilityDescription: "GitHub") }
     static let helperEnabled = "IssueCommitMessageHelperEnabled"
     static let helperMaxCount = "IssueCommitMessageHelperMaxCount"
     static let noToken = "No GitHub personal access token (PAT) defined"
@@ -235,6 +235,7 @@ struct GitHubHostingContext {
     var lockNotifier: () -> Void = {}
     var unlockNotifier: () -> Void = {}
     var changed: () -> Void = {}
+    var repositoryURL: URL?
 }
 
 private actor ProcessDialogResult<Value: Sendable> {
@@ -527,6 +528,14 @@ private func configure(_ table: NSTableView, _ columns: [(String, String, CGFloa
     }
     table.dataSource = owner; table.delegate = owner; table.usesAlternatingRowBackgroundColors = true
 }
+private func place(_ views: [NSView], in root: NSView, _ constraints: () -> [NSLayoutConstraint]) {
+    for view in views { view.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(view) }
+    NSLayoutConstraint.activate(constraints())
+}
+private func trailingRow(_ views: [NSView]) -> NSStackView {
+    let filler = NSView(); filler.setContentHuggingPriority(.init(1), for: .horizontal)
+    let row = NSStackView(views: [filler] + views); row.setContentHuggingPriority(.required, for: .vertical); return row
+}
 private func constrain(_ root: NSView, in window: NSWindow, inset: CGFloat = 12) {
     window.contentView!.addSubview(root); root.translatesAutoresizingMaskIntoConstraints = false
     NSLayoutConstraint.activate([root.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: inset),
@@ -540,7 +549,7 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
     private let context: GitHubHostingContext
     private let choose = NSPopUpButton()
     private let list = NSTableView()
-    private let files = NSTableView()
+    private let files = ChangedFilesViewController(mode: .diff)
     private let diff = DiffContentViewController()
     private let tabs = NSTabView()
     private let discussion = NSTextView()
@@ -563,13 +572,21 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
 
     init(context: GitHubHostingContext) {
         self.context = context
-        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 754, height: 560),
+        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 754, height: 511),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "View Pull Requests"; window.minSize = NSSize(width: 640, height: 420); window.isReleasedWhenClosed = false
         super.init(window: window); window.delegate = self; window.setFrameAutosaveName("RepositoryHosting.PullRequests")
         configure(list, [("id", "#", 44), ("heading", "Heading", 340), ("by", "By", 110), ("created", "Created", 150),
                          ("branch", "Will be fetched to branch", 190)], owner: self)
-        configure(files, [("file", "File", 600)], owner: self)
+        list.columnAutoresizingStyle = .noColumnAutoresizing
+        files.supportsFindInCommitFilesGitGrep = false
+        files.canAutoRefresh = false
+        files.repositoryURL = context.repositoryURL
+        files.onSelectionChanged = { [weak self] items, _ in self?.showSelectedFile(items.first) }
+        diff.onScrollBoundary = { [weak self] forward in
+            guard let self, files.selectAdjacentVisibleFile(forward: forward), !forward else { return }
+            diff.scrollToBottom()
+        }
         choose.target = self; choose.action = #selector(selectedOwnerChanged)
         let top = NSStackView(views: [label("Choose repository:"), choose])
         list.target = self; list.doubleAction = nil
@@ -577,36 +594,70 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
                                  (closeButton, #selector(closePullRequest)), (refreshButton, #selector(refreshDiscussion)), (postButton, #selector(postComment))] {
             button.target = self; button.action = action
         }
-        let actions = NSStackView(views: [fetchButton, addAndFetchButton, NSView(), closeButton])
-        actions.orientation = .vertical; actions.alignment = .width; actions.distribution = .fill
-        actions.widthAnchor.constraint(equalToConstant: 170).isActive = true
-        let upper = NSStackView(views: [scrolled(list), actions]); upper.alignment = .top
-        let upperPane = NSStackView(views: [top, upper]); upperPane.orientation = .vertical; upperPane.alignment = .leading
-        upper.widthAnchor.constraint(equalTo: upperPane.widthAnchor).isActive = true
+        let buttons = [fetchButton, addAndFetchButton, closeButton]
+        let actions = NSStackView(views: buttons)
+        actions.orientation = .vertical; actions.alignment = .width; actions.spacing = 6
+        let buttonWidth = AppKitFactory.buttonColumnWidth(minimum: 155, buttons)
+        for button in buttons { button.widthAnchor.constraint(equalToConstant: buttonWidth).isActive = true }
+        choose.widthAnchor.constraint(greaterThanOrEqualToConstant: 258).isActive = true
+        let listScroll = scrolled(list); listScroll.hasHorizontalScroller = true
+        let upperPane = NSView()
+        place([top, listScroll, actions], in: upperPane) {[
+            top.topAnchor.constraint(equalTo: upperPane.topAnchor), top.leadingAnchor.constraint(equalTo: upperPane.leadingAnchor),
+            listScroll.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 6), listScroll.leadingAnchor.constraint(equalTo: upperPane.leadingAnchor),
+            listScroll.trailingAnchor.constraint(equalTo: actions.leadingAnchor, constant: -8),
+            listScroll.bottomAnchor.constraint(equalTo: upperPane.bottomAnchor, constant: -4),
+            actions.topAnchor.constraint(equalTo: listScroll.topAnchor), actions.trailingAnchor.constraint(equalTo: upperPane.trailingAnchor),
+            actions.bottomAnchor.constraint(lessThanOrEqualTo: upperPane.bottomAnchor, constant: -4)
+        ]}
 
         let fileSplit = NSSplitView(); fileSplit.isVertical = false; fileSplit.dividerStyle = .thin
-        fileSplit.addArrangedSubview(scrolled(files)); fileSplit.addArrangedSubview(diff.view)
+        fileSplit.addArrangedSubview(files.view); fileSplit.addArrangedSubview(diff.view)
         diff.supportedFileCommands = []
         let diffs = NSTabViewItem(identifier: "diffs"); diffs.label = "Diffs"; diffs.view = fileSplit
         discussion.isEditable = false; discussion.isVerticallyResizable = true; discussion.autoresizingMask = [.width]
         discussion.textContainer?.widthTracksTextView = true
         let commentScroll = scrolled(comment)
-        commentScroll.heightAnchor.constraint(equalToConstant: 64).isActive = true
-        let commentButtons = NSStackView(views: [refreshButton, NSView(), postButton])
-        let comments = NSStackView(views: [scrolled(discussion), commentScroll, commentButtons])
-        comments.orientation = .vertical; comments.alignment = .width
+        commentScroll.heightAnchor.constraint(equalToConstant: 76).isActive = true
+        let commentButtons = trailingRow([postButton, refreshButton])
+        let discussionScroll = scrolled(discussion)
+        let comments = NSView()
+        place([discussionScroll, commentScroll, commentButtons], in: comments) {[
+            discussionScroll.topAnchor.constraint(equalTo: comments.topAnchor, constant: 4),
+            commentScroll.topAnchor.constraint(equalTo: discussionScroll.bottomAnchor, constant: 6),
+            commentButtons.topAnchor.constraint(equalTo: commentScroll.bottomAnchor, constant: 6),
+            commentButtons.bottomAnchor.constraint(equalTo: comments.bottomAnchor, constant: -4)
+        ] + [discussionScroll, commentScroll, commentButtons].flatMap {
+            [$0.leadingAnchor.constraint(equalTo: comments.leadingAnchor, constant: 4), $0.trailingAnchor.constraint(equalTo: comments.trailingAnchor, constant: -4)]
+        }}
         let commentsItem = NSTabViewItem(identifier: "comments"); commentsItem.label = "Comments"; commentsItem.view = comments
         tabs.addTabViewItem(diffs); tabs.addTabViewItem(commentsItem)
 
         let split = NSSplitView(); split.isVertical = false; split.dividerStyle = .thin
         split.addArrangedSubview(upperPane); split.addArrangedSubview(tabs)
         constrain(split, in: window)
-        split.setPosition(170, ofDividerAt: 0); fileSplit.setPosition(116, ofDividerAt: 0)
+        window.layoutIfNeeded()
+        split.setPosition(146, ofDividerAt: 0)
+        window.layoutIfNeeded()
+        fileSplit.setPosition(116, ofDividerAt: 0)
         updateButtons()
         load()
     }
     required init?(coder: NSCoder) { nil }
     func windowWillClose(_ notification: Notification) { listTask?.cancel(); detailTasks.forEach { $0.cancel() } }
+    func windowDidResize(_ notification: Notification) { fitHeadingColumn() }
+
+    private func fitColumns() {
+        AppKitFactory.autosizeColumns(list, ["id", "heading", "by", "created", "branch"], includeHeader: true)
+        let content = list.tableColumns.first { $0.identifier.rawValue == "heading" }?.width ?? 0
+        fitHeadingColumn(minimum: content)
+    }
+    private func fitHeadingColumn(minimum: CGFloat = 80) {
+        guard let scroll = list.enclosingScrollView, let heading = list.tableColumns.first(where: { $0.identifier.rawValue == "heading" }) else { return }
+        window?.layoutIfNeeded()
+        let others = list.rect(ofColumn: list.numberOfColumns - 1).maxX - heading.width
+        heading.width = max(minimum, floor(scroll.contentView.bounds.width - others))
+    }
 
     private var selectedRemoteIndex: Int? { context.remotes.indices.contains(choose.indexOfSelectedItem) ? choose.indexOfSelectedItem : nil }
     private func client(_ index: Int) throws -> RepositoryHostClient { try context.client(context.remotes[index].identity) }
@@ -667,7 +718,8 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
     }
 
     private func resetAndShowLoading() {
-        discussion.string = ""; diff.view.isHidden = true; patch = nil; files.reloadData()
+        discussion.string = ""; diff.view.isHidden = true; patch = nil; clearFiles()
+        list.deselectAll(nil)
         current = nil; loading = true; list.reloadData(); updateButtons()
     }
 
@@ -681,16 +733,15 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
         loading = false
         pullRequests = result
         list.reloadData()
+        fitColumns()
         if !pullRequests.isEmpty { list.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
     }
 
-    func numberOfRows(in tableView: NSTableView) -> Int {
-        if tableView === files { return patch?.files.count ?? 0 }
-        return loading ? 1 : pullRequests.count
-    }
+    private func clearFiles() { files.apply(groups: [], revisions: []) }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { loading ? 1 : pullRequests.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let column = tableColumn?.identifier.rawValue
-        if tableView === files { return patch.map { TableLabel(labelWithString: $0.files[row].path) } }
         if loading { return TableLabel(labelWithString: column == "heading" ? " : LOADING : " : "") }
         let entry = pullRequests[row]
         let text: String
@@ -704,8 +755,6 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
         let field = TableLabel(labelWithString: text); field.lineBreakMode = .byTruncatingTail; return field
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard let table = notification.object as? NSTableView else { return }
-        if table === files { showSelectedFile(); return }
         let previous = current
         guard !loading, pullRequests.indices.contains(list.selectedRow), list.numberOfSelectedRows == 1 else {
             current = nil; discussion.string = ""; diff.view.isHidden = true; updateButtons(); return
@@ -713,7 +762,7 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
         current = pullRequests[list.selectedRow]
         updateButtons()
         guard previous?.number != current?.number else { return }
-        discussion.string = ""; patch = nil; files.reloadData(); diff.view.isHidden = true
+        discussion.string = ""; patch = nil; clearFiles(); diff.view.isHidden = true
         loadDiff(); loadDiscussion()
     }
     private func updateButtons() {
@@ -731,28 +780,49 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
                 guard let parsed = try? PatchPreviewParser.parse(data), !(parsed.files.isEmpty && !data.isEmpty) else {
                     HostingMessages.error("Error: Unable to understand patch"); return
                 }
-                patch = parsed; files.reloadData()
-                if !parsed.files.isEmpty { files.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false); showSelectedFile() }
+                patch = parsed
+                let base = pullRequest.base.objectID, head = RevisionID.object(pullRequest.head.objectID)
+                let changed = parsed.files.map { ChangedFile(id: $0.id, path: $0.path, oldPath: nil, changeType: .modified, additions: 0, deletions: 0) }
+                files.apply(groups: [FileStatusGroup(first: .object(base), second: head, summary: FileStatusDiffCalculator.diffWithParent + base.shortString, files: changed)],
+                            revisions: [head])
             } catch is CancellationError { }
             catch { HostingMessages.error("Failed to load diff data!\n" + error.localizedDescription) }
         })
     }
-    private func showSelectedFile() {
-        guard let patch, patch.files.indices.contains(files.selectedRow) else { return }
-        let file = patch.files[files.selectedRow]
+    private func showSelectedFile(_ item: FileStatusListItem?) {
+        guard let patch, let item, let file = patch.files.first(where: { $0.id == item.file.id }) else { return }
         diff.view.isHidden = false
         diff.apply(file: file, diff: patch.diffs[file.id])
     }
 
     static func discussionText(_ entries: [HostedDiscussionEntry]) -> NSAttributedString {
         let result = NSMutableAttributedString()
-        let heading: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: 11), .foregroundColor: NSColor.secondaryLabelColor]
-        let body: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.textColor]
+        let size = NSFont.systemFontSize
         for entry in entries {
-            var title = DateFormatter.localizedString(from: entry.created, dateStyle: .short, timeStyle: .medium) + "  " + entry.author
-            if let commit = entry.commit { title += "  Commit:  " + commit }
-            result.append(NSAttributedString(string: title + "\n", attributes: heading))
-            result.append(NSAttributedString(string: entry.body + "\n\n", attributes: body))
+            let table = NSTextTable(); table.numberOfColumns = 2; table.collapsesBorders = true
+            table.setContentWidth(100, type: .percentageValueType)
+            func cell(_ text: NSAttributedString, column: Int, width: CGFloat, alignment: NSTextAlignment) {
+                let block = NSTextTableBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: column, columnSpan: 1)
+                block.setContentWidth(width, type: .percentageValueType)
+                block.backgroundColor = .quaternaryLabelColor
+                block.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
+                block.setBorderColor(.labelColor, for: .maxY)
+                let style = NSMutableParagraphStyle(); style.textBlocks = [block]; style.alignment = alignment
+                let content = NSMutableAttributedString(attributedString: text)
+                content.append(NSAttributedString(string: "\n"))
+                content.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: content.length))
+                result.append(content)
+            }
+            let heading = NSMutableAttributedString(string: entry.author, attributes: [
+                .font: NSFont.boldSystemFont(ofSize: size), .foregroundColor: entry.commit == nil ? NSColor.systemBlue : NSColor.systemRed])
+            if let commit = entry.commit {
+                heading.append(NSAttributedString(string: "\nCommit:  " + commit, attributes: [.font: NSFont.systemFont(ofSize: 9), .foregroundColor: NSColor.labelColor]))
+            }
+            let created = DateFormatter.localizedString(from: entry.created, dateStyle: .short, timeStyle: .medium)
+            cell(heading, column: 0, width: 70, alignment: .left)
+            cell(NSAttributedString(string: created, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.labelColor]),
+                 column: 1, width: 30, alignment: .right)
+            result.append(NSAttributedString(string: entry.body + "\n\n", attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: NSColor.labelColor]))
         }
         return result
     }
@@ -871,9 +941,9 @@ final class CreateHostedPullRequestWindowController: NSWindowController, NSWindo
 
     init(context: GitHubHostingContext, chooseRemote: String? = nil) {
         self.context = context; self.chooseRemote = chooseRemote
-        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 546, height: 380),
+        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 546, height: 323),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Create Pull Request"; window.minSize = NSSize(width: 480, height: 340); window.isReleasedWhenClosed = false
+        window.title = "Create Pull Request"; window.minSize = NSSize(width: 546, height: 345); window.isReleasedWhenClosed = false
         super.init(window: window); window.delegate = self; window.setFrameAutosaveName("RepositoryHosting.CreatePullRequest")
         targetRepository.identifier = .init("pullRequest.targetRepository")
         yourBranch.identifier = .init("pullRequest.sourceBranch")
@@ -881,16 +951,31 @@ final class CreateHostedPullRequestWindowController: NSWindowController, NSWindo
         titleField.identifier = .init("pullRequest.title")
         body.identifier = .init("pullRequest.body")
         let grid = NSGridView(views: [[label("Target repository:"), targetRepository], [label("Your branch:"), yourBranch], [label("Target branch:"), targetBranch]])
-        grid.yPlacement = .center
-        grid.column(at: 0).xPlacement = .leading
-        let data = NSStackView(views: [label("Title:"), titleField, label("Body:"), scrolled(body)])
-        data.orientation = .vertical; data.alignment = .width
-        let group = NSBox(); group.title = "Pull request data"; group.contentView = data
-        data.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 8, right: 8)
+        grid.rowAlignment = .firstBaseline; grid.rowSpacing = 5
+        grid.column(at: 0).xPlacement = .leading; grid.column(at: 1).xPlacement = .fill
+        for control in [targetRepository, yourBranch, targetBranch] { control.setContentHuggingPriority(.init(1), for: .horizontal) }
+        grid.setContentHuggingPriority(.required, for: .vertical)
+        let data = NSView()
+        let titleLabel = label("Title:"), bodyLabel = label("Body:"), bodyScroll = scrolled(body)
+        place([titleLabel, titleField, bodyLabel, bodyScroll], in: data) {[
+            titleField.topAnchor.constraint(equalTo: data.topAnchor), titleField.leadingAnchor.constraint(equalTo: data.leadingAnchor, constant: 46),
+            titleField.trailingAnchor.constraint(equalTo: data.trailingAnchor),
+            titleLabel.leadingAnchor.constraint(equalTo: data.leadingAnchor), titleLabel.centerYAnchor.constraint(equalTo: titleField.centerYAnchor),
+            bodyScroll.topAnchor.constraint(equalTo: titleField.bottomAnchor, constant: 6), bodyScroll.leadingAnchor.constraint(equalTo: titleField.leadingAnchor),
+            bodyScroll.trailingAnchor.constraint(equalTo: data.trailingAnchor), bodyScroll.bottomAnchor.constraint(equalTo: data.bottomAnchor),
+            bodyScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 40),
+            bodyLabel.leadingAnchor.constraint(equalTo: data.leadingAnchor), bodyLabel.topAnchor.constraint(equalTo: bodyScroll.topAnchor, constant: 3)
+        ]}
+        let group = AppKitFactory.titledBox("Pull request data", data)
         createButton.target = self; createButton.action = #selector(create); createButton.keyEquivalent = "\r"; createButton.isEnabled = false
-        let root = NSStackView(views: [grid, group, createButton]); root.orientation = .vertical; root.alignment = .trailing
-        grid.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
-        group.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        createButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
+        let root = NSView()
+        place([grid, group, createButton], in: root) {[
+            grid.topAnchor.constraint(equalTo: root.topAnchor), grid.leadingAnchor.constraint(equalTo: root.leadingAnchor), grid.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            group.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 8), group.leadingAnchor.constraint(equalTo: root.leadingAnchor), group.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            createButton.topAnchor.constraint(equalTo: group.bottomAnchor, constant: 8), createButton.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            createButton.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ]}
         constrain(root, in: window)
         targetRepository.target = self; targetRepository.action = #selector(targetChanged)
         yourBranch.delegate = self; targetBranch.delegate = self
@@ -1020,6 +1105,7 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
     private let destination = NSTextField(string: "")
     private let createDirectory = NSTextField(string: "")
     private let depth = NSTextField(string: "0")
+    private let depthStepper = NSStepper()
     private let protocolChoice = NSPopUpButton()
     private let protocolLabel = label("Protocol:")
     private let upstreamRemote = NSComboBox()
@@ -1034,49 +1120,92 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
 
     init(environment: Environment, hostName: String = "GitHub") {
         self.environment = environment
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 744, height: 600),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 744, height: 552),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "\(hostName): Remote repository fork and clone"; window.minSize = NSSize(width: 640, height: 520); window.isReleasedWhenClosed = false
         super.init(window: window); window.delegate = self; window.setFrameAutosaveName("RepositoryHosting.ForkClone")
-        configure(myRepositoriesTable, [("name", "Name", 220), ("fork", "Is fork", 60), ("forks", "# Forks", 60), ("private", "Private", 60)], owner: self)
-        configure(searchTable, [("name", "Name", 220), ("owner", "Owner", 140), ("fork", "Is fork", 60), ("forks", "# Forks", 60)], owner: self)
-        let myPage = NSStackView(views: [scrolled(myRepositoriesTable), helpText]); myPage.alignment = .top
-        helpText.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        configure(myRepositoriesTable, [("name", "Name", 180), ("fork", "Is fork", 55), ("forks", "# Forks", 60), ("private", "Private", 60)], owner: self)
+        configure(searchTable, [("name", "Name", 150), ("owner", "Owner", 100), ("fork", "Is fork", 55), ("forks", "# Forks", 60)], owner: self)
+        for table in [myRepositoriesTable, searchTable] { table.columnAutoresizingStyle = .noColumnAutoresizing }
+        let myPage = NSView(), myScroll = scrolled(myRepositoriesTable)
+        helpText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        place([myScroll, helpText], in: myPage) {[
+            myScroll.topAnchor.constraint(equalTo: myPage.topAnchor, constant: 4), myScroll.leadingAnchor.constraint(equalTo: myPage.leadingAnchor, constant: 4),
+            myScroll.bottomAnchor.constraint(equalTo: myPage.bottomAnchor, constant: -4), myScroll.widthAnchor.constraint(equalTo: myPage.widthAnchor, multiplier: 0.7, constant: -8),
+            helpText.topAnchor.constraint(equalTo: myScroll.topAnchor), helpText.leadingAnchor.constraint(equalTo: myScroll.trailingAnchor, constant: 8),
+            helpText.trailingAnchor.constraint(equalTo: myPage.trailingAnchor, constant: -4), helpText.bottomAnchor.constraint(lessThanOrEqualTo: myPage.bottomAnchor, constant: -4)
+        ]}
         let myItem = NSTabViewItem(identifier: "mine"); myItem.label = "My repositories"; myItem.view = myPage
         for (button, action) in [(searchButton, #selector(find)), (userButton, #selector(user)), (forkButton, #selector(fork))] {
             button.target = self; button.action = action
         }
         search.delegate = self
-        let queries = NSStackView(views: [search, searchButton, label("or"), userButton, NSView(), forkButton])
+        let queries = NSStackView(views: [search, searchButton, label("or"), userButton])
+        search.widthAnchor.constraint(equalToConstant: 198).isActive = true
+        forkButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
         let open = NSButton(title: "Open github page", target: self, action: #selector(openHomepage))
-        let details = NSStackView(views: [label("Description:"), descriptionText, NSView(), open]); details.orientation = .vertical; details.alignment = .leading
-        details.widthAnchor.constraint(equalToConstant: 200).isActive = true
-        let results = NSStackView(views: [scrolled(searchTable), details]); results.alignment = .top
-        let searchPage = NSStackView(views: [queries, results]); searchPage.orientation = .vertical; searchPage.alignment = .width
+        let descriptionLabel = label("Description:"), searchScroll = scrolled(searchTable), searchPage = NSView()
+        descriptionText.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        descriptionText.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        place([queries, searchScroll, descriptionLabel, descriptionText, open, forkButton], in: searchPage) {[
+            queries.topAnchor.constraint(equalTo: searchPage.topAnchor, constant: 4), queries.leadingAnchor.constraint(equalTo: searchPage.leadingAnchor, constant: 4),
+            searchScroll.topAnchor.constraint(equalTo: queries.bottomAnchor, constant: 8), searchScroll.leadingAnchor.constraint(equalTo: queries.leadingAnchor),
+            searchScroll.widthAnchor.constraint(equalTo: searchPage.widthAnchor, multiplier: 0.6, constant: -8),
+            searchScroll.bottomAnchor.constraint(equalTo: forkButton.topAnchor, constant: -6),
+            forkButton.leadingAnchor.constraint(equalTo: queries.leadingAnchor), forkButton.bottomAnchor.constraint(equalTo: searchPage.bottomAnchor, constant: -4),
+            descriptionLabel.topAnchor.constraint(equalTo: searchScroll.topAnchor), descriptionLabel.leadingAnchor.constraint(equalTo: searchScroll.trailingAnchor, constant: 8),
+            descriptionText.topAnchor.constraint(equalTo: descriptionLabel.bottomAnchor, constant: 3), descriptionText.leadingAnchor.constraint(equalTo: descriptionLabel.leadingAnchor),
+            descriptionText.trailingAnchor.constraint(equalTo: searchPage.trailingAnchor, constant: -4),
+            descriptionText.bottomAnchor.constraint(lessThanOrEqualTo: open.topAnchor, constant: -4),
+            open.leadingAnchor.constraint(equalTo: descriptionLabel.leadingAnchor), open.bottomAnchor.constraint(equalTo: searchScroll.bottomAnchor)
+        ]}
         let searchItem = NSTabViewItem(identifier: "search"); searchItem.label = "Search for repositories"; searchItem.view = searchPage
         tabs.addTabViewItem(myItem); tabs.addTabViewItem(searchItem); tabs.delegate = self
 
-        let browse = NSButton(title: "…", target: self, action: #selector(browseDestination))
+        let browse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseDestination))
         protocolChoice.addItems(withTitles: CloneProtocol.allCases.map(\.rawValue))
         protocolChoice.target = self; protocolChoice.action = #selector(protocolChanged)
         for field in [destination, createDirectory, depth] { field.delegate = self }
         upstreamRemote.delegate = self
-        let setup = NSGridView(views: [
-            [label("Destination folder:"), NSStackView(views: [destination, browse]), protocolLabel, protocolChoice],
-            [label("Create directory:"), createDirectory, NSGridCell.emptyContentView, NSGridCell.emptyContentView],
-            [label("Add upstream remote as:"), upstreamRemote, NSGridCell.emptyContentView, NSGridCell.emptyContentView],
-            [label("Limit Depth:"), depth, NSGridCell.emptyContentView, NSGridCell.emptyContentView]])
-        setup.yPlacement = .center
-        depth.widthAnchor.constraint(equalToConstant: 100).isActive = true
-        let setupStack = NSStackView(views: [setup, cloneInfo]); setupStack.orientation = .vertical; setupStack.alignment = .leading
-        setupStack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 8, right: 8)
-        let group = NSBox(); group.title = "Clone"; group.contentView = setupStack
+        let setup = NSView()
+        let destinationLabel = label("Destination folder:"), directoryLabel = label("Create directory:")
+        let upstreamLabel = label("Add upstream remote as:"), depthLabel = label("Limit Depth:")
+        depthStepper.minValue = 0; depthStepper.maxValue = 999; depthStepper.valueWraps = false
+        depthStepper.target = self; depthStepper.action = #selector(depthStepped)
+        cloneInfo.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        place([destinationLabel, destination, browse, protocolLabel, protocolChoice, directoryLabel, createDirectory, upstreamLabel, upstreamRemote, cloneInfo,
+               depthLabel, depth, depthStepper], in: setup) {[
+            destinationLabel.topAnchor.constraint(equalTo: setup.topAnchor), destinationLabel.leadingAnchor.constraint(equalTo: setup.leadingAnchor),
+            destination.topAnchor.constraint(equalTo: destinationLabel.bottomAnchor, constant: 2), destination.leadingAnchor.constraint(equalTo: setup.leadingAnchor),
+            destination.widthAnchor.constraint(equalToConstant: 294),
+            browse.leadingAnchor.constraint(equalTo: destination.trailingAnchor, constant: 6), browse.centerYAnchor.constraint(equalTo: destination.centerYAnchor),
+            protocolLabel.leadingAnchor.constraint(equalTo: browse.trailingAnchor, constant: 8), protocolLabel.centerYAnchor.constraint(equalTo: destination.centerYAnchor),
+            protocolChoice.leadingAnchor.constraint(equalTo: protocolLabel.trailingAnchor, constant: 6), protocolChoice.centerYAnchor.constraint(equalTo: destination.centerYAnchor),
+            protocolChoice.widthAnchor.constraint(equalToConstant: 121), protocolChoice.trailingAnchor.constraint(lessThanOrEqualTo: setup.trailingAnchor),
+            directoryLabel.topAnchor.constraint(equalTo: destination.bottomAnchor, constant: 5), directoryLabel.leadingAnchor.constraint(equalTo: setup.leadingAnchor),
+            createDirectory.topAnchor.constraint(equalTo: directoryLabel.bottomAnchor, constant: 2), createDirectory.leadingAnchor.constraint(equalTo: setup.leadingAnchor),
+            createDirectory.widthAnchor.constraint(equalToConstant: 183),
+            upstreamLabel.leadingAnchor.constraint(equalTo: setup.leadingAnchor, constant: 202), upstreamLabel.topAnchor.constraint(equalTo: directoryLabel.topAnchor),
+            upstreamRemote.leadingAnchor.constraint(equalTo: upstreamLabel.leadingAnchor), upstreamRemote.centerYAnchor.constraint(equalTo: createDirectory.centerYAnchor),
+            upstreamRemote.widthAnchor.constraint(equalToConstant: 200),
+            cloneInfo.topAnchor.constraint(equalTo: createDirectory.bottomAnchor, constant: 6), cloneInfo.leadingAnchor.constraint(equalTo: setup.leadingAnchor),
+            cloneInfo.trailingAnchor.constraint(equalTo: setup.trailingAnchor), cloneInfo.heightAnchor.constraint(equalToConstant: 35),
+            depthLabel.topAnchor.constraint(equalTo: cloneInfo.bottomAnchor, constant: 4), depthLabel.leadingAnchor.constraint(equalTo: setup.leadingAnchor),
+            depth.topAnchor.constraint(equalTo: depthLabel.bottomAnchor, constant: 2), depth.leadingAnchor.constraint(equalTo: setup.leadingAnchor),
+            depth.widthAnchor.constraint(equalToConstant: 84), depth.bottomAnchor.constraint(equalTo: setup.bottomAnchor),
+            depthStepper.leadingAnchor.constraint(equalTo: depth.trailingAnchor, constant: 3), depthStepper.centerYAnchor.constraint(equalTo: depth.centerYAnchor)
+        ]}
+        let group = AppKitFactory.titledBox("Clone", setup)
         cloneButton.target = self; cloneButton.action = #selector(startClone)
         let closeButton = NSButton(title: "Close", target: self, action: #selector(closeWindow)); closeButton.keyEquivalent = "\u{1b}"
-        let buttons = NSStackView(views: [cloneButton, closeButton])
-        let root = NSStackView(views: [tabs, group, buttons]); root.orientation = .vertical; root.alignment = .trailing
-        tabs.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
-        group.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+        for button in [cloneButton, closeButton] { button.widthAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true }
+        let buttons = trailingRow([cloneButton, closeButton])
+        let root = NSView()
+        place([tabs, group, buttons], in: root) {[
+            tabs.topAnchor.constraint(equalTo: root.topAnchor), tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: 180),
+            group.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 6), buttons.topAnchor.constraint(equalTo: group.bottomAnchor, constant: 8),
+            buttons.bottomAnchor.constraint(equalTo: root.bottomAnchor)
+        ] + [tabs, group, buttons].flatMap { [$0.leadingAnchor.constraint(equalTo: root.leadingAnchor), $0.trailingAnchor.constraint(equalTo: root.trailingAnchor)] }}
         constrain(root, in: window)
         destination.stringValue = environment.initialDestination
         forkButton.isEnabled = false
@@ -1086,6 +1215,7 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
     required init?(coder: NSCoder) { nil }
     func windowWillClose(_ notification: Notification) { tasks.forEach { $0.cancel() } }
     @objc private func closeWindow() { close() }
+    @objc private func depthStepped() { depth.integerValue = depthStepper.integerValue }
 
     private var isSearchPage: Bool { tabs.selectedTabViewItem?.identifier as? String == "search" }
     private var selected: HostedRepositoryDetails? {
@@ -1095,7 +1225,9 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
     private var https: Bool { protocolChoice.titleOfSelectedItem == CloneProtocol.https.rawValue }
 
     private func updateMyRepositories() {
-        myRepositories = []; myLoading = true; myRepositoriesTable.reloadData()
+        myRepositories = []; myLoading = true
+        myRepositoriesTable.deselectAll(nil); myRepositoriesTable.reloadData()
+        updateCloneInfo()
         tasks.append(Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -1107,11 +1239,12 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
                     + "\n\nException: " + error.localizedDescription + "\n\n" + helpText.stringValue
             }
             myLoading = false; myRepositoriesTable.reloadData()
+            AppKitFactory.autosizeColumns(myRepositoriesTable, ["name"], includeHeader: true)
         })
     }
 
     private func runSearch(_ query: @escaping (RepositoryHostClient) async throws -> [HostedRepositoryDetails], failure: @escaping (Error) -> String) {
-        searchResults = []; searching = true; searchTable.reloadData(); searchButton.isEnabled = false; updateSelection()
+        searchResults = []; searching = true; searchTable.deselectAll(nil); searchTable.reloadData(); searchButton.isEnabled = false; updateSelection()
         tasks.append(Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -1120,6 +1253,7 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
             } catch is CancellationError { return }
             catch { HostingMessages.error(failure(error)) }
             searching = false; searchTable.reloadData(); searchButton.isEnabled = true
+            AppKitFactory.autosizeColumns(searchTable, ["name", "owner"], includeHeader: true)
         })
     }
     @objc private func find() {
@@ -1139,6 +1273,7 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
            (notification.userInfo?["NSTextMovement"] as? Int) == NSTextMovement.return.rawValue { find() }
     }
     func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSTextField === depth { depthStepper.integerValue = depth.integerValue }
         if notification.object as? NSTextField !== search { updateCloneInfo(updateCreateDirectory: false) }
     }
     func comboBoxSelectionDidChange(_ notification: Notification) {

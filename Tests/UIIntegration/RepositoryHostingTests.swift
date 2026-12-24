@@ -665,11 +665,12 @@ extension UIIntegrationTests {
             #expect(popup.itemTitles == ["contributor/repo", "owner/repo"] && popup.titleOfSelectedItem == "owner/repo", "current remote selected")
             func cell(_ column: Int) -> String { (list.view(atColumn: column, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue ?? "" }
             #expect(cell(0) == "7" && cell(1) == "Fix λ" && cell(2) == "contributor" && cell(4) == "pr/n7_topic")
-            let files = tables.first { $0.tableColumns.first?.title == "File" }!
+            let files = tables.first { $0.accessibilityIdentifier() == "FileStatusList" } as! NSOutlineView
+            func fileTitles() -> [String] { (0..<files.numberOfRows).compactMap { (files.item(atRow: $0) as? ChangedFileNode)?.title } }
             let tabView = descendants(window.contentView!).compactMap { $0 as? NSTabView }.first!
             #expect(tabView.tabViewItems.map(\.label) == ["Diffs", "Comments"])
             let discussion = descendants(tabView.tabViewItems[1].view!).compactMap { $0 as? NSTextView }.first { !$0.isEditable }!
-            try await wait { files.numberOfRows == 1 && discussion.string.contains("Looks good") }
+            try await wait { fileTitles().contains("file.txt") && files.selectedRow >= 0 && discussion.string.contains("Looks good") }
             #expect(discussion.string.contains("contributor") && discussion.string.contains("Description"))
             #expect(messages.isEmpty, "no errors: \(messages)")
 
@@ -775,6 +776,12 @@ extension UIIntegrationTests {
         }
 
         @MainActor
+        private static func mineTableOf(_ controller: ForkAndCloneWindowController) -> NSTableView {
+            let tabs = descendants(controller.window!.contentView!).compactMap { $0 as? NSTabView }.first!
+            return descendants(tabs.tabViewItems[0].view!).compactMap { $0 as? NSTableView }.first!
+        }
+
+        @MainActor
         @Test("Fork and clone window") private static func testForkAndCloneWindow() async throws {
             installStubs()
             let router = Router()
@@ -844,10 +851,116 @@ extension UIIntegrationTests {
             click(button("Open github page", in: second.window!))
             #expect(messages.first?.0 == "No homepage defined")
             let before = await router.matching("GET", "/user/repos").count
+            mineTableOf(second).selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
             click(button("Fork!", in: second.window!))
             try await wait { await router.matching("POST", "/repos/someone/found/forks").count == 1 && tabs.indexOfTabViewItem(tabs.selectedTabViewItem!) == 0 }
             try await wait { await router.matching("GET", "/user/repos").count == before + 1 }
+            #expect(mineTableOf(second).selectedRow == -1 && !button("Clone", in: second.window!).isEnabled, "the reloaded list starts with nothing to clone")
             second.close()
+        }
+
+        @MainActor private static func frame(_ view: NSView, in window: NSWindow) -> NSRect {
+            view.convert(view.bounds, to: window.contentView!)
+        }
+
+        @MainActor
+        @Test("The pull request window shows every column and button") private static func testPullRequestsLayout() async throws {
+            installStubs()
+            let upstream = HostedRemote(name: "origin", url: "https://github.com/owner/repo.git", identity: .parse("https://github.com/owner/repo.git")!)
+            let router = Router()
+            await router.on("GET", "/repos/owner/repo", repositoryJSON("owner"))
+            await router.on("GET", "/repos/owner/repo/pulls", "[\(pullRequestJSON())]")
+            await router.on(
+                "GET", "/repos/owner/repo/pulls/7",
+                "diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\ndiff --git a/b.txt b/b.txt\nindex 1..2 100644\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-old\n+new\n")
+            await router.on("GET", "/repos/owner/repo/pulls/7/commits", "[]")
+            await router.on("GET", "/repos/owner/repo/issues/7/comments", "[]")
+            let controller = PullRequestsWindowController(context: pullRequestContext(router, source: FakeHostingSource(), remotes: [upstream]) {})
+            let window = controller.window!
+            window.setContentSize(NSSize(width: 754, height: 511))
+            controller.showWindow(nil)
+            defer { controller.close() }
+            let list = descendants(window.contentView!).compactMap { $0 as? NSTableView }.first { $0.tableColumns.first?.title == "#" }!
+            let files = descendants(window.contentView!).compactMap { $0 as? NSOutlineView }.first { $0.accessibilityIdentifier() == "FileStatusList" }!
+            try await wait { list.selectedRow == 0 && files.numberOfRows >= 2 && !controller.busy }
+            window.layoutIfNeeded()
+            let visible = list.enclosingScrollView!.contentView.bounds
+            #expect(list.rect(ofColumn: 4).maxX <= visible.maxX + 1, "\(list.tableColumns.map(\.width)) in \(visible.width)")
+            let buttons = ["Fetch to pr/ branch", "Add remote and fetch", "Close pull request"].map { frame(button($0, in: window), in: window) }
+            #expect(Set(buttons.map(\.width)).count == 1 && Set(buttons.map(\.minX)).count == 1 && buttons[0].width >= 155, "\(buttons)")
+            let tabView = descendants(window.contentView!).compactMap { $0 as? NSTabView }.first!
+            let tabFrame = frame(tabView, in: window)
+            #expect(buttons.allSatisfy { !$0.intersects(tabFrame) }, "\(buttons) \(tabFrame)")
+            #expect(frame(files.enclosingScrollView!, in: window).width > 600)
+            tabView.selectTabViewItem(at: 1)
+            window.layoutIfNeeded()
+            let refresh = frame(button("Refresh", in: window), in: window), post = frame(button("Post comment", in: window), in: window)
+            #expect(post.maxX <= refresh.minX && refresh.maxX > tabFrame.maxX - 40, "\(post) \(refresh)")
+            let discussion = descendants(tabView.tabViewItems[1].view!).compactMap { $0 as? NSTextView }.first { !$0.isEditable }!
+            let shown = frame(discussion.enclosingScrollView!, in: window)
+            #expect(shown.width > 650 && shown.height > 100, "\(shown)")
+        }
+
+        @MainActor
+        @Test("The create pull request window gives its fields room") private static func testCreatePullRequestLayout() async throws {
+            installStubs()
+            let router = Router()
+            await router.on("GET", "/user", #"{"login":"contributor"}"#)
+            await router.on("GET", "/repos/owner/repo", repositoryJSON("owner"))
+            await router.on("GET", "/repos/owner/repo/branches", #"[{"name":"main"}]"#)
+            let target = HostedRemote(name: "origin", url: "https://github.com/owner/repo.git", identity: .parse("https://github.com/owner/repo.git")!)
+            let controller = CreateHostedPullRequestWindowController(context: pullRequestContext(router, source: FakeHostingSource(), remotes: [target]) {})
+            let window = controller.window!
+            window.setContentSize(NSSize(width: 546, height: 323))
+            controller.showWindow(nil)
+            defer { controller.close() }
+            window.layoutIfNeeded()
+            func named(_ id: String) -> NSView { descendants(window.contentView!).first { $0.identifier?.rawValue == "pullRequest." + id }! }
+            let title = frame(named("title"), in: window), body = frame((named("body") as! NSTextView).enclosingScrollView!, in: window)
+            let rows = ["targetRepository", "sourceBranch", "targetBranch"].map { frame(named($0), in: window) }
+            #expect(title.width > 400 && body.width > 400 && body.height > 60, "\(title) \(body)")
+            #expect(rows.allSatisfy { $0.width > 350 } && abs(rows[0].midY - rows[2].midY) < 90, "\(rows)")
+            let create = button("Create", in: window)
+            try await wait { create.isEnabled }
+        }
+
+        @MainActor
+        @Test("The fork and clone window keeps its clone settings below the lists") private static func testForkAndCloneLayout() async throws {
+            installStubs()
+            let router = Router()
+            await router.on("GET", "/user/repos", "[\(repositoryJSON("me", "alpha"))]")
+            let environment = ForkAndCloneWindowController.Environment(
+                creator: FakeCreator(), addRemote: { _, _, _ in }, opened: { _ in },
+                client: { RepositoryHostClient(identity: .parse("https://github.com/api/api")!, token: "fixture", transport: { try await router.send($0) }) },
+                initialDestination: "/tmp/destination")
+            let controller = ForkAndCloneWindowController(environment: environment)
+            let window = controller.window!
+            window.setContentSize(NSSize(width: 744, height: 552))
+            controller.showWindow(nil)
+            defer { controller.close() }
+            let all = descendants(window.contentView!)
+            let table = all.compactMap { $0 as? NSTableView }.first!
+            try await wait { (table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue == "alpha" }
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            window.layoutIfNeeded()
+            let fields = all.compactMap { $0 as? NSTextField }
+            let destination = frame(fields.first { $0.stringValue == "/tmp/destination" }!, in: window)
+            let info = frame(fields.first { $0.stringValue.hasPrefix("Will clone") }!, in: window)
+            let depth = frame(fields.first { $0.stringValue == "0" && $0.isEditable }!, in: window)
+            let tabView = all.compactMap { $0 as? NSTabView }.first!
+            let tabFrame = frame(tabView, in: window)
+            #expect(destination.width > 280 && info.width > 600 && info.height >= 26, "\(destination) \(info)")
+            #expect([destination, info, depth].allSatisfy { !$0.intersects(tabFrame) }, "\(tabFrame) \(destination) \(depth)")
+            let close = frame(button("Close", in: window), in: window), clone = frame(button("Clone", in: window), in: window)
+            #expect(close.maxX > window.contentView!.bounds.maxX - 30 && clone.maxX <= close.minX, "\(clone) \(close)")
+            tabView.selectTabViewItem(at: 1)
+            window.layoutIfNeeded()
+            let page = tabView.tabViewItems[1].view!
+            let results = frame(descendants(page).compactMap { $0 as? NSTableView }.first!.enclosingScrollView!, in: window)
+            let fork = frame(button("Fork!", in: window), in: window)
+            let forks = descendants(page).compactMap { $0 as? NSTableView }.first!.tableColumns.last!
+            #expect(forks.width >= forks.headerCell.cellSize.width, "\(forks.width)")
+            #expect(results.width > 380 && results.height > 100 && fork.minX < tabFrame.minX + 40 && !fork.intersects(results), "\(results) \(fork)")
         }
 
         @MainActor

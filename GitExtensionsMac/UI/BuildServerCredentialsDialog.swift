@@ -36,12 +36,19 @@ final class BuildServerCredentialsController: NSViewController, NSWindowDelegate
         for button in [guest, authenticated, bearer] { button.target = self; button.action = #selector(methodChanged); root.addArrangedSubview(button) }
         for (caption, field) in [("Username:", username), ("Password:", password), ("Bearer token:", token)] {
             let label = NSTextField(labelWithString: caption); label.widthAnchor.constraint(equalToConstant: 90).isActive = true
-            field.widthAnchor.constraint(greaterThanOrEqualToConstant: 340).isActive = true
-            root.addArrangedSubview(NSStackView(views: [label, field]))
+            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            let row = NSStackView(views: [label, field])
+            root.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32).isActive = true
         }
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel)); cancel.keyEquivalent = "\u{1b}"
         let ok = NSButton(title: "OK", target: self, action: #selector(accept)); ok.keyEquivalent = "\r"
-        root.addArrangedSubview(NSStackView(views: [cancel, ok]))
+        let filler = NSView(); filler.setContentHuggingPriority(.init(1), for: .vertical)
+        let spacer = NSView(); spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let buttons = NSStackView(views: [spacer, ok, cancel])
+        for button in [ok, cancel] { button.widthAnchor.constraint(greaterThanOrEqualToConstant: 75).isActive = true }
+        root.addArrangedSubview(filler); root.addArrangedSubview(buttons)
+        buttons.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -32).isActive = true
         view = root
         username.stringValue = original.username; password.stringValue = original.password; token.stringValue = original.bearerToken
         guest.state = original.kind == .guest ? .on : .off
@@ -80,7 +87,7 @@ private enum BuildServerCredentialPrompter {
                 let window = NSWindow(contentViewController: controller)
                 window.delegate = controller
                 window.title = "Enter credentials"; window.styleMask = [.titled, .closable]
-                window.setContentSize(NSSize(width: 580, height: 310))
+                window.setContentSize(NSSize(width: 580, height: 251))
                 let owner = NSApp.keyWindow
                 var completed = false
                 controller.onComplete = { value in
@@ -108,6 +115,27 @@ private enum BuildServerCredentialPrompter {
 extension GitUICommands {
     static func requestBuildServerCredentials(key: String, useStored: Bool) async -> BuildServerCredentials? {
         await BuildServerCredentialPrompter.request(key, useStored: useStored)
+    }
+}
+
+final class TeamCityBuildCellView: NSTableCellView {
+    init(title: String) {
+        super.init(frame: .zero)
+        let label = TableLabel(labelWithString: title)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+        textField = label
+        NSLayoutConstraint.activate([label.leadingAnchor.constraint(equalTo: leadingAnchor), label.trailingAnchor.constraint(equalTo: trailingAnchor),
+                                     label.centerYAnchor.constraint(equalTo: centerYAnchor)])
+        updateColor()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var backgroundStyle: NSView.BackgroundStyle { didSet { updateColor() } }
+
+    private func updateColor() {
+        textField?.textColor = backgroundStyle == .emphasized ? .alternateSelectedControlTextColor : .selectedContentBackgroundColor
     }
 }
 
@@ -152,7 +180,19 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
         root.addArrangedSubview(scroll); root.addArrangedSubview(status)
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel)); cancel.keyEquivalent = "\u{1b}"
         ok.target = self; ok.action = #selector(accept); ok.keyEquivalent = "\r"; ok.isEnabled = false
-        root.addArrangedSubview(NSStackView(views: [cancel, ok])); view = root
+        let buttons = NSView()
+        root.addArrangedSubview(buttons)
+        for (button, position) in [(cancel, 0.33), (ok, 0.67)] {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            buttons.addSubview(button)
+            NSLayoutConstraint.activate([
+                NSLayoutConstraint(item: button, attribute: .centerX, relatedBy: .equal, toItem: buttons, attribute: .trailing, multiplier: position, constant: 0),
+                button.topAnchor.constraint(equalTo: buttons.topAnchor), button.bottomAnchor.constraint(equalTo: buttons.bottomAnchor),
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 70)
+            ])
+        }
+        buttons.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -24).isActive = true
+        view = root
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
@@ -181,7 +221,7 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? Node)?.project != nil }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? Node else { return nil }
-        let field = TableLabel(labelWithString: node.title); if node.build != nil { field.textColor = .selectedContentBackgroundColor }; return field
+        return node.build == nil ? TableLabel(labelWithString: node.title) : TeamCityBuildCellView(title: node.title)
     }
     func outlineViewItemDidExpand(_ notification: Notification) {
         guard let node = notification.userInfo?["NSObject"] as? Node else { return }
