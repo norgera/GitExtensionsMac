@@ -46,7 +46,8 @@ final class PullHelpImageView: NSImageView {
     func setImages(primary: NSImage?, alternate: NSImage?) {
         primaryImage = primary
         alternateImage = alternate
-        showAlternate(false)
+        isShowingAlternate = false
+        image = primary
         updateTrackingAreas()
         refreshHoverState()
     }

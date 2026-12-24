@@ -50,6 +50,18 @@ extension UIIntegrationTests {
             }
         }
 
+        @Test("The help picture follows the chosen action") private static func helpPictureFollowsTheChosenAction() {
+            let first = NSImage(size: NSSize(width: 4, height: 4)), second = NSImage(size: NSSize(width: 4, height: 4))
+            let hover = NSImage(size: NSSize(width: 4, height: 4))
+            let view = PullHelpImageView()
+            view.setImages(primary: first, alternate: nil)
+            #expect(view.image === first)
+            view.setImages(primary: second, alternate: hover)
+            #expect(view.image === second)
+            view.setImages(primary: first, alternate: nil)
+            #expect(view.image === first)
+        }
+
         private static func wait(_ message: String, seconds: Double = 30, until condition: () throws -> Bool) async throws {
             let deadline = ContinuousClock.now + .milliseconds(Int(seconds * 1000))
             while try !condition() {
