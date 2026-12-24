@@ -340,7 +340,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             var project = value(BuildServerSettingKeys.azureProjectURL) ?? ""
             regexError.stringValue = "The 'Build definition name' regular expression is not valid and won't be saved!"
             if project.trimmingCharacters(in: .whitespaces).isEmpty { project = AzureDevOpsProjectURL.project(fromRemotes: remoteURLs) ?? "" }
-            _ = link("Extract data from a build result url copied in the clipboard", #selector(extractFromClipboard))
+            clipboardLink = link("Extract data from a build result url copied in the clipboard", #selector(extractFromClipboard))
             _ = field(BuildServerSettingKeys.azureProjectURL, "Project Url", project)
             addBesideCaption(NSTextField(wrappingLabelWithString: "Examples:\n - https://dev.azure.com/yourorganization/projectname/\n - https://yourhost:8080/tfs/collectionname/projectname/\n - https://yourorganization.visualstudio.com/projectname/"))
             _ = field(BuildServerSettingKeys.azureDefinitionFilter, "Build definition name\n(all existing if left empty)", value(BuildServerSettingKeys.azureDefinitionFilter) ?? "")
@@ -352,6 +352,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             tokenManagement = link("Go to token management page", #selector(openAzureTokenPage))
             addBesideCaption(NSTextField(wrappingLabelWithString: "You need to create a token with the following scopes:\n - 'Build (read)'\n - 'Project and team (read)'"))
             updateAzureView()
+            updateExtraView()
         case .gitLab:
             let detected = remoteURLs.compactMap(CIConfiguration.gitLabRemote).first
             let instance = value("InstanceUrl") ?? detected?.instance ?? ""

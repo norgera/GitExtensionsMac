@@ -580,6 +580,25 @@ struct ChangedFileSection: Sendable {
 final class ChangedFileCellView: NSTableCellView {
     static let chrome: CGFloat = 25
     private let statusImage = NSImageView()
+    private var titleParts: (prefix: String, text: String, suffix: String)?
+
+    override var backgroundStyle: NSView.BackgroundStyle { didSet { updateTitle() } }
+
+    private func updateTitle() {
+        guard let titleParts, let textField else { return }
+        let selected = backgroundStyle == .emphasized
+        let color: NSColor = selected ? .alternateSelectedControlTextColor : .labelColor
+        let dimmed: NSColor = selected ? .alternateSelectedControlTextColor.withAlphaComponent(0.7) : .secondaryLabelColor
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = textField.lineBreakMode
+        let result = NSMutableAttributedString()
+        for (part, partColor) in [(titleParts.prefix, dimmed), (titleParts.text, color), (titleParts.suffix, dimmed)] {
+            result.append(NSAttributedString(string: part, attributes: [
+                .foregroundColor: partColor, .paragraphStyle: paragraph, .font: textField.font ?? AppSettingsStore.shared.applicationFont(size: 11)
+            ]))
+        }
+        textField.attributedStringValue = result
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -607,9 +626,11 @@ final class ChangedFileCellView: NSTableCellView {
     required init?(coder: NSCoder) { nil }
 
     func apply(node: ChangedFileNode, submodule: FileStatusSubmodule? = nil, usesFileTypeIcon: Bool = false) {
-        textField?.stringValue = node.title + (submodule?.countSuffix ?? "")
         textField?.font = AppSettingsStore.shared.applicationFont(size: 11)
         textField?.lineBreakMode = AppSettingsStore.shared.preferences.truncatePathMethod.lineBreakMode
+        titleParts = node.titleParts
+        titleParts?.text += submodule?.countSuffix ?? ""
+        updateTitle()
         toolTip = submodule?.summary.map { SubmoduleDiffPresentation.text($0, limitOutput: true) }
         if let file = node.file {
             let icon = submodule.flatMap { Self.submoduleImage($0, file: file) } ?? node.imageName
@@ -639,6 +660,7 @@ final class ChangedFileCellView: NSTableCellView {
     }
 
     func apply(file: ChangedFile, title: String? = nil) {
+        titleParts = nil
         textField?.stringValue = title ?? file.path
         textField?.font = AppSettingsStore.shared.applicationFont(size: 11)
         let imageName = ChangedFilesViewController.imageName(for: file, isGrep: false)
@@ -685,6 +707,21 @@ final class ChangedFileNode: NSObject {
         return ChangedFileNode(id: "file:\(file.id)", title: title, imageName: imageName, file: file)
     }
 
+    @MainActor
+    static func title(for file: ChangedFile, name: String) -> String {
+        AppSettingsStore.shared.preferences.truncatePathMethod.title(path: name, oldPath: file.oldPath)
+    }
+
+    var titleParts: (prefix: String, text: String, suffix: String) {
+        guard let file, !file.isRangeDiff else { return ("", title, "") }
+        let oldNames = file.oldPath.map { [$0, ($0 as NSString).lastPathComponent] } ?? []
+        let suffix = oldNames.map { " (\($0))" }.first { title.hasSuffix($0) } ?? ""
+        let name = title.dropLast(suffix.count)
+        let trimmed = name.hasSuffix("/") ? name.dropLast() : name
+        guard let slash = trimmed.lastIndex(of: "/") else { return ("", String(name), suffix) }
+        return (String(name[...slash]), String(name[name.index(after: slash)...]), suffix)
+    }
+
     func assignGroup(_ id: String) {
         groupID = id
         children.forEach { $0.assignGroup(id) }
@@ -696,6 +733,7 @@ final class ChangedFileNode: NSObject {
     }
 }
 
+@MainActor
 enum ChangedFilePathTreeBuilder {
     static func build(files: [ChangedFile], dense: Bool,
                       imageName: ((ChangedFile) -> String)? = nil) -> [ChangedFileNode] {
@@ -704,7 +742,9 @@ enum ChangedFilePathTreeBuilder {
 
     static func nodes(_ source: [FileStatusPathNode], imageName: ((ChangedFile) -> String)?) -> [ChangedFileNode] {
         source.map { item in
-            if let file = item.file { return ChangedFileNode.file(file, title: item.title, imageName: imageName?(file)) }
+            if let file = item.file {
+                return ChangedFileNode.file(file, title: ChangedFileNode.title(for: file, name: item.title), imageName: imageName?(file))
+            }
             let node = ChangedFileNode(id: "folder:\(item.path)", title: item.title, imageName: "FolderClosed",
                                        children: nodes(item.children, imageName: imageName))
             node.folderPath = item.path
@@ -713,6 +753,7 @@ enum ChangedFilePathTreeBuilder {
     }
 }
 
+@MainActor
 enum ChangedFileListTreeBuilder {
     static func build(
         files: [ChangedFile],
@@ -728,7 +769,7 @@ enum ChangedFileListTreeBuilder {
         }
 
         let leaves = sorted(files: files, grouping: grouping).map {
-            ChangedFileNode.file($0, title: title?($0) ?? $0.path, imageName: imageName?($0))
+            ChangedFileNode.file($0, title: title?($0) ?? ChangedFileNode.title(for: $0, name: $0.path), imageName: imageName?($0))
         }
         guard grouping != .path,
               isTreeMode || showsGroupNodesInFlatList,

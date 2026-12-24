@@ -9,6 +9,40 @@ extension UIIntegrationTests {
     @MainActor
     @Suite("File status ui")
     enum FileStatusUITests {
+        @Test("Renamed files keep their old name in the tree and flat lists, with folder and old name dimmed")
+        @MainActor
+        static func renamedFileTitles() throws {
+            let store = AppSettingsStore.shared
+            let original = store.preferences
+            defer { store.save(original) }
+            var preferences = original
+            preferences.truncatePathMethod = .none
+            store.save(preferences)
+            let renamed = ChangedFile(id: "r", path: "src/new.txt", oldPath: "lib/old.txt", changeType: .renamed, additions: 0, deletions: 0)
+            let other = ChangedFile(id: "o", path: "src/other.txt", oldPath: nil, changeType: .modified, additions: 0, deletions: 0)
+            func leaves(tree: Bool) -> [ChangedFileNode] {
+                func flatten(_ node: ChangedFileNode) -> [ChangedFileNode] { node.file == nil ? node.children.flatMap(flatten) : [node] }
+                return ChangedFileListTreeBuilder.build(
+                    files: [renamed, other], grouping: .path, isTreeMode: tree, usesDenseTree: true, showsGroupNodesInFlatList: false
+                ).flatMap(flatten)
+            }
+            #expect(leaves(tree: true).map(\.title) == ["new.txt (lib/old.txt)", "other.txt"])
+            #expect(leaves(tree: false).map(\.title) == ["src/new.txt (lib/old.txt)", "src/other.txt"])
+            let node = try #require(leaves(tree: false).first)
+            let cell = ChangedFileCellView()
+            cell.apply(node: node)
+            let text = try #require(cell.textField?.attributedStringValue)
+            func color(_ location: Int) -> NSColor? { text.attribute(.foregroundColor, at: location, effectiveRange: nil) as? NSColor }
+            #expect(text.string == "src/new.txt (lib/old.txt)")
+            #expect(color(0) == .secondaryLabelColor && color(4) == .labelColor && color(11) == .secondaryLabelColor)
+            cell.backgroundStyle = .emphasized
+            let selected = try #require(cell.textField?.attributedStringValue)
+            #expect(selected.attribute(.foregroundColor, at: 4, effectiveRange: nil) as? NSColor == .alternateSelectedControlTextColor)
+            preferences.truncatePathMethod = .fileNameOnly
+            store.save(preferences)
+            #expect(leaves(tree: true).first?.title == "new.txt (old.txt)")
+        }
+
         @Test("Scenarios") static func run() async throws {
 
             let savedPreferences = AppSettingsStore.shared.fileStatusListPreferences
