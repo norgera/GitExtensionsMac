@@ -287,7 +287,7 @@ package protocol RepositoryRevisionGridDataSource: Sendable {
 
     func resolveRevision(_ expression: String) async -> ObjectID?
 
-    func openDirDiffWithDifftool(first: RevisionID?, second: RevisionID) async throws
+    func openDirDiffWithDifftool(first: RevisionID?, second: RevisionID, customTool: String?) async throws
 
     func mergeBase(of revisions: [ObjectID], includesArtificial: Bool) async throws -> ObjectID?
 
@@ -460,8 +460,8 @@ package enum RevisionDiffArguments {
         if second == "--cached" { extra.append("--cached"); second = "" }
         return extra + [first, second].filter { !$0.isEmpty }
     }
-    package static func dirDiff(first: RevisionID?, second: RevisionID) -> GitCommand {
-        GitCommand(arguments: ["difftool", "--gui", "--find-renames", "--find-copies", "--no-prompt", "--dir-diff"]
+    package static func dirDiff(first: RevisionID?, second: RevisionID, customTool: String? = nil) -> GitCommand {
+        GitCommand(arguments: ["difftool", customTool.map { "--tool=\($0)" } ?? "--gui", "--find-renames", "--find-copies", "--no-prompt", "--dir-diff"]
                    + arguments(first: first, second: second),
                    accessesRemote: false, changesRepositoryState: false)
     }
@@ -554,9 +554,9 @@ extension GitRepositoryModule: RepositoryRevisionGridDataSource {
         return info
     }
 
-    package func openDirDiffWithDifftool(first: RevisionID?, second: RevisionID) async throws {
+    package func openDirDiffWithDifftool(first: RevisionID?, second: RevisionID, customTool: String?) async throws {
         guard let repository = resolvedRepository else { throw RepositoryDataSourceError.unavailable }
-        let result = try await git.run(RevisionDiffArguments.dirDiff(first: first, second: second), in: repository.rootURL)
+        let result = try await git.run(RevisionDiffArguments.dirDiff(first: first, second: second, customTool: customTool), in: repository.rootURL)
         guard result.succeeded else {
             throw GitError.commandFailed(arguments: result.arguments, status: result.exitStatus, stderr: result.standardErrorString)
         }

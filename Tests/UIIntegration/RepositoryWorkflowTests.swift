@@ -1971,7 +1971,7 @@ extension UIIntegrationTests {
                 }
             }
             let menuTitles = titles(ChangedFileContextMenuBuilder.build(context))
-            #expect(menuTitles.contains("Disable") && menuTitles.contains("meld"), "difftool submenu offers Disable")
+            #expect(menuTitles.contains("Disable this dropdown") && menuTitles.contains("meld"), "difftool submenu offers Disable")
 
             let repo = try repository("combined")
             defer { try? FileManager.default.removeItem(at: repo) }

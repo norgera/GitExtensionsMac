@@ -1134,6 +1134,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
 
     var onShowAdvancedFilter: (() -> Void)?
     private var rightClickedHit: RevisionLabelHit?
+    var diffTools: [String] = []
 
     var labelContext = RevisionLabelContext() {
         didSet { tableView.reloadData() }
@@ -1214,6 +1215,13 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         case "revision.ref.delete": deleteRef()
         case "revision.ref.rename": renameRef()
         case "revision.compare.difftool": diffSelectedCommitsWithDifftool()
+        case _ where id.hasPrefix("revision.compare.difftool.tool:"):
+            diffSelectedCommitsWithDifftool(customTool: String(id.dropFirst("revision.compare.difftool.tool:".count)))
+        case "revision.compare.difftool.disableTools":
+            var viewer = store.fileViewerPreferences
+            viewer.showAvailableDiffTools = false
+            store.saveFileViewerPreferences(viewer)
+            diffTools = []
         case "revision.compare.setBase": comparisonBase = latestSelected; onMenuStateChanged?()
         case "revision.compare.branch", "revision.compare.current", "revision.compare.base", "revision.compare.worktree", "revision.compare.selected":
             performCommand(id, focusedCommitID: latestSelected?.id)
@@ -1253,6 +1261,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         let clicked = rightClickedHit.flatMap { $0.isStash ? nil : ($0.virtualSource ?? $0.reference) }
         context.clickedReference = clicked
         context.hasComparisonBase = comparisonBase != nil
+        context.diffTools = diffTools
         context.isBareRepository = isBareRepository
 
         context.refFocused = clicked != nil && !NSEvent.modifierFlags.contains(.shift)
@@ -1389,13 +1398,13 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         if let index = chooser.run(owner: view.window, anchor: quickSelectorAnchor), chooser.accepted { perform(refs[index]) }
     }
 
-    func diffSelectedCommitsWithDifftool() {
+    func diffSelectedCommitsWithDifftool(customTool: String? = nil) {
         let selected = selectedRevisionIDsBySelectionOrder.compactMap { id in commits.first { $0.id == id } }
         guard let latest = selected.first ?? latestSelected, let dataSource else { return }
         let first: RevisionID? = RevisionComparison.firstID(in: selected)
         guard first != nil || latest.isArtificial else { return }
         Task { @MainActor in
-            do { try await dataSource.openDirDiffWithDifftool(first: first, second: latest.id) }
+            do { try await dataSource.openDirDiffWithDifftool(first: first, second: latest.id, customTool: customTool) }
             catch { RevisionGridMessages.error(error.localizedDescription) }
         }
     }

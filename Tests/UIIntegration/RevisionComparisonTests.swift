@@ -265,6 +265,12 @@ extension UIIntegrationTests {
             let worktree = try #require(RevisionCommitBuilder.artificialRevisions(headID: main.objectID).first { $0.id == .workingDirectory })
             #expect(try await rejection("revision.compare.worktree", [worktree]) == ["Error", "Cannot diff working directory to itself", "OK"])
 
+            var toolContext = RevisionContextMenuContext(focusedCommit: main, selectedCommits: [main], history: [main, topic], currentBranchName: "main")
+            toolContext.diffTools = ["meld", "kdiff3"]
+            let toolMenu = RevisionContextMenuBuilder.build(toolContext)
+            #expect(
+                toolMenu.entry(id: "revision.compare.difftool.tool:kdiff3") != nil && toolMenu.entry(id: "revision.compare.difftool.disableTools") != nil,
+                "the grid offers every configured difftool")
             var context = RevisionContextMenuContext(focusedCommit: main, selectedCommits: [main], history: [main, topic, base], currentBranchName: "main")
             var menu = RevisionContextMenuBuilder.build(context)
             for id in ["branch", "current", "setBase", "worktree", "selected"] {

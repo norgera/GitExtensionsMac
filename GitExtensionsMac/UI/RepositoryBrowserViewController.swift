@@ -3259,6 +3259,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             let tools = AppSettingsStore.shared.fileViewerPreferences.availableDiffTools((try? await source.loadDiffTools()) ?? [])
             self?.revisionDiffController.diffTools = tools
             self?.fileTreeController.diffTools = tools
+            self?.revisionGridController.diffTools = tools
         }
     }
 

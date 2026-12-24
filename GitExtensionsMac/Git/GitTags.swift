@@ -62,7 +62,7 @@ package enum RepositoryTagError: LocalizedError, Sendable, Equatable {
         case .invalidName(let name):
             "‘\(name)’ is not a valid Git tag name."
         case .missingTarget:
-            "Select one revision to create the tag on."
+            "Select 1 revision to create the tag on."
         case .missingSigningKey:
             "A specific GPG key ID is required for this signing option."
         case .missingMessageFile:

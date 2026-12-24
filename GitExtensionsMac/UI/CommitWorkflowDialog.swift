@@ -2245,8 +2245,8 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                    let commitWindow {
                     lastShownMessageLoadError = loadError
                     let alert = NSAlert()
-                    alert.alertStyle = .warning
-                    alert.messageText = "Commit message could not be loaded"
+                    alert.alertStyle = .critical
+                    alert.messageText = loadedCommitState.messageLoadErrorCaption
                     alert.informativeText = loadError
                     alert.addButton(withTitle: "OK")
                     _ = await begin(alert, window: commitWindow)

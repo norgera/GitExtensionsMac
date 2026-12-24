@@ -81,6 +81,7 @@ struct RevisionContextMenuContext: Sendable {
     var rebaseHasConflicts = false
     var buildStatus: BuildInfo?
     var hasComparisonBase = false
+    var diffTools: [String] = []
 
     var clickedReference: RevisionReference?
 
@@ -302,7 +303,8 @@ enum RevisionContextMenuBuilder {
 
         let hasFirst = selected.count > 1 || !latest.graphParentIDs.isEmpty || latest.isArtificial
         return submenu("revision.compare", "Compare", children: [
-            command("revision.compare.difftool", "Open selected commits with difftool", enabled: hasFirst),
+            ChangedFileContextMenuBuilder.toolEntry("revision.compare.difftool", "Open selected commits with difftool", tools: context.diffTools, enabled: hasFirst,
+                                            disable: "revision.compare.difftool.disableTools"),
             .separator,
             command("revision.compare.branch", "Compare to branch…"),
             command("revision.compare.current", "Compare with current branch", enabled: context.currentBranchName != nil),
@@ -912,10 +914,10 @@ enum ChangedFileContextMenuBuilder {
         return entries.normalizedMenuSeparators()
     }
 
-    private static func toolEntry(_ id: String, _ title: String, tools: [String], enabled: Bool) -> ContextMenuEntry {
+    static func toolEntry(_ id: String, _ title: String, tools: [String], enabled: Bool, disable: String = "file.difftool.disableTools") -> ContextMenuEntry {
         guard !tools.isEmpty else { return command(id, title, enabled: enabled) }
         return .submenu(id: id + ".tools", title: title, isEnabled: enabled,
                         children: tools.map { command(id + ".tool:" + $0, $0) }
-                            + [.separator, command("file.difftool.disableTools", "Disable")])
+                            + [.separator, command(disable, "Disable this dropdown")])
     }
 }

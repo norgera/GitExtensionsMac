@@ -491,7 +491,7 @@ extension UIIntegrationTests {
                     case .command(_, let title, _), .submenu(_, let title, _, _): return title
                     case .separator: return ""
                     }
-                } == ["audit-zeta", "audit-alpha", "", "Disable"])
+                } == ["audit-zeta", "audit-alpha", "", "Disable this dropdown"])
             #expect(tools.first?.id == "file.difftool.tool:audit-zeta")
         }
 

@@ -218,6 +218,9 @@ extension UIIntegrationTests {
                 RevisionDiffArguments.dirDiff(first: .object(head), second: .object(testObjectID("x"))).arguments.prefix(6)
                     == ["difftool", "--gui", "--find-renames", "--find-copies", "--no-prompt", "--dir-diff"], "difftool: dir-diff arguments")
             #expect(
+                RevisionDiffArguments.dirDiff(first: .object(head), second: .index, customTool: "meld").arguments.prefix(3)
+                    == ["difftool", "--tool=meld", "--find-renames"], "difftool: a chosen tool replaces --gui")
+            #expect(
                 RevisionGridCommands.mergeBase(revisions: [head], head: testObjectID("h"), includesArtificial: false).arguments
                     == ["merge-base", testObjectID("h").string, head.string], "merge base: one revision uses HEAD")
             #expect(
@@ -876,7 +879,7 @@ typealias RevisionGridTests = UIIntegrationTests.RevisionGridTests
 private struct FakeGridSource: RepositoryRevisionGridDataSource {
     var resolved: [String: ObjectID]
     func resolveRevision(_ expression: String) async -> ObjectID? { resolved[expression] }
-    func openDirDiffWithDifftool(first: RevisionID?, second: RevisionID) async throws {}
+    func openDirDiffWithDifftool(first: RevisionID?, second: RevisionID, customTool: String?) async throws {}
     func mergeBase(of revisions: [ObjectID], includesArtificial: Bool) async throws -> ObjectID? { nil }
     func ancestors(of revision: ObjectID) async -> [ObjectID] { [] }
     func aheadBehindData() async -> [String: AheadBehindData] { [:] }

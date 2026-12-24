@@ -720,7 +720,7 @@ final class GitUICommands {
               let source = repositoryModule as? any RepositoryArchivingDataSource,
               repositoryModule is any RepositoryRevisionComparingDataSource else { return }
         guard (1...2).contains(selected.count), selected.allSatisfy({ !$0.isArtificial }) else {
-            Task { await MutationDialogs.showInformation("Select only one or two real revisions.", title: "Archive", window: owner) }
+            Task { await MutationDialogs.showValidationError("Select only one or two revisions. Abort.", caption: "Archive revision", window: owner) }
             return
         }
         let id = UUID()
@@ -1589,7 +1589,7 @@ final class GitUICommands {
         content.onDirectoryDiff = { [weak self, weak controller] a, b in
             guard let source = self?.repositoryModule as? any RepositoryRevisionGridDataSource else { return }
             Task { @MainActor in
-                do { try await source.openDirDiffWithDifftool(first: a, second: b) }
+                do { try await source.openDirDiffWithDifftool(first: a, second: b, customTool: nil) }
                 catch { if let window = controller?.window { await MutationDialogs.showError(error, title: "Directory diff tool", window: window) } }
             }
         }

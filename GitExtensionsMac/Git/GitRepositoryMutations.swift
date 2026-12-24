@@ -139,6 +139,7 @@ package struct RepositoryCommitState: Sendable {
     package let isMergeCommit: Bool
     package let rememberedAmend: Bool
     package let messageLoadError: String?
+    package let messageLoadErrorCaption: String
     package var branchTracking: RepositoryBranchTracking? = nil
 }
 
@@ -603,7 +604,7 @@ package enum RepositoryMutationError: LocalizedError, Sendable {
         case .commitMessageNotRepresentable(let encoding):
             "The commit message contains characters that cannot be represented using \(encoding)."
         case .configuredTemplateMissing(let path):
-            "The configured commit template could not be found at \(path)."
+            "Template not found: \(path).\n\nYou can set your template:\n\t$ git config commit.template ./.git_commit_msg.txt\nYou can unset the template:\n\t$ git config --unset commit.template"
         case .unresolvedConflicts(let paths):
             "Resolve and stage all conflicts before committing: \(paths.joined(separator: ", "))"
         case .invalidStash(let selector):
@@ -990,6 +991,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         let mutationState = try await mutationState(in: repository)
         let encodingName = await commitEncodingName(in: repository)
         var messageLoadError: String?
+        var messageLoadErrorCaption = "Commit message could not be loaded"
         let encoding: String.Encoding
         do {
             encoding = try GitCommitMessageFormatter.encoding(named: encodingName)
@@ -1018,8 +1020,10 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
                 if !configuredPath.isEmpty {
                     let expanded = NSString(string: configuredPath).expandingTildeInPath
                     let templateURL = URL(fileURLWithPath: expanded, relativeTo: configuredPath.hasPrefix("/") ? nil : repository.rootURL).standardizedFileURL
-                    if !FileManager.default.fileExists(atPath: templateURL.path) {
+                    var isDirectory: ObjCBool = false
+                    if !FileManager.default.fileExists(atPath: templateURL.path, isDirectory: &isDirectory) || isDirectory.boolValue {
                         messageLoadError = RepositoryMutationError.configuredTemplateMissing(templateURL.path).localizedDescription
+                        messageLoadErrorCaption = "Template Error"
                     } else {
                         do {
                             let template = try readCommitText(at: templateURL, encoding: encoding, encodingName: encodingName)
@@ -1027,6 +1031,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
                             message = template
                         } catch {
                             messageLoadError = error.localizedDescription
+                            messageLoadErrorCaption = "Template could not be loaded"
                         }
                     }
                 }
@@ -1063,6 +1068,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             isMergeCommit: isMerge,
             rememberedAmend: rememberedAmend,
             messageLoadError: messageLoadError,
+            messageLoadErrorCaption: messageLoadErrorCaption,
             branchTracking: await branchTracking(mutationState.currentBranch, in: repository)
         )
     }

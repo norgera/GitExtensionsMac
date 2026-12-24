@@ -525,7 +525,7 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
             let tools = NSMenuItem(title: "Open with", action: nil, keyEquivalent: "")
             let toolMenu = NSMenu(); toolMenu.autoenablesItems = false
             for tool in diffTools { add(tool, id: "difftool.named." + tool, to: toolMenu, enabled: canDiff) }
-            toolMenu.addItem(.separator()); add("Disable", id: "difftool.disableTools", to: toolMenu, enabled: true)
+            toolMenu.addItem(.separator()); add("Disable this dropdown", id: "difftool.disableTools", to: toolMenu, enabled: true)
             tools.submenu = toolMenu; menu.addItem(tools)
         }
         let exists = repositoryPath.map { FileManager.default.fileExists(atPath: URL(fileURLWithPath: $0).appendingPathComponent(selectedPath ?? file).path) } ?? false
@@ -534,7 +534,7 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
             let tools = NSMenuItem(title: "Selected < - > local with", action: nil, keyEquivalent: "")
             let toolMenu = NSMenu(); toolMenu.autoenablesItems = false
             for tool in diffTools { add(tool, id: "difftool.local." + tool, to: toolMenu, enabled: single && !isBare && exists && selected.first?.kind != .workingDirectory && shownItem != nil) }
-            toolMenu.addItem(.separator()); add("Disable", id: "difftool.disableTools", to: toolMenu, enabled: true)
+            toolMenu.addItem(.separator()); add("Disable this dropdown", id: "difftool.disableTools", to: toolMenu, enabled: true)
             tools.submenu = toolMenu; menu.addItem(tools)
         }
         if !isSubmodule { add("Save as", id: "file.save", to: menu, enabled: single && shownItem != nil) }

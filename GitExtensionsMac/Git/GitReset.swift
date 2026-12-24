@@ -61,7 +61,7 @@ package enum RepositoryResetError: LocalizedError, Sendable, Equatable {
     package var errorDescription: String? {
         switch self {
         case .invalidBranch(let branch):
-            "‘\(branch)’ is not an existing local branch."
+            "The entered value '\(branch)' is not the name of an existing local branch."
         case .currentBranch(let branch):
             "Use Reset current branch to reset ‘\(branch)’."
         case .branchAlreadyAtTarget(let branch):

@@ -1960,8 +1960,24 @@ extension GitIntegrationTests {
             let missingTemplateState = try await source.loadCommitState(historyLimit: 6, showOnlyMyMessages: false, rememberAmend: true)
             try #require(
                 missingTemplateState.message.isEmpty
-                    && missingTemplateState.messageLoadError?.contains("missing-template.txt") == true,
+                    && missingTemplateState.messageLoadError?.hasPrefix("Template not found: ") == true
+                    && missingTemplateState.messageLoadError?.contains("missing-template.txt.\n\nYou can set your template:") == true
+                    && missingTemplateState.messageLoadErrorCaption == "Template Error",
                 "commit template: missing configured path is reported without disabling the workflow"
+            )
+            try FileManager.default.createDirectory(at: repository.appendingPathComponent("template-folder"), withIntermediateDirectories: true)
+            try fixture.git(["config", "commit.template", "template-folder"], in: repository)
+            let folderTemplateState = try await source.loadCommitState(historyLimit: 6, showOnlyMyMessages: false, rememberAmend: true)
+            try #require(folderTemplateState.messageLoadErrorCaption == "Template Error", "commit template: a folder counts as a missing template")
+            let unreadableTemplate = repository.appendingPathComponent("unreadable-template.txt")
+            try "text".write(to: unreadableTemplate, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: unreadableTemplate.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadableTemplate.path) }
+            try fixture.git(["config", "commit.template", "unreadable-template.txt"], in: repository)
+            let unreadableTemplateState = try await source.loadCommitState(historyLimit: 6, showOnlyMyMessages: false, rememberAmend: true)
+            try #require(
+                unreadableTemplateState.messageLoadError != nil && unreadableTemplateState.messageLoadErrorCaption == "Template could not be loaded",
+                "commit template: an unreadable template has its own caption"
             )
 
             let conflictRepository = try fixture.clone(named: "Commit unresolved conflict repo")
