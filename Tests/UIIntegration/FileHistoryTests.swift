@@ -80,11 +80,15 @@ extension UIIntegrationTests {
             try await testBrowseMode(module: module, created: created)
             let revision = try await module.loadBlameRevision(modified)
             var actions: [String] = []
+            var actionFile: ChangedFile?
             UserDefaults.standard.removeObject(forKey: "NSWindow Frame GitExtensionsMac.FileHistory")
             let window = FileHistoryWindowController(
                 source: module, history: module, file: "c.txt", revision: revision,
                 filterByRevision: false, showBlame: false
-            ) { id, _, _ in actions.append(id) }
+            ) { id, _, item in
+                actions.append(id)
+                actionFile = item?.file
+            }
             window.showWindow(nil)
             defer { window.close() }
             let controller = window.controller
@@ -149,6 +153,27 @@ extension UIIntegrationTests {
             try await wait("root diff") { controller.shownItem?.file.path == "a ü.txt" && controller.shownItem?.first == nil }
             let menu = NSMenu()
             menu.autoenablesItems = false
+            let createdRevision = try #require(controller.revisions.first { $0.objectID == created })
+            controller.buildMenu(menu, selected: [createdRevision])
+            let local = try #require(menuItem(withIdentifier: "file.difftool.selectedToLocal", in: menu))
+            #expect(local.isEnabled, "a revision before the rename compares with the current file")
+            _ = NSApp.sendAction(local.action!, to: local.target, from: local)
+            #expect(
+                actions == ["file.difftool.selectedToLocal"] && actionFile?.path == "c.txt" && actionFile?.oldPath == "a ü.txt",
+                "comparing with local names the current file and the file in the revision")
+            actions.removeAll()
+            let savedBlame = AppSettingsStore.shared.blamePreferences
+            defer { AppSettingsStore.shared.saveBlamePreferences(savedBlame) }
+            var blameChoice = savedBlame
+            blameChoice.showAuthor = false
+            blameChoice.showAuthorDate = true
+            AppSettingsStore.shared.saveBlamePreferences(blameChoice)
+            controller.menuNeedsUpdate(blameControl.menu!)
+            let authorDate = try #require(menuItem(withIdentifier: "blame.showAuthorDate", in: blameControl.menu!))
+            _ = NSApp.sendAction(authorDate.action!, to: authorDate.target, from: authorDate)
+            #expect(
+                AppSettingsStore.shared.blamePreferences.showAuthor && !AppSettingsStore.shared.blamePreferences.showAuthorDate,
+                "hiding the author date brings the author back")
             controller.buildMenu(menu, selected: [revision])
             #expect(
                 menu.items.contains { $0.identifier?.rawValue == "follow" } && menu.items.contains { $0.identifier?.rawValue == "exact" }
@@ -239,6 +264,7 @@ extension UIIntegrationTests {
             try await wait("new revision") { !controller.isLoading && controller.revisions.contains { $0.objectID == deleted } }
             controller.grid.selectCommit(id: .object(deleted))
             try await wait("missing file tab") { controller.selectedTab == "commit" && controller.selectedPath == "c.txt" }
+            #expect(tabs.tabViewItems.first?.label == "Commit - Git could not identify the file \"c.txt\"", "the missing file is named")
             var context = ChangedFileContextMenuContext(selectedFiles: [
                 ChangedFile(id: "c", path: "c.txt", oldPath: nil, changeType: .modified, additions: 0, deletions: 0)
             ])

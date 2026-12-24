@@ -411,7 +411,7 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
     private func configureTabs(commit: Commit, available: Bool, folder: Bool, submodule: Bool) {
         let previous = selectedTab
         var items: [NSTabViewItem] = []
-        if !commit.isArtificial { commandTab.label = "Commit" + (folder || available ? "" : " - Git could not identify the file"); items.append(commandTab) }
+        if !commit.isArtificial { commandTab.label = "Commit" + (folder || available ? "" : " - Git could not identify the file \"\(selectedPath ?? file)\""); items.append(commandTab) }
         if available { items.append(diffTab) }
         if available && !commit.isArtificial { items.append(viewTab); if !submodule { items.append(blameTab) } }
         let info = grid.selectedCommitCount == 1 ? grid.buildStatus(for: commit.id) : nil
@@ -528,7 +528,7 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
             toolMenu.addItem(.separator()); add("Disable this dropdown", id: "difftool.disableTools", to: toolMenu, enabled: true)
             tools.submenu = toolMenu; menu.addItem(tools)
         }
-        let exists = repositoryPath.map { FileManager.default.fileExists(atPath: URL(fileURLWithPath: $0).appendingPathComponent(selectedPath ?? file).path) } ?? false
+        let exists = repositoryPath.map { FileManager.default.fileExists(atPath: URL(fileURLWithPath: $0).appendingPathComponent(file).path) } ?? false
         add("Difftool selected < - > local", id: "file.difftool.selectedToLocal", to: menu, enabled: single && !isBare && exists && selected.first?.kind != .workingDirectory && shownItem != nil)
         if !diffTools.isEmpty {
             let tools = NSMenuItem(title: "Selected < - > local with", action: nil, keyEquivalent: "")
@@ -560,9 +560,17 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
         guard (1...2).contains(selected.count), let shownItem else { return false }
         if identifier == "file.difftool.selectedToLocal" {
             guard selected.count == 1, selected.first?.kind != .workingDirectory, !isBare,
-                  let repositoryPath, FileManager.default.fileExists(atPath: URL(fileURLWithPath: repositoryPath).appendingPathComponent(shownItem.file.path).path) else { return false }
+                  let repositoryPath, FileManager.default.fileExists(atPath: URL(fileURLWithPath: repositoryPath).appendingPathComponent(file).path) else { return false }
         }
-        action(identifier, selected, shownItem); return true
+        perform(identifier, selected); return true
+    }
+    private func perform(_ identifier: String, _ selected: [Commit]) {
+        guard identifier == "file.difftool.selectedToLocal" || identifier.hasPrefix("difftool.local."), let shown = shownItem, shown.file.path != file else {
+            action(identifier, selected, shownItem)
+            return
+        }
+        let local = ChangedFile(id: file, path: file, oldPath: shown.file.path, changeType: shown.file.changeType, additions: 0, deletions: 0)
+        action(identifier, selected, FileStatusListItem(group: shown.group, file: local))
     }
     @objc private func menuAction(_ sender: NSMenuItem) {
         guard let id = sender.identifier?.rawValue else { return }
@@ -589,11 +597,12 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
                     "detectCopyInAll": \.detectCopyInAll, "displayAuthorFirst": \.displayAuthorFirst, "showAuthor": \.showAuthor, "showAuthorDate": \.showAuthorDate,
                     "showAuthorTime": \.showAuthorTime, "showLineNumbers": \.showLineNumbers, "showOriginalFilePath": \.showOriginalFilePath, "showAuthorAvatar": \.showAuthorAvatar]
                 if let key = keys[String(id.dropFirst(6))] { b[keyPath: key].toggle() }
-                if !b.showAuthor { b.showAuthorDate = true }; if !b.showAuthorDate { b.showAuthor = true }
+                if id == "blame.showAuthor", !b.showAuthor { b.showAuthorDate = true }
+                if id == "blame.showAuthorDate", !b.showAuthorDate { b.showAuthor = true }
                 AppSettingsStore.shared.saveBlamePreferences(b); return
             }
             let selected = grid.selectedRevisionIDsBySelectionOrder.compactMap { id in revisions.first { $0.id == id } }
-            action(id, selected, shownItem); return
+            perform(id, selected); return
         }
         AppSettingsStore.shared.saveRevisionGridPreferences(p)
         if !id.hasPrefix("load") { reload() }
