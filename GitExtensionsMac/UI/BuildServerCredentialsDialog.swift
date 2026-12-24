@@ -132,6 +132,7 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
     private var roots: [Node] = []
     private var task: Task<Void, Never>?
     var onComplete: (TeamCityBuildType?) -> Void = { _ in }
+    var onLoadFailure: () -> Void = {}
     init(adapter: TeamCityBuildAdapter, project: String, build: String) {
         self.adapter = adapter; selectedProject = project; selectedBuild = build
         super.init(nibName: nil, bundle: nil)
@@ -143,7 +144,7 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
         root.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
         let column = NSTableColumn(identifier: .init("Project")); tree.addTableColumn(column); tree.outlineTableColumn = column
         tree.headerView = nil; tree.delegate = self; tree.dataSource = self
-        tree.target = self; tree.doubleAction = #selector(accept)
+        tree.target = self; tree.doubleAction = #selector(doubleClicked)
         let scroll = NSScrollView(); scroll.documentView = tree; scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
@@ -172,7 +173,7 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
                     let row = tree.row(forItem: target)
                     if row >= 0 { tree.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
                 }
-            } catch is CancellationError { } catch { status.stringValue = "Failed to load the projects and build list. Please verify the server url." }
+            } catch is CancellationError { } catch { onLoadFailure() }
         }
     }
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? Node)?.children.count ?? roots.count }
@@ -209,6 +210,10 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
         } catch { node.loading = nil; status.stringValue = error.localizedDescription }
     }
     func outlineViewSelectionDidChange(_ notification: Notification) { ok.isEnabled = (tree.item(atRow: tree.selectedRow) as? Node)?.build != nil }
+    @objc private func doubleClicked() {
+        guard let node = tree.item(atRow: tree.selectedRow) as? Node, node.project != nil else { accept(); return }
+        if tree.isItemExpanded(node) { tree.collapseItem(node) } else { tree.expandItem(node) }
+    }
     @objc private func accept() { if let build = (tree.item(atRow: tree.selectedRow) as? Node)?.build { onComplete(build) } }
     @objc private func cancel() { task?.cancel(); onComplete(nil) }
 }

@@ -447,6 +447,162 @@ extension UIIntegrationTests {
             report.show(nil)
             #expect(!report.embedsReport && report.url == nil)
         }
+
+        @MainActor
+        static func settingsPage(
+            _ settings: [String: String], remotes: [String] = [],
+            transport: @escaping HostTransport = { request in
+                (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
+            },
+            _ body: (BuildServerSettingsPageController, NSWindow, (String) -> NSButton) async throws -> Void
+        ) async throws {
+            let suite = "GitExtensionsMac.tests.CI.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = BuildServerSettingsStore(locations: nil, defaults: defaults)
+            try store.write(settings.mapValues { Optional($0) }, scope: .global)
+            let page = BuildServerSettingsPageController(
+                store: store, remoteURLs: remotes, workingDirectoryName: "repo", transport: transport)
+            let window = NSWindow(contentViewController: page)
+            window.setContentSize(NSSize(width: 820, height: 560))
+            window.orderFront(nil)
+            defer { window.close() }
+            func buttons(_ view: NSView) -> [NSButton] { ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap(buttons) }
+            try await body(page, window) { title in buttons(page.view).first { $0.title == title }! }
+        }
+
+        @MainActor
+        static func teamCityPage(server: String, _ body: (BuildServerSettingsPageController, NSWindow, (String) -> NSButton) async throws -> Void) async throws {
+            try await settingsPage(
+                [BuildServerSettingKeys.type: "TeamCity", BuildServerSettingKeys.adapter("TeamCity", "BuildServerUrl"): server], body)
+        }
+
+        @MainActor
+        static func visibleTexts(_ view: NSView) -> [String] {
+            view.isHidden ? [] : ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(visibleTexts)
+        }
+
+        @Test("The AppVeyor page explains its fields in upstream's words")
+        @MainActor
+        static func appVeyorNotes() async throws {
+            try await settingsPage([BuildServerSettingKeys.type: "AppVeyor"]) { page, _, button in
+                let texts = visibleTexts(page.view)
+                #expect(texts.contains("Token used to be able to query AppVeyor rest Api. You will find out in the user account menu."))
+                #expect(
+                    texts.contains(
+                        "If you want to use the result of different projects, separate your different projects names by a '|'."))
+                _ = button("Display test results in build status summary for each build result (network intensive!)")
+            }
+        }
+
+        @Test("The GitLab page reports a failed lookup only after its link is clicked")
+        @MainActor
+        static func gitLabLookupFailure() async throws {
+            let requests = Fixture { _, _ in .init(status: 404, body: "") }
+            let failure = "Failed to obtain project from server. Try to specify valid API token or check instance URL"
+            try await settingsPage(
+                [BuildServerSettingKeys.type: "Gitlab"], remotes: ["https://gitlab.test/group/project.git"], transport: { await requests.send($0) }
+            ) { page, _, button in
+                for _ in 0..<200 {
+                    if await !requests.requests.isEmpty { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                try await Task.sleep(for: .milliseconds(200))
+                #expect(await requests.requests.count == 1)
+                #expect(!visibleTexts(page.view).contains(failure))
+                button("Get Project ID from server").performClick(nil)
+                for _ in 0..<200 where !visibleTexts(page.view).contains(failure) { try await Task.sleep(for: .milliseconds(10)) }
+                #expect(visibleTexts(page.view).contains(failure))
+            }
+        }
+
+        @Test("Extracting an Azure DevOps build url uses the token saved for that project")
+        @MainActor
+        static func azureClipboardUsesSavedToken() async throws {
+            let present = HostingMessages.present
+            defer { HostingMessages.present = present }
+            var shown: [String] = []
+            HostingMessages.present = { message, _, _ in shown.append(message) }
+            let requests = Fixture { _, _ in .init(body: #"{"definition":{"name":"Nightly"}}"#) }
+            try await settingsPage(
+                [BuildServerSettingKeys.type: BuildServerType.azureDevOps.rawValue], transport: { await requests.send($0) }
+            ) { page, _, button in
+                var accounts: [String] = []
+                page.savedToken = { accounts.append($0); return $0.hasSuffix("/") ? nil : "fixture" }
+                page.clipboardText = { "https://dev.azure.com/org/project/_build/results?buildId=7" }
+                button("Extract data from a build result url copied in the clipboard").performClick(nil)
+                for _ in 0..<200 where !visibleTexts(page.view).contains("Nightly") && shown.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+                #expect(visibleTexts(page.view).contains("Nightly"))
+                #expect(accounts.last == BuildServerSettingsStore.azureTokenKey(projectURL: "https://dev.azure.com/org/project"))
+            }
+            #expect(shown.isEmpty)
+            #expect(await requests.requests.first?.value(forHTTPHeaderField: "Authorization")?.hasPrefix("Basic ") == true)
+        }
+
+        @Test("The TeamCity build picker reports a server it cannot read")
+        @MainActor
+        static func teamCityPickerFailure() async throws {
+            let present = HostingMessages.present
+            defer { HostingMessages.present = present }
+            for server in ["not a server", "https://tc.test"] {
+                var shown: [(String, String, NSAlert.Style)] = []
+                HostingMessages.present = { shown.append(($0, $1, $2)) }
+                try await teamCityPage(server: server) { _, window, button in
+                    #expect(button("...").isEnabled)
+                    button("...").performClick(nil)
+                    for _ in 0..<200 where shown.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+                    #expect(window.attachedSheet == nil)
+                }
+                #expect(shown.count == 1)
+                #expect(shown.first?.0 == "Failed to load the projects and build list.\nPlease verify the server url.")
+                #expect(shown.first?.1 == "Error when loading the projects and build list")
+                #expect(shown.first?.2 == .critical)
+            }
+        }
+
+        @Test("A clipboard without a TeamCity build url shows upstream's warning")
+        @MainActor
+        static func teamCityClipboardWarning() async throws {
+            let present = HostingMessages.present
+            defer { HostingMessages.present = present }
+            var shown: [(String, String, NSAlert.Style)] = []
+            HostingMessages.present = { shown.append(($0, $1, $2)) }
+            try await teamCityPage(server: "https://tc.test") { page, _, button in
+                page.clipboardText = { "https://tc.test/viewLog.html?buildId=3" }
+                button("Extract the data from the build url copied in the clipboard").performClick(nil)
+            }
+            #expect(shown.count == 1)
+            #expect(
+                shown.first?.0
+                    == "The clipboard doesn't contain a valid build url.\n\nPlease copy in the clipboard the url of the build before retrying.\n(Should contain at least the \"buildTypeId\" parameter)"
+            )
+            #expect(shown.first?.1 == "Build url not valid")
+            #expect(shown.first?.2 == .warning)
+        }
+
+        @Test("Double-clicking a project in the TeamCity picker opens and closes it")
+        @MainActor
+        static func teamCityPickerDoubleClick() async throws {
+            let projects = Fixture { request, _ in
+                request.url!.path.hasSuffix("/projects")
+                    ? .init(body: #"<projects><project id="root" name="Root"/><project id="P" name="Project" parentProjectId="root"/></projects>"#)
+                    : .init(body: "<project><buildTypes/></project>")
+            }
+            let adapter = TeamCityBuildAdapter(server: "https://tc.test", projects: "", transport: { await projects.send($0) })!
+            let chooser = TeamCityBuildChooserController(adapter: adapter, project: "", build: "")
+            var completed = false
+            chooser.onComplete = { _ in completed = true }
+            func tree(_ view: NSView) -> NSOutlineView? { view as? NSOutlineView ?? view.subviews.lazy.compactMap(tree).first }
+            let outline = tree(chooser.view)!
+            for _ in 0..<200 where outline.numberOfRows < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            let root = outline.item(atRow: 0)
+            outline.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            #expect(outline.isItemExpanded(root))
+            outline.sendAction(outline.doubleAction, to: outline.target)
+            #expect(!outline.isItemExpanded(root))
+            outline.sendAction(outline.doubleAction, to: outline.target)
+            #expect(outline.isItemExpanded(root) && !completed)
+        }
     }
 }
 

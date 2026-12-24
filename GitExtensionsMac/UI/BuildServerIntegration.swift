@@ -226,6 +226,8 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
     private var gitLabInstanceEdited = false
     private var chooserLink: NSButton?
     private var clipboardLink: NSButton?
+    var savedToken: (String) -> String? = { BuildServerSettingsStore.token($0) }
+    var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
 
     init(store: BuildServerSettingsStore, remoteURLs: [String], workingDirectoryName: String?, transport: @escaping HostTransport = HostHTTP.send) {
         self.store = store; self.remoteURLs = remoteURLs; self.workingDirectoryName = workingDirectoryName
@@ -311,10 +313,10 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             let account = value("AppVeyorAccountName") ?? ""
             _ = field("AppVeyorAccountName", "Account name", account)
             addAdapterToken(type, identity: account, caption: "Api token")
-            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "Token used to query the AppVeyor REST API, available in your AppVeyor user account."))
+            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "Token used to be able to query AppVeyor rest Api. You will find out in the user account menu."))
             _ = field("AppVeyorProjectName", "Project(s) Name(s)", value("AppVeyorProjectName") ?? workingDirectoryName ?? "")
-            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "Separate different projects with |. Projects may include an account name: account/project."))
-            addAdapterCheck("AppVeyorLoadTestsResults", "Display test results in build status summary for each build result (network intensive)", value("AppVeyorLoadTestsResults"))
+            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "If you want to use the result of different projects, separate your different projects names by a '|'."))
+            addAdapterCheck("AppVeyorLoadTestsResults", "Display test results in build status summary for each build result (network intensive!)", value("AppVeyorLoadTestsResults"))
         case .gitHubActions:
             let detected = BuildServerAutoDetector.detect(remoteURLs, only: .gitHubActions)?.1 ?? [:]
             let owner = value(BuildServerSettingKeys.gitHubOwner).flatMap { $0.isEmpty ? nil : $0 } ?? detected[BuildServerSettingKeys.gitHubOwner] ?? ""
@@ -354,7 +356,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             addAdapterToken(type, identity: instance, caption: "Api Token")
             tokenManagement = link("Go to token management page", #selector(openGitLabTokenPage))
             updateExtraView()
-            if value("ProjectId") == nil, !instance.isEmpty { getGitLabProjectID() }
+            if value("ProjectId") == nil, !instance.isEmpty { lookUpGitLabProjectID(reportsFailure: false) }
         case .jenkins:
             _ = field("BuildServerUrl", "Jenkins server URL", value("BuildServerUrl") ?? "")
             _ = field("ProjectName", "Project name", value("ProjectName") ?? workingDirectoryName ?? "")
@@ -393,7 +395,8 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
         clipboardLink?.isEnabled = scope != .effective
         if selectedType == .teamCity {
             regexError.isHidden = CIConfiguration.regexValid(adapterFields["BuildIdFilter"]?.stringValue ?? "")
-            chooserLink?.isEnabled = scope != .effective && CIConfiguration.serverURL(adapterFields["BuildServerUrl"]?.stringValue ?? "") != nil
+            chooserLink?.isEnabled = scope != .effective
+                && !(adapterFields["BuildServerUrl"]?.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         if selectedType == .gitLab {
             let valid = !gitLabInstanceEdited || Self.isAbsoluteURI(adapterFields["InstanceUrl"]?.stringValue ?? "")
@@ -479,10 +482,13 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
               let url = URL(string: "-/profile/personal_access_tokens?name=GitExtensionsIntegration&scopes=api", relativeTo: base) else { return }
         NSWorkspace.shared.open(url.absoluteURL)
     }
-    @objc private func getGitLabProjectID() {
+    @objc private func getGitLabProjectID() { lookUpGitLabProjectID(reportsFailure: true) }
+    private func lookUpGitLabProjectID(reportsFailure: Bool) {
         guard selectedType == .gitLab else { return }
+        let failure = reportsFailure ? "Failed to obtain project from server. Try to specify valid API token or check instance URL" : ""
+        lookupStatus.stringValue = ""
         guard let remote = remoteURLs.compactMap(CIConfiguration.gitLabRemote).first else {
-            lookupStatus.stringValue = "Failed to obtain project from server. Try a valid API token or check instance URL."; return
+            lookupStatus.stringValue = failure; return
         }
         let instance = adapterFields["InstanceUrl"]?.stringValue ?? ""
         let token = tokenField?.stringValue.isEmpty == false ? tokenField!.stringValue : BuildServerSettingsStore.token(BuildServerSettingsStore.adapterTokenKey(.gitLab, identity: instance)) ?? ""
@@ -494,8 +500,8 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
                 try Task.checkCancellation()
                 guard selectedType == .gitLab, adapterFields["InstanceUrl"]?.stringValue == instance else { return }
                 if let id, id > 0 { adapterFields["ProjectId"]?.stringValue = String(id); lookupStatus.stringValue = ""; captureAdapter() }
-                else { lookupStatus.stringValue = "Failed to obtain project from server. Try a valid API token or check instance URL." }
-            } catch is CancellationError { } catch { lookupStatus.stringValue = "Failed to obtain project from server. Try a valid API token or check instance URL." }
+                else { lookupStatus.stringValue = failure }
+            } catch is CancellationError { } catch { lookupStatus.stringValue = failure }
         }
     }
     private func teamCityClient() -> TeamCityBuildAdapter? {
@@ -503,20 +509,31 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             credentialProvider: { key, stored in await GitUICommands.requestBuildServerCredentials(key: key, useStored: stored) }, transport: transport)
     }
     @objc private func chooseTeamCityBuild() {
-        guard scope != .effective, let adapter = teamCityClient() else { return }
+        guard scope != .effective else { return }
+        guard let adapter = teamCityClient() else { showTeamCityLoadFailure(); return }
         let controller = TeamCityBuildChooserController(adapter: adapter, project: adapterFields["ProjectName"]?.stringValue ?? "", build: adapterFields["BuildIdFilter"]?.stringValue ?? "")
-        let window = NSWindow(contentViewController: controller); window.title = "Choose the TeamCity build…"
+        let window = NSWindow(contentViewController: controller); window.title = "Choose the TeamCity build..."
         window.styleMask = [.titled, .resizable]; window.setContentSize(NSSize(width: 460, height: 400))
         let owner = view.window
         controller.onComplete = { [weak self] build in
             if let build { self?.adapterFields["ProjectName"]?.stringValue = build.projectID; self?.adapterFields["BuildIdFilter"]?.stringValue = build.id; self?.captureAdapter(); self?.updateExtraView() }
             if let owner { owner.endSheet(window) }; window.orderOut(nil); controller.onComplete = { _ in }
         }
+        controller.onLoadFailure = { [weak controller, weak self] in
+            controller?.onComplete(nil)
+            self?.showTeamCityLoadFailure()
+        }
         if let owner { owner.beginSheet(window) } else { window.center(); window.makeKeyAndOrderFront(nil) }
     }
+    private func showTeamCityLoadFailure() {
+        HostingMessages.error("Failed to load the projects and build list.\nPlease verify the server url.", "Error when loading the projects and build list")
+    }
     @objc private func extractTeamCityClipboard() {
-        guard scope != .effective, let parsed = CIConfiguration.teamCityBuildURL(NSPasteboard.general.string(forType: .string) ?? "") else {
-            HostingMessages.error("The clipboard doesn't contain a valid build url. Copy a URL containing the buildTypeId parameter.", "Build url not valid"); return
+        guard scope != .effective, let parsed = CIConfiguration.teamCityBuildURL(clipboardText() ?? "") else {
+            HostingMessages.warning(
+                "The clipboard doesn't contain a valid build url.\n\nPlease copy in the clipboard the url of the build before retrying.\n(Should contain at least the \"buildTypeId\" parameter)",
+                "Build url not valid")
+            return
         }
         adapterFields["BuildServerUrl"]?.stringValue = parsed.server.absoluteString
         guard let adapter = teamCityClient() else { return }
@@ -549,25 +566,28 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
         if let url = AzureDevOpsProjectURL.tokenManagementURL(project: adapterFields[BuildServerSettingKeys.azureProjectURL]?.stringValue ?? "") { NSWorkspace.shared.open(url) }
     }
     @objc private func extractFromClipboard() {
-        let text = NSPasteboard.general.string(forType: .string) ?? ""
+        let text = clipboardText() ?? ""
         guard let parsed = AzureDevOpsProjectURL.parseBuildURL(text) else {
             HostingMessages.error("The clipboard doesn't contain a valid build url.\n\nPlease copy the url of the build into the clipboard before retrying.\n(Should contain at least the \"buildId\" parameter)", "Could not extract data")
             return
         }
-        let token = tokenField?.stringValue ?? ""
+        var token = tokenField?.stringValue ?? ""
+        if token.isEmpty {
+            token = [parsed.project + "/", parsed.project].lazy.compactMap { self.savedToken(BuildServerSettingsStore.azureTokenKey(projectURL: $0)) }.first ?? ""
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             var name = ""
             if !token.isEmpty {
                 do {
-                    let client = try AzureDevOpsBuildAdapter(settings: .init(projectURL: parsed.project), projectURL: parsed.project, pat: token, credentialPassword: nil)
+                    let client = try AzureDevOpsBuildAdapter(settings: .init(projectURL: parsed.project), projectURL: parsed.project, pat: token, credentialPassword: nil, transport: transport)
                     name = try await client.buildDefinitionName(buildID: parsed.buildID) ?? ""
                 } catch {
                     HostingMessages.error("Error while trying to retrieve build definition information from url.\n\nPlease ensure that the url is valid and that the API token has access to build and project information.", "Could not extract data")
                     return
                 }
             } else {
-                HostingMessages.present("Unable to retrieve build definition information without API token. Field will be left blank.", "Could not extract data", .warning)
+                HostingMessages.warning("Unable to retrieve build definition information without API token. Field will be left blank.", "Could not extract data")
             }
             adapterFields[BuildServerSettingKeys.azureProjectURL]?.stringValue = parsed.project
             adapterFields[BuildServerSettingKeys.azureDefinitionFilter]?.stringValue = name

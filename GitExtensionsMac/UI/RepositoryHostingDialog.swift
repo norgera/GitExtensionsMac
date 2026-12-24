@@ -47,6 +47,7 @@ enum HostingMessages {
         alert.runModal()
     }
     static func error(_ message: String, _ title: String = "Error") { present(message, title, .critical) }
+    static func warning(_ message: String, _ title: String) { present(message, title, .warning) }
     static func information(_ message: String, _ title: String) { present(message, title, .informational) }
 }
 
