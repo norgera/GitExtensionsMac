@@ -19,6 +19,7 @@ final class CheckoutBranchWorkflowCoordinator {
     private let onRebase: (Commit) -> Void
     private let onCheckoutCompleted: (() -> Void)?
     private var task: Task<Void, Never>?
+    private var hasStashFromFailedCheckout = false
 
     init(
         source: any RepositoryCheckoutBranchDataSource,
@@ -116,11 +117,18 @@ final class CheckoutBranchWorkflowCoordinator {
 
                 let preferences = AppSettingsStore.shared.checkoutBranchPreferences
                 let effectiveDirty = state.isDirty || !preferences.checkForUncommittedChanges
-                let draft: CheckoutBranchDialogResult?
+                hasStashFromFailedCheckout = false
+                var completed: RepositoryMutationResult?
+                func attempt(_ draft: CheckoutBranchDialogResult, window: NSWindow) async -> BranchFormOutcome {
+                    let (outcome, result) = await performCheckout(
+                        draft, previousContext: startingContext, previousSelection: previousSelection, window: window)
+                    completed = result
+                    return outcome
+                }
                 if case .local(let branch) = initialTarget,
                    !preferences.alwaysShowDialog,
                    (!effectiveDirty || preferences.useDefaultLocalChangesAction) {
-                    draft = CheckoutBranchDialogResult(
+                    let draft = CheckoutBranchDialogResult(
                         request: RepositoryCheckoutRequest(
                             target: .localBranch(branch.name),
                             localChanges: effectiveDirty
@@ -131,49 +139,24 @@ final class CheckoutBranchWorkflowCoordinator {
                             && preferences.localChangesAction == .stash
                             && preferences.autoPopStash == .ask
                     )
+                    _ = await attempt(draft, window: owner)
                 } else {
-                    draft = await CheckoutBranchDialogs.checkoutBranch(
+                    let draft = await CheckoutBranchDialogs.checkoutBranch(
                         source: source,
                         context: startingContext,
                         revisions: revisions,
                         state: state,
                         initialTarget: initialTarget,
                         updateSubmodules: false,
-                        owner: owner
+                        owner: owner,
+                        perform: attempt
                     )
+                    if draft == nil { onStatus("Checkout cancelled") }
                 }
-                guard let draft else { onStatus("Checkout cancelled"); return }
-                guard await confirmRemoteResetIfNeeded(draft.request, context: startingContext, owner: owner) else {
-                    onStatus("Checkout cancelled")
-                    return
-                }
-
-                onStatus("Checking out…")
-                scriptHooks?.begin()
-                defer { scriptHooks?.end() }
-                let hooks = scriptHooks
-                let source = source
-                var result = try await MutationProcessDialog.perform(source: source, window: owner, showsEarlierCommands: true, beforeExecution: {
-                    guard await hooks?.run(.beforeCheckout) != false else { throw CancellationError() }
-                }) { before in try await source.checkout(draft.request, beforeExecution: before) }
-                guard !Task.isCancelled else { return }
-                await publish(selected: result.selectedCommitID)
-
-                if draft.needsAutoPopPrompt, result.createdStash,
-                   case .stash = draft.request.localChanges,
-                   await shouldPopAutomaticStash(owner: owner),
-                   let stashSource {
-                    onStatus("Reapplying stashed changes…")
-                    result = try await MutationProcessDialog.perform(source: source, window: owner) { try await stashSource.popStash(nil) }
-                    await publish(selected: result.selectedCommitID)
-                }
-                result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: owner)
-                present(result)
-                _ = await scriptHooks?.run(.afterCheckout)
+                guard let completed else { return }
                 actionDone = true
-                if case .completed = result.outcome {
-                    onCheckoutCompleted?()
-                }
+                if case .conflicts = completed.outcome { onConflicts() }
+                if case .completed = completed.outcome { onCheckoutCompleted?() }
             } catch is CancellationError {
                 await refreshAfterFailure(previousSelection: previousSelection)
                 return
@@ -185,6 +168,68 @@ final class CheckoutBranchWorkflowCoordinator {
         }
     }
 
+    private func performCheckout(
+        _ draft: CheckoutBranchDialogResult,
+        previousContext: RepositoryBranchContext,
+        previousSelection: RevisionID?,
+        window: NSWindow
+    ) async -> (BranchFormOutcome, RepositoryMutationResult?) {
+        guard await confirmRemoteResetIfNeeded(draft.request, context: previousContext, owner: window) else { return (.stayOpen, nil) }
+        let stashesChanges = if case .stash = draft.request.localChanges { true } else { false }
+        let before = stashesChanges ? try? await source.loadMutationState() : nil
+        onStatus("Checking out…")
+        scriptHooks?.begin()
+        defer { scriptHooks?.end() }
+        do {
+            var result: RepositoryMutationResult
+            do {
+                result = try await runCheckout(draft.request, window: window)
+            } catch {
+                if let before, let after = try? await source.loadMutationState() {
+                    let hadTrackedChanges = before.hasStagedChanges || before.hasUnstagedChanges
+                    let hasTrackedChanges = after.hasStagedChanges || after.hasUnstagedChanges
+                    if (hadTrackedChanges && !hasTrackedChanges) || (before.isDirty && !after.isDirty) { hasStashFromFailedCheckout = true }
+                }
+                throw error
+            }
+            await publish(selected: result.selectedCommitID)
+
+            if stashesChanges, let stashSource {
+                let popsEarlierStash = hasStashFromFailedCheckout && !result.createdStash
+                    && AppSettingsStore.shared.checkoutBranchPreferences.autoPopStash == .always
+                var popsStash = popsEarlierStash
+                if draft.needsAutoPopPrompt, result.createdStash || hasStashFromFailedCheckout {
+                    popsStash = await shouldPopAutomaticStash(owner: window)
+                }
+                if popsStash {
+                    onStatus("Reapplying stashed changes…")
+                    result = try await MutationProcessDialog.perform(source: source, window: window) { try await stashSource.popStash(nil) }
+                    await publish(selected: result.selectedCommitID)
+                }
+            }
+            result = try await updateSubmodulesIfRequested(result, previousContext: previousContext, owner: window)
+            present(result)
+            _ = await scriptHooks?.run(.afterCheckout)
+            return (.succeeded, result)
+        } catch is CancellationError {
+            await refreshAfterFailure(previousSelection: previousSelection)
+            return (.cancelled, nil)
+        } catch {
+            await refreshAfterFailure(previousSelection: previousSelection)
+            onStatus(error.localizedDescription)
+            await showError(error, title: "Checkout failed", owner: window)
+            return (.stayOpen, nil)
+        }
+    }
+
+    private func runCheckout(_ request: RepositoryCheckoutRequest, window: NSWindow) async throws -> RepositoryMutationResult {
+        let hooks = scriptHooks
+        let source = source
+        return try await MutationProcessDialog.perform(source: source, window: window, showsEarlierCommands: true, beforeExecution: {
+            guard await hooks?.run(.beforeCheckout) != false else { throw CancellationError() }
+        }) { before in try await source.checkout(request, beforeExecution: before) }
+    }
+
     func checkoutRevision(_ commit: Commit?, onFinished: ((Bool) -> Void)? = nil) {
         guard !context.repository.isBare, commit?.isArtificial != true, let owner else { onFinished?(false); return }
         let startingContext = context
@@ -194,35 +239,38 @@ final class CheckoutBranchWorkflowCoordinator {
             guard pluginEvent?("PreCheckoutRevision", nil) != false else { onFinished?(false); return }
             var actionDone = false
             defer { _ = pluginEvent?("PostCheckoutRevision", actionDone); onFinished?(actionDone) }
-            guard let request = await CheckoutBranchDialogs.checkoutRevision(
+            var completed: RepositoryMutationResult?
+            let request = await CheckoutBranchDialogs.checkoutRevision(
                 commit: commit,
                 revisions: revisions,
                 source: source,
                 updateSubmodules: false,
                 owner: owner
-            ) else { onStatus("Checkout cancelled"); return }
-            do {
+            ) { [weak self] request, window in
+                guard let self else { return .cancelled }
                 onStatus("Checking out \(commit?.shortID ?? "revision")…")
                 scriptHooks?.begin()
                 defer { scriptHooks?.end() }
-                let hooks = scriptHooks
-                let source = source
-                var result = try await MutationProcessDialog.perform(source: source, window: owner, showsEarlierCommands: true, beforeExecution: {
-                    guard await hooks?.run(.beforeCheckout) != false else { throw CancellationError() }
-                }) { before in try await source.checkout(request, beforeExecution: before) }
-                guard !Task.isCancelled else { return }
-                await publish(selected: result.selectedCommitID)
-                result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: owner)
-                present(result)
+                do {
+                    var result = try await runCheckout(request, window: window)
+                    await publish(selected: result.selectedCommitID)
+                    result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: window)
+                    present(result)
+                    completed = result
+                } catch is CancellationError {
+                    onStatus("Checkout cancelled")
+                    return .stayOpen
+                } catch {
+                    await refreshAfterFailure(previousSelection: previousSelection)
+                    onStatus(error.localizedDescription)
+                    await showError(error, title: "Checkout failed", owner: window)
+                }
                 _ = await scriptHooks?.run(.afterCheckout)
-                actionDone = true
-            } catch is CancellationError {
-                return
-            } catch {
-                await refreshAfterFailure(previousSelection: previousSelection)
-                onStatus(error.localizedDescription)
-                await showError(error, title: "Checkout failed", owner: owner)
+                return .succeeded
             }
+            guard request != nil else { onStatus("Checkout cancelled"); return }
+            actionDone = true
+            if case .conflicts = completed?.outcome { onConflicts() }
         }
     }
 
@@ -247,7 +295,7 @@ final class CheckoutBranchWorkflowCoordinator {
             guard let self, let owner else { onFinished?(false); return }
             do {
                 let state = try await source.loadMutationState()
-                guard let request = await CheckoutBranchDialogs.createBranch(
+                let request = await CheckoutBranchDialogs.createBranch(
                     source: source,
                     context: startingContext,
                     revisions: revisions,
@@ -259,17 +307,12 @@ final class CheckoutBranchWorkflowCoordinator {
                     userCanChangeRevision: userCanChangeRevision,
                     couldBeOrphan: couldBeOrphan,
                     owner: owner
-                ) else { onStatus("Create branch cancelled"); onFinished?(false); return }
-                onStatus("Creating branch…")
-                let source = source
-                var result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.createBranch(request) }
-                guard !Task.isCancelled else { onFinished?(false); return }
-                await publish(selected: result.selectedCommitID ?? previousSelection)
-                if request.checkoutAfterCreation {
-                    result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: owner)
+                ) { [weak self] request, window in
+                    guard let self else { return .cancelled }
+                    return await performCreation(request, previousContext: startingContext, previousSelection: previousSelection, window: window)
                 }
-                onStatus(result.message)
-                onFinished?(true)
+                if request == nil { onStatus("Create branch cancelled") }
+                onFinished?(request != nil)
             } catch is CancellationError {
                 onFinished?(false)
                 return
@@ -279,6 +322,30 @@ final class CheckoutBranchWorkflowCoordinator {
                 await showError(error, title: "Create branch failed", owner: owner)
                 onFinished?(false)
             }
+        }
+    }
+
+    private func performCreation(
+        _ request: RepositoryCreateBranchRequest,
+        previousContext: RepositoryBranchContext,
+        previousSelection: RevisionID?,
+        window: NSWindow
+    ) async -> BranchFormOutcome {
+        do {
+            onStatus("Creating branch…")
+            let source = source
+            var result = try await MutationProcessDialog.perform(source: source, window: window) { try await source.createBranch(request) }
+            await publish(selected: result.selectedCommitID ?? previousSelection)
+            if request.checkoutAfterCreation {
+                result = try await updateSubmodulesIfRequested(result, previousContext: previousContext, owner: window)
+            }
+            onStatus(result.message)
+            return .succeeded
+        } catch {
+            await refreshAfterFailure(previousSelection: previousSelection)
+            onStatus(error.localizedDescription)
+            if !(error is CancellationError) { await showError(error, title: "Create branch failed", owner: window) }
+            return .stayOpen
         }
     }
 
@@ -361,26 +428,28 @@ final class CheckoutBranchWorkflowCoordinator {
         replaceTask { [weak self, weak owner] in
             guard let self, let owner else { return }
             let names = Set(startingContext.branches.filter { !$0.isRemote }.map(\.name))
-            guard let request = await CheckoutBranchDialogs.renameBranch(
+            let request = await CheckoutBranchDialogs.renameBranch(
                 name: name,
                 existingNames: names,
                 source: source,
                 owner: owner
-            ) else { onStatus("Rename branch cancelled"); return }
-            do {
-                onStatus("Renaming branch…")
-                let source = source
-                let result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.renameBranch(request) }
-                guard !Task.isCancelled else { return }
-                await publish(selected: previousSelection)
-                onStatus(result.message)
-            } catch is CancellationError {
-                return
-            } catch {
-                await refreshAfterFailure(previousSelection: previousSelection)
-                onStatus(error.localizedDescription)
-                await showError(error, title: "Rename branch failed", owner: owner)
+            ) { [weak self] request, window in
+                guard let self else { return .cancelled }
+                do {
+                    onStatus("Renaming branch…")
+                    let source = source
+                    let result = try await MutationProcessDialog.perform(source: source, window: window) { try await source.renameBranch(request) }
+                    await publish(selected: previousSelection)
+                    onStatus(result.message)
+                    return .succeeded
+                } catch {
+                    await refreshAfterFailure(previousSelection: previousSelection)
+                    onStatus(error.localizedDescription)
+                    if !(error is CancellationError) { await showError(error, title: "Rename branch failed", owner: window) }
+                    return .stayOpen
+                }
             }
+            if request == nil { onStatus("Rename branch cancelled") }
         }
     }
 
@@ -393,7 +462,7 @@ final class CheckoutBranchWorkflowCoordinator {
                 onStatus("Fetching \(remote)/\(branch.name)…")
                 guard let outcome = await PullProcessDialog.run(
                     request: RepositoryPullRequest(source: .remote(remote), mode: .fetch, remoteBranch: branch.name),
-                    source: pullSource, parent: owner) else { return }
+                    source: pullSource, parent: owner, scriptHooks: scriptHooks) else { return }
                 let result: RepositoryPullResult
                 do { result = try outcome.get() } catch is CancellationError { return } catch { throw ShownProcessError(underlying: error) }
                 guard !Task.isCancelled else { return }
@@ -472,7 +541,6 @@ final class CheckoutBranchWorkflowCoordinator {
         case .completed: onStatus(result.message)
         case .conflicts(let paths):
             onStatus("Checkout completed with conflicts in \(paths.count) path(s)")
-            onConflicts()
         case .paused(let reason): onStatus(reason)
         }
     }

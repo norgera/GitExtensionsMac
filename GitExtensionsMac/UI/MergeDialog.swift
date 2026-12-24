@@ -236,7 +236,7 @@ private final class MergeDialogViewController: NSViewController, NSWindowDelegat
 
         advanced.target = self
         advanced.action = #selector(advancedChanged)
-        advanced.state = .off
+        advanced.state = settings.pushPreferences.showAdvancedOptions ? .on : .off
         configureAdvancedPanel(preferences: preferences)
 
         let content = NSStackView()

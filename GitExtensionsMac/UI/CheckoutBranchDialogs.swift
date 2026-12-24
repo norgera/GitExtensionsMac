@@ -7,6 +7,14 @@ struct CheckoutBranchDialogResult {
     let needsAutoPopPrompt: Bool
 }
 
+enum BranchFormOutcome {
+    case succeeded
+    case stayOpen
+    case cancelled
+}
+
+typealias BranchFormAction<Result> = @MainActor (Result, NSWindow) async -> BranchFormOutcome
+
 @MainActor
 enum CheckoutBranchDialogs {
     static func checkoutBranch(
@@ -16,7 +24,8 @@ enum CheckoutBranchDialogs {
         state: RepositoryMutationState,
         initialTarget: CheckoutDialogTarget?,
         updateSubmodules: Bool,
-        owner: NSWindow
+        owner: NSWindow,
+        perform: BranchFormAction<CheckoutBranchDialogResult>? = nil
     ) async -> CheckoutBranchDialogResult? {
         let controller = CheckoutBranchViewController(
             context: context,
@@ -30,7 +39,8 @@ enum CheckoutBranchDialogs {
             title: "Checkout branch",
             size: NSSize(width: AppSettingsStore.shared.checkoutBranchPreferences.checkoutWindowWidth, height: 260),
             minimumSize: NSSize(width: 626, height: 120),
-            owner: owner
+            owner: owner,
+            perform: perform
         )
     }
 
@@ -39,7 +49,8 @@ enum CheckoutBranchDialogs {
         revisions: [Commit],
         source: any RepositoryCheckoutBranchDataSource,
         updateSubmodules: Bool,
-        owner: NSWindow
+        owner: NSWindow,
+        perform: BranchFormAction<RepositoryCheckoutRequest>? = nil
     ) async -> RepositoryCheckoutRequest? {
         let controller = CheckoutRevisionViewController(
             commit: commit,
@@ -52,7 +63,8 @@ enum CheckoutBranchDialogs {
             title: "Checkout revision",
             size: NSSize(width: 481, height: 131),
             minimumSize: NSSize(width: 460, height: 125),
-            owner: owner
+            owner: owner,
+            perform: perform
         )
     }
 
@@ -67,7 +79,8 @@ enum CheckoutBranchDialogs {
         checkoutAfterCreation: Bool? = nil,
         userCanChangeRevision: Bool = true,
         couldBeOrphan: Bool = true,
-        owner: NSWindow
+        owner: NSWindow,
+        perform: BranchFormAction<RepositoryCreateBranchRequest>? = nil
     ) async -> RepositoryCreateBranchRequest? {
         let controller = CreateBranchViewController(
             context: context,
@@ -86,7 +99,8 @@ enum CheckoutBranchDialogs {
             title: "Create branch",
             size: NSSize(width: AppSettingsStore.shared.checkoutBranchPreferences.createWindowWidth, height: 386),
             minimumSize: NSSize(width: 580, height: 425),
-            owner: owner
+            owner: owner,
+            perform: perform
         )
     }
 
@@ -114,7 +128,8 @@ enum CheckoutBranchDialogs {
         name: String,
         existingNames: Set<String>,
         source: any RepositoryCheckoutBranchDataSource,
-        owner: NSWindow
+        owner: NSWindow,
+        perform: BranchFormAction<RepositoryRenameBranchRequest>? = nil
     ) async -> RepositoryRenameBranchRequest? {
         let controller = RenameBranchViewController(name: name, existingNames: existingNames, source: source)
         return await present(
@@ -122,7 +137,8 @@ enum CheckoutBranchDialogs {
             title: "Rename branch",
             size: NSSize(width: AppSettingsStore.shared.checkoutBranchPreferences.renameWindowWidth, height: 42),
             minimumSize: NSSize(width: 400, height: 80),
-            owner: owner
+            owner: owner,
+            perform: perform
         )
     }
 
@@ -131,8 +147,10 @@ enum CheckoutBranchDialogs {
         title: String,
         size: NSSize,
         minimumSize: NSSize,
-        owner: NSWindow
+        owner: NSWindow,
+        perform: BranchFormAction<Result>? = nil
     ) async -> Result? {
+        controller.perform = perform
         let panel = NSPanel(contentViewController: controller)
         panel.title = title
         panel.styleMask = [.titled, .closable, .resizable]
@@ -157,11 +175,30 @@ enum CheckoutBranchDialogs {
 private class BranchFormViewController<Result>: NSViewController, NSWindowDelegate {
     weak var panel: NSPanel?
     var onClose: ((Result?) -> Void)?
+    var perform: BranchFormAction<Result>?
+    private var isPerforming = false
     private var didClose = false
     private var fixedFrameHeight: CGFloat?
 
+    func submit(_ result: Result, restoring button: NSButton) {
+        guard let perform, let panel else { finish(result); return }
+        guard !isPerforming else { return }
+        isPerforming = true
+        button.isEnabled = false
+        Task { @MainActor in
+            let outcome = await perform(result, panel)
+            isPerforming = false
+            button.isEnabled = true
+            switch outcome {
+            case .succeeded: finish(result)
+            case .stayOpen: break
+            case .cancelled: finish(nil)
+            }
+        }
+    }
+
     func finish(_ result: Result?) {
-        guard !didClose else { return }
+        guard !didClose, !isPerforming else { return }
         didClose = true
         persistWindowWidth()
         onClose?(result)
@@ -490,14 +527,14 @@ private final class CheckoutBranchViewController: BranchFormViewController<Check
             preferences.localChangesAction = preference
             AppSettingsStore.shared.saveCheckoutBranchPreferences(preferences)
         }
-        finish(CheckoutBranchDialogResult(
+        submit(CheckoutBranchDialogResult(
             request: RepositoryCheckoutRequest(
                 target: target,
                 localChanges: action,
                 updateSubmodulesAfterCheckout: updateSubmodules
             ),
             needsAutoPopPrompt: preference == .stash && autoPop == .ask
-        ))
+        ), restoring: checkoutButton)
     }
 
     private var selectedRemote: Branch? {
@@ -644,11 +681,11 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
                     reject("Select 1 revision to checkout.", restoring: checkout)
                     return
                 }
-                finish(RepositoryCheckoutRequest(
+                submit(RepositoryCheckoutRequest(
                     target: .revision(selected),
                     localChanges: force.state == .on ? .force : .keep,
                     updateSubmodulesAfterCheckout: updateSubmodules
-                ))
+                ), restoring: checkout)
             } catch {
                 reject(error.localizedDescription, restoring: checkout)
             }
@@ -811,13 +848,13 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
                     await reject("Select an existing revision.")
                     return
                 }
-                finish(RepositoryCreateBranchRequest(
+                submit(RepositoryCreateBranchRequest(
                     name: branchName,
                     sourceRevision: selectedRevision,
                     checkoutAfterCreation: orphan.state == .on || checkout.state == .on,
                     mode: orphan.state == .on ? .orphan(clearWorkingDirectoryAndIndex: clear.state == .on) : .normal,
                     updateSubmodulesAfterCheckout: updateSubmodules
-                ))
+                ), restoring: create)
             } catch {
                 await reject(error.localizedDescription)
             }
@@ -1101,7 +1138,7 @@ private final class RenameBranchViewController: BranchFormViewController<Reposit
                     reject("“\(value)” is not valid branch name.", restoring: renameButton)
                     return
                 }
-                finish(RepositoryRenameBranchRequest(oldName: oldName, newName: value))
+                submit(RepositoryRenameBranchRequest(oldName: oldName, newName: value), restoring: renameButton)
             } catch {
                 reject(error.localizedDescription, restoring: renameButton)
             }

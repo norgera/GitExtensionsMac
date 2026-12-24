@@ -592,7 +592,6 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         mutate("Deleting remote…", selectingRemote: nil, selectingLocalBranch: nil, selectingTab: .remotes) { [source] in
             try await source.deleteRemote(named: selected.name, disabled: selected.isDisabled)
-            await MainActor.run { AppSettingsStore.shared.deleteRemoteURLHistory(selected.fetchURL) }
         }
     }
 

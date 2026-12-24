@@ -1553,13 +1553,6 @@ final class AppSettingsStore {
         saveRemoteRepositoryHistory(history)
     }
 
-    func deleteRemoteURLHistory(_ value: String) {
-        var history = remoteRepositoryHistory
-        guard let index = history.firstIndex(where: { $0.utf16.elementsEqual(value.utf16) }) else { return }
-        history.remove(at: index)
-        saveRemoteRepositoryHistory(history)
-    }
-
     func replaceRemoteURLHistory(_ oldValue: String?, with newValue: String) {
         guard !newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         var history = remoteRepositoryHistory
