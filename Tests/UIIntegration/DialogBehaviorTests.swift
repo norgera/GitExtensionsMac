@@ -1760,6 +1760,21 @@ extension UIIntegrationTests {
             owner.close()
         }
 
+        @Test("About keeps updating while it is modal") private static func aboutUpdatesWhileModal() async throws {
+            let shown = Task { @MainActor in await AboutWindowController.show() }
+            defer { shown.cancel() }
+            func text() -> String? {
+                NSApp.windows.first { $0.title == "About GitExtensionsMac" && $0.isVisible }.flatMap { window in
+                    window.contentView.flatMap { allTextFields(in: $0).map(\.stringValue).first { $0.contains("- Git ") } }
+                }
+            }
+            let deadline = Date().addingTimeInterval(60)
+            while text()?.contains("- Git - (") != false, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(text()?.contains("- Git - (") == false, "the Git version loads while the window is open")
+            NSApp.windows.first { $0.title == "About GitExtensionsMac" }?.close()
+            await shown.value
+        }
+
         @Test("Owned modal window leaves control tracking events alone") private static func testOwnedModalWindowTracking() async throws {
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false

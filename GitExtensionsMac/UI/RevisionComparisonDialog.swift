@@ -252,6 +252,11 @@ final class RevisionComparisonGridController: NSViewController {
                 let request = try await source.comparisonReadRequest()
                 guard !Task.isCancelled, token == generation else { return }
                 reader = request.reader; headID = request.context.headID
+                let initial = selected.first ?? preselect ?? headID.map(RevisionID.object)
+                if selected.isEmpty, preselect == nil {
+                    grid.beginIncrementalLoad(preferredCommitID: initial)
+                    grid.showLoading(spinner: true)
+                }
                 grid.applyAuthorIdentity(request.identity)
                 diff.repositoryURL = URL(fileURLWithPath: request.identity.currentRepository.path)
                 diff.isBareRepository = request.identity.currentRepository.isBare
@@ -272,7 +277,7 @@ final class RevisionComparisonGridController: NSViewController {
                 guard !Task.isCancelled, token == generation else { return }
                 grid.finishLoading(isBareRepository: request.identity.currentRepository.isBare); isLoading = false
                 if !selected.isEmpty { grid.selectCommits(ids: selected) }
-                else if let preselect { grid.selectCommit(id: preselect) }
+                else if let initial, !grid.userSelectedDuringLoad { grid.selectCommit(id: initial) }
                 selectionChanged()
                 if choosing && !focusedInitialSelection {
                     focusedInitialSelection = true

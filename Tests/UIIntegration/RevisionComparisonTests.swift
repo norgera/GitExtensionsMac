@@ -93,7 +93,7 @@ extension UIIntegrationTests {
                 }
                 #expect(diff.lines.contains { $0.kind == .addition && $0.text.contains(text) }, "directional artificial diff")
             }
-            try await hosted(module: module, request: request, main: main, topic: topic, base: base)
+            try await hosted(fixture: fixture, module: module, request: request, main: main, topic: topic, base: base)
             #expect(try fixture.git(["status", "--porcelain=v2"]) == before && fixture.head() == mainID, "comparisons never mutate")
 
             let bare = fixture.root.appendingPathComponent("bare.git")
@@ -126,8 +126,9 @@ extension UIIntegrationTests {
                 "bare CommitDiff disables working-tree file actions")
         }
 
-        private static func hosted(module: GitRepositoryModule, request: RevisionComparisonReadRequest, main: Commit, topic: Commit, base: Commit) async throws
-        {
+        private static func hosted(
+            fixture: FileStatusFixture, module: GitRepositoryModule, request: RevisionComparisonReadRequest, main: Commit, topic: Commit, base: Commit
+        ) async throws {
             let browser = RepositoryBrowserViewController(repositoryModule: module)
             let owner = NSWindow(contentViewController: browser)
             owner.setContentSize(NSSize(width: 1100, height: 800))
@@ -311,6 +312,27 @@ extension UIIntegrationTests {
                 chooser.grid.referenceNames().branches.contains("origin/topic") && chooser.grid.referenceNames().tags.contains("target"),
                 "Go to shares actual repository branch/tag names")
             chooseWindow.close()
+
+            let original = try String(contentsOf: fixture.repo.appendingPathComponent("main.txt"), encoding: .utf8)
+            try fixture.write("main.txt", "stashed\n")
+            let stash = try fixture.git(["stash", "create", "On top"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            try fixture.write("main.txt", original)
+            try fixture.git(["stash", "store", "-m", "On top", stash])
+            let log = RevisionComparisonGridController(source: module)
+            let logWindow = RevisionComparisonWindowController(
+                content: log, title: "Diff", size: NSSize(width: 900, height: 650), autosave: "RevisionCompareTests.Log")
+            logWindow.showWindow(nil)
+            defer {
+                log.cancel()
+                logWindow.close()
+            }
+            try await wait("comparison grid selects a row") {
+                !log.isLoading && !log.grid.isShowingLoading && !log.grid.selectedCommits.isEmpty
+            }
+            #expect(log.revisions.first { !$0.isArtificial }?.subject.contains("On top") == true, "the stash is listed above the current checkout")
+            #expect(log.grid.selectedCommits.map(\.subject) == [main.subject], "the current checkout is selected, not the top row")
+            logWindow.close()
+            try fixture.git(["stash", "drop", "-q"])
 
             var commitPicker: RevisionComparisonGridController?
             let canceled = Task {

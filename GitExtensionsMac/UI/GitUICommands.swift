@@ -106,7 +106,7 @@ final class GitUICommands {
             let controller = CommandLineHelpWindow()
             applicationCommandLineWindows.append(controller)
             controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
-        case .about: AboutWindowController.show()
+        case .about: await AboutWindowController.show()
         case .clone:
             startCloneRepository(source: GitRepositoryCreator(git: GitProcess(executableURL: executable)), owner: owner,
                                  initialSource: request.arguments.first, initialDestination: request.currentDirectory) { result in

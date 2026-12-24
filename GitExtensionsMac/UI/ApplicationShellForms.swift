@@ -520,10 +520,14 @@ final class AboutWindowController: NSWindowController {
     private var timer: Timer?
     private var environment = NSTextField(wrappingLabelWithString: "")
 
-    static func show(owner: NSWindow? = nil) {
+    static func show(owner: NSWindow? = nil) async {
         if shared == nil { shared = AboutWindowController() }
         guard let window = shared?.window else { return }
-        OwnedModalWindow.run(window, owner: owner ?? OwnedModalWindow.defaultOwner)
+        guard !window.isVisible else {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        await OwnedModalWindow.runAsync(window, owner: owner ?? OwnedModalWindow.defaultOwner)
     }
 
     convenience init() {

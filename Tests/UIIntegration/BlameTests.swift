@@ -120,8 +120,8 @@ extension UIIntegrationTests {
                 "SetSplitterDistance validity and default fallback")
             #expect(controller.table.numberOfRows == 5, "upstream AppendLine presentation includes trailing empty line without adding a Git blame line")
             let lineColumn = controller.table.tableColumns.firstIndex { $0.identifier.rawValue == "line" }!
-            let trailing = controller.table.view(atColumn: lineColumn, row: 4, makeIfNecessary: true) as? NSTextField
-            #expect(trailing?.stringValue == "5", "trailing empty presentation line has its gutter number")
+            let trailing = controller.table.view(atColumn: lineColumn, row: 4, makeIfNecessary: true) as? BlameLineNumberCell
+            #expect(trailing?.label.stringValue == "5", "trailing empty presentation line has its gutter number")
             let originalText = controller.blame!.lines.map(\.text)
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             let toolbar = descendants(controller.view).compactMap { $0 as? DiffViewerToolbar }.first!
@@ -225,6 +225,14 @@ extension UIIntegrationTests {
             let textWidth = ceil((long as NSString).size(withAttributes: [.font: AppSettingsStore.shared.codeFont]).width)
             #expect(content.width >= textWidth, "blame code column keeps the full width of its longest line")
             #expect(table.frame.width > (table.enclosingScrollView?.contentView.bounds.width ?? 0), "long blame lines scroll horizontally instead of being cut off")
+            let clip = try #require(table.enclosingScrollView?.contentView)
+            controller.findNext(forward: true, query: "xx\"")
+            controller.view.layoutSubtreeIfNeeded()
+            #expect(clip.bounds.minX > 0 && textWidth <= clip.bounds.maxX, "Find scrolls sideways to a match past the edge")
+            let number = try #require(descendants(table).compactMap { $0 as? BlameLineNumberCell }.first)
+            number.layoutSubtreeIfNeeded()
+            let visible = number.label.convert(number.label.bounds, to: clip)
+            #expect(visible.minX >= clip.bounds.minX - 1 && visible.maxX <= clip.bounds.minX + 60, "line numbers stay in view while scrolled sideways")
         }
 
         private static func cancellation(revision: Commit, result: BlameResult) async throws {

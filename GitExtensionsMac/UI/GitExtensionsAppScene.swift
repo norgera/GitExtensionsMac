@@ -368,7 +368,7 @@ private struct GitExtensionsMenuCommands: Commands {
         }
 
         CommandGroup(replacing: .appInfo) {
-            Button("About GitExtensionsMac") { AboutWindowController.show() }
+            Button("About GitExtensionsMac") { Task { await AboutWindowController.show() } }
         }
     }
 }

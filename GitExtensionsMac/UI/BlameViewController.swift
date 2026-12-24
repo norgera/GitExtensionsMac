@@ -481,11 +481,7 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let blame, let id = tableColumn?.identifier.rawValue else { return nil }
         if row == blame.lines.count, !blame.lines.isEmpty {
-            let field = NSTextField(labelWithString: id == "line" ? String(row + 1) : "")
-            field.font = AppSettingsStore.shared.codeFont
-            field.textColor = .secondaryLabelColor
-            field.alignment = id == "line" ? .right : .left
-            return field
+            return id == "line" ? lineNumberCell(row) : NSView()
         }
         guard blame.lines.indices.contains(row) else { return nil }
         let line = blame.lines[row]
@@ -501,7 +497,9 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
                 cell.avatar.isHidden = true
             }
             return cell
-        case "authorLine", "line":
+        case "line":
+            return lineNumberCell(row)
+        case "authorLine":
             let field = NSTextField(labelWithString: String(row + 1))
             field.font = font
             field.textColor = .secondaryLabelColor
@@ -539,6 +537,12 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
             field.lineBreakMode = .byClipping
             return field
         }
+    }
+
+    private func lineNumberCell(_ row: Int) -> BlameLineNumberCell {
+        let cell = BlameLineNumberCell(row + 1, background: table.backgroundColor)
+        cell.offset = table.lineNumberOffset
+        return cell
     }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
@@ -608,7 +612,10 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
             case .findNext: findNext(forward: true)
             case .findPrevious: findNext(forward: false)
             case .nextOccurrence, .previousOccurrence:
-                if occurrences.next(in: fileLines.map(\.text), forward: shortcut == .nextOccurrence) { goToLine(occurrences.row + 1) }
+                if occurrences.next(in: fileLines.map(\.text), forward: shortcut == .nextOccurrence) {
+                    goToLine(occurrences.row + 1)
+                    reveal(NSRange(location: occurrences.column, length: occurrences.term.utf16.count), row: occurrences.row)
+                }
             case .goToLine: goToFileLine()
             case .syntax: toggleSyntax()
             default: return false
@@ -645,8 +652,23 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
     }
 
     private func applySearch() {
-        if let match = searchState.currentMatch, let row = searchOffsets.lastIndex(where: { $0 <= match.location }) { goToLine(row + 1) }
+        if let match = searchState.currentMatch, let row = searchOffsets.lastIndex(where: { $0 <= match.location }) {
+            goToLine(row + 1)
+            reveal(NSRange(location: match.location - searchOffsets[row], length: match.length), row: row)
+        }
         reloadLines()
+    }
+
+    private func reveal(_ range: NSRange, row: Int) {
+        guard let text = blame?.lines[safe: row]?.text else { return }
+        let line = text as NSString
+        let glyph = AppSettingsStore.shared.fontPreferences.showEolMarkerAsGlyph
+        func width(_ index: Int) -> CGFloat {
+            let prefix = line.substring(to: min(max(0, index), line.length))
+            let displayed = viewerPreferences.showsNonPrintingCharacters ? FileViewerWhitespace.patchLine(prefix, glyph: glyph) : prefix
+            return (displayed as NSString).size(withAttributes: AppSettingsStore.shared.codeTextAttributes).width
+        }
+        table.reveal(row: row, from: width(range.location), to: width(NSMaxRange(range)))
     }
 
     @objc private func goToFileLine() {
@@ -777,7 +799,87 @@ private extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
+final class BlameLineNumberCell: NSView {
+    private let plate = NSBox()
+    private var labelLeading: NSLayoutConstraint!
+    let label: NSTextField
+
+    init(_ number: Int, background: NSColor) {
+        label = NSTextField(labelWithString: String(number))
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.zPosition = 1
+        label.font = AppSettingsStore.shared.codeFont
+        label.textColor = .secondaryLabelColor
+        label.alignment = .right
+        plate.boxType = .custom
+        plate.borderWidth = 0
+        plate.fillColor = background
+        plate.isTransparent = true
+        for view in [plate, label] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
+        labelLeading = label.leadingAnchor.constraint(equalTo: leadingAnchor)
+        NSLayoutConstraint.activate([
+            labelLeading,
+            label.widthAnchor.constraint(equalTo: widthAnchor),
+            plate.leadingAnchor.constraint(equalTo: label.leadingAnchor, constant: -20),
+            plate.trailingAnchor.constraint(equalTo: label.trailingAnchor),
+            plate.topAnchor.constraint(equalTo: topAnchor),
+            plate.bottomAnchor.constraint(equalTo: bottomAnchor),
+            label.topAnchor.constraint(equalTo: plate.topAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    var offset: CGFloat = 0 {
+        didSet {
+            guard offset != oldValue else { return }
+            labelLeading.constant = offset
+            plate.isTransparent = offset == 0
+        }
+    }
+}
+
 final class BlameTableView: NSTableView {
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        guard let clip = superview as? NSClipView else { return }
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(viewportMoved), name: NSView.boundsDidChangeNotification, object: clip)
+    }
+
+    @objc private func viewportMoved() {
+        let index = column(withIdentifier: .init("line"))
+        guard index >= 0 else { return }
+        let offset = lineNumberOffset
+        enumerateAvailableRowViews { row, _ in
+            guard index < row.numberOfColumns else { return }
+            (row.view(atColumn: index) as? BlameLineNumberCell)?.offset = offset
+        }
+    }
+
+    var lineNumberOffset: CGFloat {
+        let index = column(withIdentifier: .init("line"))
+        guard index >= 0, let clip = superview as? NSClipView else { return 0 }
+        return max(0, clip.bounds.minX - rect(ofColumn: index).minX)
+    }
+
+    func reveal(row: Int, from start: CGFloat, to end: CGFloat) {
+        scrollRowToVisible(row)
+        let index = column(withIdentifier: .init("content"))
+        guard index >= 0, let clip = enclosingScrollView?.contentView else { return }
+        let content = rect(ofColumn: index)
+        let gutter = content.minX
+        let right = min(content.minX + end + 16, frame.width)
+        let left = right <= clip.bounds.width ? 0 : max(0, min(start, max(start - 16, right - clip.bounds.width)))
+        let line = rect(ofRow: row)
+        scrollToVisible(NSRect(x: left, y: line.minY, width: min(max(right - left, gutter), clip.bounds.width), height: line.height))
+    }
+
     var onHover: ((Int?) -> Void)?
     var onKey: ((NSEvent) -> Bool)?
     override func keyDown(with event: NSEvent) {
