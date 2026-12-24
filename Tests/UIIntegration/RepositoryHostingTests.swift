@@ -859,6 +859,40 @@ extension UIIntegrationTests {
             second.close()
         }
 
+        @MainActor
+        @Test("Repository lists sort like upstream and a search asks once") private static func testRepositoryListOrder() async throws {
+            installStubs()
+            let router = Router()
+            let names = ["Zeta", "alpha", ".github", "Beta", "gamma"]
+            await router.on("GET", "/user/repos", "[\(names.map { repositoryJSON("me", $0) }.joined(separator: ","))]")
+            let found = names + (names.count..<100).map { "zz\($0)" }
+            await router.on("GET", "/search/repositories", "{\"items\":[\(found.map { repositoryJSON("someone", $0) }.joined(separator: ","))]}")
+            let controller = ForkAndCloneWindowController(
+                environment: .init(
+                    creator: FakeCreator(), addRemote: { _, _, _ in }, opened: { _ in },
+                    client: { RepositoryHostClient(identity: .parse("https://github.com/api/api")!, token: "fixture", transport: { try await router.send($0) }) },
+                    initialDestination: "/tmp/destination"))
+            controller.showWindow(nil)
+            defer { controller.close() }
+            let window = controller.window!
+            func shown(_ table: NSTableView) -> [String] {
+                (0..<min(5, table.numberOfRows)).compactMap { (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue }
+            }
+            let expected = [".github", "alpha", "Beta", "gamma", "Zeta"]
+            let mine = mineTableOf(controller)
+            try await wait { mine.numberOfRows == 5 }
+            #expect(shown(mine) == expected)
+            let tabs = descendants(window.contentView!).compactMap { $0 as? NSTabView }.first!
+            tabs.selectTabViewItem(at: 1)
+            let results = descendants(tabs.tabViewItems[1].view!).compactMap { $0 as? NSTableView }.first!
+            let search = descendants(tabs.tabViewItems[1].view!).compactMap { $0 as? NSTextField }.first { $0.isEditable }!
+            search.stringValue = "words"
+            click(button("Search", in: window))
+            try await wait { results.numberOfRows >= 100 }
+            #expect(shown(results) == expected)
+            #expect(await router.matching("GET", "/search/repositories").count == 1, "upstream's search returns one page of 100")
+        }
+
         @MainActor private static func frame(_ view: NSView, in window: NSWindow) -> NSRect {
             view.convert(view.bounds, to: window.contentView!)
         }

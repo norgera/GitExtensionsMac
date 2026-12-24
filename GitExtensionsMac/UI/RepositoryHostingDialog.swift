@@ -67,7 +67,7 @@ final class GitHubAccountSettingsController: NSViewController {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 520))
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
         stack.addArrangedSubview(NSTextField(labelWithString: "Personal Access Token"))
-        token.placeholderString = RepositoryHostCredentials.gitHubToken.isEmpty ? "Not set" : "Stored in Keychain — enter a replacement"
+        showStoredState(!RepositoryHostCredentials.gitHubToken.isEmpty)
         stack.addArrangedSubview(token)
         let actions = NSStackView()
         for (title, action) in [("Save token", #selector(save)), ("Remove token", #selector(remove))] {
@@ -96,15 +96,18 @@ final class GitHubAccountSettingsController: NSViewController {
             stack.topAnchor.constraint(equalTo: view.topAnchor, constant: inset), token.widthAnchor.constraint(equalTo: stack.widthAnchor), status.widthAnchor.constraint(equalTo: stack.widthAnchor)])
         if embeddedCredentials { stack.bottomAnchor.constraint(equalTo: view.bottomAnchor).isActive = true }
     }
+    private func showStoredState(_ isStored: Bool) {
+        token.placeholderString = isStored ? "Stored in Keychain — enter a replacement" : "Not set"
+    }
     @objc private func save() {
         guard !token.stringValue.isEmpty else { status.stringValue = "Enter a token to replace the existing credential."; return }
-        do { try RepositoryHostCredentials.save(token.stringValue, for: RepositoryHostCredentials.gitHubAccount); token.stringValue = ""; status.stringValue = "Token saved in Keychain." }
+        do { try RepositoryHostCredentials.save(token.stringValue, for: RepositoryHostCredentials.gitHubAccount); token.stringValue = ""; showStoredState(true); status.stringValue = "Token saved in Keychain." }
         catch { NSAlert(error: error).runModal() }
     }
     @objc private func remove() {
         let alert = NSAlert(); alert.messageText = "Remove the GitHub credential?"; alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Remove")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        do { try RepositoryHostCredentials.save(nil, for: RepositoryHostCredentials.gitHubAccount); status.stringValue = "Token removed." }
+        do { try RepositoryHostCredentials.save(nil, for: RepositoryHostCredentials.gitHubAccount); showStoredState(false); status.stringValue = "Token removed." }
         catch { NSAlert(error: error).runModal() }
     }
     @objc private func closeWindow() { view.window?.close() }
@@ -1224,6 +1227,13 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
     }
     private var https: Bool { protocolChoice.titleOfSelectedItem == CloneProtocol.https.rawValue }
 
+    private static func sortedByName(_ repositories: [HostedRepositoryDetails]) -> [HostedRepositoryDetails] {
+        repositories.enumerated().sorted {
+            let order = $0.element.name.localizedCompare($1.element.name)
+            return order == .orderedSame ? $0.offset < $1.offset : order == .orderedAscending
+        }.map(\.element)
+    }
+
     private func updateMyRepositories() {
         myRepositories = []; myLoading = true
         myRepositoriesTable.deselectAll(nil); myRepositoriesTable.reloadData()
@@ -1232,7 +1242,7 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
             guard let self else { return }
             do {
                 let repositories = try await environment.client().myRepositories()
-                myRepositories = repositories.enumerated().sorted { ($0.element.name, $0.offset) < ($1.element.name, $1.offset) }.map(\.element)
+                myRepositories = Self.sortedByName(repositories)
             } catch is CancellationError { return }
             catch {
                 helpText.stringValue = "Failed to get repositories. This most likely means you didn't configure GitHub, please do so via the menu \"Plugins/GitHub\"."
@@ -1249,7 +1259,7 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
             guard let self else { return }
             do {
                 let found = try await query(environment.client())
-                searchResults = found.enumerated().sorted { ($0.element.name, $0.offset) < ($1.element.name, $1.offset) }.map(\.element)
+                searchResults = Self.sortedByName(found)
             } catch is CancellationError { return }
             catch { HostingMessages.error(failure(error)) }
             searching = false; searchTable.reloadData(); searchButton.isEnabled = true

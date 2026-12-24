@@ -439,15 +439,8 @@ package struct RepositoryHostClient: Sendable {
     }
     package func searchRepositories(_ text: String) async throws -> [HostedRepositoryDetails] {
         struct SearchResult: Decodable { let items: [HostedRepositoryDetails] }
-        var repositories: [HostedRepositoryDetails] = []
-        for page in 1...10 {
-            let data = try await request(["search", "repositories"], query: [
-                .init(name: "q", value: text), .init(name: "per_page", value: "100"), .init(name: "page", value: String(page))])
-            let batch = try decode(SearchResult.self, data).items
-            repositories += batch
-            if batch.count < 100 { break }
-        }
-        return repositories
+        let data = try await request(["search", "repositories"], query: [.init(name: "q", value: text), .init(name: "per_page", value: "100")])
+        return try decode(SearchResult.self, data).items
     }
     package func assignedIssues() async throws -> [HostedIssue] {
         try await list(HostedIssue.self, path: ["issues"], query: [
