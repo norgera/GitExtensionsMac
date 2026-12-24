@@ -233,6 +233,31 @@ extension UIIntegrationTests {
             #expect(visible.maxY >= table.rect(ofRow: table.selectedRow).maxY - 1, "the newest entry is in view: \(visible), \(table.rect(ofRow: table.selectedRow))")
         }
 
+        @Test("The list follows the window's width") @MainActor private static func listFollowsWidth() async throws {
+            CommandLog.shared.clear()
+            defer { CommandLog.shared.clear() }
+            let command = GitCommand(arguments: ["log", String(repeating: "x", count: 90)], accessesRemote: false, changesRepositoryState: false)
+            CommandLog.shared.finish(CommandLog.shared.start(command, directory: URL(fileURLWithPath: NSTemporaryDirectory())))
+            let controller = CommandLogWindowController()
+            defer { controller.close() }
+            let window = try #require(controller.window)
+            func tables(_ view: NSView) -> [NSTableView] { (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables) }
+            let table = try #require(tables(window.contentView!).first { $0.accessibilityIdentifier() == "CommandLog.Table" })
+            let scroll = try #require(table.enclosingScrollView)
+            let text = (table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)?.intrinsicContentSize.width ?? 0
+            for width in [1800, 1500, 1700, 500, 1600] as [CGFloat] {
+                window.setContentSize(NSSize(width: width, height: 500))
+                window.contentView?.layoutSubtreeIfNeeded()
+                let clip = scroll.contentView.bounds.width
+                #expect(table.tableColumns[0].width >= text, "the whole command stays reachable at \(width)")
+                if clip > text + 40 {
+                    #expect(abs(table.frame.width - clip) <= 1, "no sideways scrolling or gap at \(width): \(table.frame.width) of \(clip)")
+                } else {
+                    #expect(table.frame.width > clip, "a longer command scrolls at \(width)")
+                }
+            }
+        }
+
         @Test("Log entries read as in upstream") private static func entryText() throws {
             let started = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 3, day: 4, hour: 5, minute: 6, second: 7)))
             var entry = CommandLogEntry(

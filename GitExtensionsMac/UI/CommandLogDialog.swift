@@ -28,6 +28,27 @@ final class CommandLogDetailView: NSTextView {
 private final class CommandLogTableView: NSTableView {
     var shortcut: ((String) -> Void)?
     var shortcutKeys: Set<String> = ["c", "s", "l"]
+    private var contentWidth: CGFloat = 0
+
+    func fitColumn(toContentWidth width: CGFloat) {
+        columnAutoresizingStyle = .noColumnAutoresizing
+        contentWidth = width
+        fitColumnToViewport()
+    }
+
+    private func fitColumnToViewport() {
+        guard contentWidth > 0, let column = tableColumns.first, let clip = enclosingScrollView?.contentView else { return }
+        column.maxWidth = .greatestFiniteMagnitude
+        let chrome = rect(ofColumn: 0).minX * 2 + max(0, rect(ofColumn: 0).width - column.width)
+        let width = max(clip.bounds.width - chrome, contentWidth, column.minWidth)
+        if abs(column.width - width) > 0.5 { column.width = width }
+    }
+
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        fitColumnToViewport()
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard window?.firstResponder === self,
               event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command,
@@ -204,11 +225,10 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         }
         updateDetail()
     }
-    private func fitColumn(_ table: NSTableView, _ lines: [String]) {
+    private func fitColumn(_ table: CommandLogTableView, _ lines: [String]) {
         let font = AppSettingsStore.shared.monospaceFont
         let longest = lines.max { $0.utf16.count < $1.utf16.count }.map { ($0 as NSString).size(withAttributes: [.font: font]).width } ?? 0
-        table.tableColumns.first?.maxWidth = .greatestFiniteMagnitude
-        table.tableColumns.first?.width = max(table.enclosingScrollView?.contentSize.width ?? 0, longest + 12)
+        table.fitColumn(toContentWidth: longest + 12)
     }
     private func updateDetail() {
         if entries.isEmpty { return }
