@@ -20,6 +20,21 @@ enum BuiltInPluginKind: CaseIterable {
         }
     }
 
+    var imageName: String {
+        switch self {
+        case .backgroundFetch: "IconBackgroundFetch"
+        case .createBranches: "IconCreateLocalBranches"
+        case .deleteBranches: "IconDeleteUnusedBranches"
+        case .largeFiles: "IconFindLargeFiles"
+        case .proxy: "IconProxySwitcher"
+        case .releaseNotes: "IconReleaseNotesGenerator"
+        case .statistics: "IconGitStatistics"
+        case .gource: "IconGource"
+        case .compileSubmodules: "IconAutoCompileSubmodules"
+        case .impact: "IconGitImpact"
+        }
+    }
+
     var settings: [GitExtensionPluginSetting] {
         func value(_ name: String, _ defaultValue: String = "", _ kind: GitExtensionPluginSettingKind = .text) -> GitExtensionPluginSetting {
             .init(name: name, caption: name, defaultValue: defaultValue, kind: kind)
@@ -71,8 +86,7 @@ class BuiltInPlugin: GitExtensionPlugin {
     var requiresRepository: Bool { kind != .proxy }
     var settings: [GitExtensionPluginSetting] { kind.settings }
     var icon: NSImage? {
-        NSImage(systemSymbolName: kind == .statistics ? "chart.pie" : kind == .impact ? "chart.line.uptrend.xyaxis" : "puzzlepiece.extension",
-                accessibilityDescription: name)
+        AppKitFactory.resourceImage(kind.imageName, accessibilityDescription: name)
     }
 
     func value(_ name: String, in host: GitExtensionPluginHost) throws -> String {

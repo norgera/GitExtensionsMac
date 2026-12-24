@@ -584,7 +584,10 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         messageView.font = AppSettingsStore.shared.commitFont
         messageView.delegate = self
         messageView.isAutomaticTextCompletionEnabled = settings.preferences.provideAutocompletion
-        messageView.onStringAssigned = { [weak self] in self?.refreshMessageMarkup() }
+        messageView.onStringAssigned = { [weak self] in
+            self?.updateMessageWatermark()
+            self?.refreshMessageMarkup()
+        }
         CommitSpelling.apply(to: messageView)
         NotificationCenter.default.addObserver(self, selector: #selector(spellingDictionaryChanged), name: .spellingDictionaryDidChange, object: nil)
         let messageScroll = NSScrollView()

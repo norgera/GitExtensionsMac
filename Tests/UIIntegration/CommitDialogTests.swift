@@ -1070,6 +1070,13 @@ extension UIIntegrationTests {
             let filter = descendants(window.contentView!).compactMap { $0 as? NSComboBox }.first { $0.accessibilityIdentifier() == "CommitSelectionFilter" }!
             func barHidden() -> Bool { filter.superview?.isHidden ?? true }
             #expect(barHidden(), "selection filter hidden per CommitDialogSelectionFilter")
+            let editorView = descendants(window.contentView!).compactMap { $0 as? CommitMessageTextView }.first!
+            let watermark = editorView.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Enter commit message" }!
+            #expect(!watermark.isHidden)
+            editorView.string = "\nFixes #7 : Widget"
+            #expect(watermark.isHidden, "a message filled from a template replaces the watermark")
+            editorView.string = ""
+            #expect(!watermark.isHidden)
             let commandF = NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
                 context: nil, characters: "f", charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3)!

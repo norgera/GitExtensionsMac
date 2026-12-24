@@ -345,6 +345,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         settingsSplit.dividerStyle = .thin
         settingsSplit.addArrangedSubview(sidebarHolder)
         settingsSplit.addArrangedSubview(contentScroll)
+        settingsSplit.setHoldingPriority(.defaultLow + 1, forSubviewAt: 0)
         settingsSplit.translatesAutoresizingMaskIntoConstraints = false
         sidebarHolder.widthAnchor.constraint(greaterThanOrEqualToConstant: sidebarWidth).isActive = true
         contentScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: contentMinimumWidth).isActive = true

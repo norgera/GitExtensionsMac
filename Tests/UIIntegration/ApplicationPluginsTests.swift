@@ -241,6 +241,20 @@ extension UIIntegrationTests {
             #expect(standalone.scope.optionIDs == ["global"], "no-repository plugin pages offer global scope only")
         }
 
+        @Test("Every plugin shows its own icon") private static func pluginIcons() throws {
+            let bundle = AppKitFactory.imageBundle
+            defer { AppKitFactory.imageBundle = bundle }
+            AppKitFactory.imageBundle = try #require(Bundle(url: TestResources.images))
+            let plugins: [GitExtensionPlugin] = BuiltInPlugins.make() + [GitHubRepositoryPlugin()]
+            let icons = try plugins.map { plugin in
+                let icon = try #require(plugin.icon, "\(plugin.name) has an icon")
+                #expect(icon.size == NSSize(width: 16, height: 16))
+                return try #require(icon.tiffRepresentation)
+            }
+            #expect(plugins.count == 11)
+            #expect(Set(icons).count == 11, "no two plugins share a generic icon")
+        }
+
         @Test("Scenarios") static func run() async throws {
             try await sharedSettingsPages()
             try integerSettingsControls()

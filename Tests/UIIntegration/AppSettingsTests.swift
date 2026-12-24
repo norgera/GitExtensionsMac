@@ -29,6 +29,36 @@ extension UIIntegrationTests {
             }
         }
 
+        @Test("Dragging the Settings edge widens the page, not the tree") static func settingsWidensByDragging() throws {
+            let suite = "GitExtensionsMac.SettingsWidthTests.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            let remembered = SettingsViewController.lastSelectedPage
+            defer {
+                SettingsViewController.lastSelectedPage = remembered
+                defaults.removePersistentDomain(forName: suite)
+            }
+            let controller = SettingsViewController(store: AppSettingsStore(defaults: defaults), source: nil, initialPage: "general", repositoryChanged: {})
+            let window = NSWindow(contentViewController: controller)
+            window.setContentSize(NSSize(width: 1077, height: 720))
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            let split = try #require(descendants(controller.view).compactMap { $0 as? NSSplitView }.first)
+            for page in controller.categoryIDs {
+                controller.goToCategory(page)
+                window.layoutIfNeeded()
+                let treeWidth = split.arrangedSubviews[0].frame.width
+                let drag = controller.view.widthAnchor.constraint(equalToConstant: 1200)
+                drag.priority = .dragThatCanResizeWindow
+                drag.isActive = true
+                window.layoutIfNeeded()
+                #expect(abs(controller.view.frame.width - 1200) < 1, "\(page) stays \(controller.view.frame.width) wide")
+                #expect(abs(split.arrangedSubviews[0].frame.width - treeWidth) < 1, "\(page): tree grew from \(treeWidth) to \(split.arrangedSubviews[0].frame.width)")
+                drag.isActive = false
+                window.setContentSize(NSSize(width: 1077, height: 720))
+            }
+        }
+
         @Test("Settings page layout") static func runSettingsPageLayout() throws {
             let suite = "GitExtensionsMac.SettingsLayoutTests.\(UUID().uuidString)"
             let defaults = UserDefaults(suiteName: suite)!

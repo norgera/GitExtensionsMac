@@ -174,6 +174,17 @@
 		CE90000000000000000A0008 /* ResetAnotherBranchToHere.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0007 /* ResetAnotherBranchToHere.png */; };
 		CE90000000000000000A0010 /* TagDelete.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0009 /* TagDelete.png */; };
 		CE90000000000000000A0012 /* ArchiveRevision.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0011 /* ArchiveRevision.png */; };
+		CE91000000000000000B0002 /* IconAutoCompileSubmodules.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0001 /* IconAutoCompileSubmodules.png */; };
+		CE91000000000000000B0004 /* IconBackgroundFetch.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0003 /* IconBackgroundFetch.png */; };
+		CE91000000000000000B0006 /* IconCreateLocalBranches.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0005 /* IconCreateLocalBranches.png */; };
+		CE91000000000000000B0008 /* IconDeleteUnusedBranches.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0007 /* IconDeleteUnusedBranches.png */; };
+		CE91000000000000000B000A /* IconFindLargeFiles.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0009 /* IconFindLargeFiles.png */; };
+		CE91000000000000000B000C /* IconGitHub.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B000B /* IconGitHub.png */; };
+		CE91000000000000000B000E /* IconGitImpact.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B000D /* IconGitImpact.png */; };
+		CE91000000000000000B0010 /* IconGitStatistics.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B000F /* IconGitStatistics.png */; };
+		CE91000000000000000B0012 /* IconGource.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0011 /* IconGource.png */; };
+		CE91000000000000000B0014 /* IconProxySwitcher.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0013 /* IconProxySwitcher.png */; };
+		CE91000000000000000B0016 /* IconReleaseNotesGenerator.png in Resources */ = {isa = PBXBuildFile; fileRef = CE91000000000000000B0015 /* IconReleaseNotesGenerator.png */; };
 		CE90000000000000000A0014 /* Advanced.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0013 /* Advanced.png */; };
 		CE90000000000000000A0016 /* AdvancedSettings.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0015 /* AdvancedSettings.png */; };
 		CE90000000000000000A0018 /* Integration.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0017 /* Integration.png */; };
@@ -692,6 +703,17 @@
 		CE90000000000000000A0007 /* ResetAnotherBranchToHere.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = ResetAnotherBranchToHere.png; sourceTree = "<group>"; };
 		CE90000000000000000A0009 /* TagDelete.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = TagDelete.png; sourceTree = "<group>"; };
 		CE90000000000000000A0011 /* ArchiveRevision.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = ArchiveRevision.png; sourceTree = "<group>"; };
+		CE91000000000000000B0001 /* IconAutoCompileSubmodules.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconAutoCompileSubmodules.png; sourceTree = "<group>"; };
+		CE91000000000000000B0003 /* IconBackgroundFetch.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconBackgroundFetch.png; sourceTree = "<group>"; };
+		CE91000000000000000B0005 /* IconCreateLocalBranches.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconCreateLocalBranches.png; sourceTree = "<group>"; };
+		CE91000000000000000B0007 /* IconDeleteUnusedBranches.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconDeleteUnusedBranches.png; sourceTree = "<group>"; };
+		CE91000000000000000B0009 /* IconFindLargeFiles.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconFindLargeFiles.png; sourceTree = "<group>"; };
+		CE91000000000000000B000B /* IconGitHub.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconGitHub.png; sourceTree = "<group>"; };
+		CE91000000000000000B000D /* IconGitImpact.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconGitImpact.png; sourceTree = "<group>"; };
+		CE91000000000000000B000F /* IconGitStatistics.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconGitStatistics.png; sourceTree = "<group>"; };
+		CE91000000000000000B0011 /* IconGource.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconGource.png; sourceTree = "<group>"; };
+		CE91000000000000000B0013 /* IconProxySwitcher.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconProxySwitcher.png; sourceTree = "<group>"; };
+		CE91000000000000000B0015 /* IconReleaseNotesGenerator.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = IconReleaseNotesGenerator.png; sourceTree = "<group>"; };
 		CE90000000000000000A0013 /* Advanced.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Advanced.png; sourceTree = "<group>"; };
 		CE90000000000000000A0015 /* AdvancedSettings.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = AdvancedSettings.png; sourceTree = "<group>"; };
 		CE90000000000000000A0017 /* Integration.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Integration.png; sourceTree = "<group>"; };
@@ -1193,6 +1215,17 @@
 				CE90000000000000000A0007 /* ResetAnotherBranchToHere.png */,
 				CE90000000000000000A0009 /* TagDelete.png */,
 				CE90000000000000000A0011 /* ArchiveRevision.png */,
+				CE91000000000000000B0001 /* IconAutoCompileSubmodules.png */,
+				CE91000000000000000B0003 /* IconBackgroundFetch.png */,
+				CE91000000000000000B0005 /* IconCreateLocalBranches.png */,
+				CE91000000000000000B0007 /* IconDeleteUnusedBranches.png */,
+				CE91000000000000000B0009 /* IconFindLargeFiles.png */,
+				CE91000000000000000B000B /* IconGitHub.png */,
+				CE91000000000000000B000D /* IconGitImpact.png */,
+				CE91000000000000000B000F /* IconGitStatistics.png */,
+				CE91000000000000000B0011 /* IconGource.png */,
+				CE91000000000000000B0013 /* IconProxySwitcher.png */,
+				CE91000000000000000B0015 /* IconReleaseNotesGenerator.png */,
 				CE90000000000000000A0013 /* Advanced.png */,
 				CE90000000000000000A0015 /* AdvancedSettings.png */,
 				CE90000000000000000A0017 /* Integration.png */,
@@ -1799,6 +1832,17 @@
 				CE90000000000000000A0008 /* ResetAnotherBranchToHere.png in Resources */,
 				CE90000000000000000A0010 /* TagDelete.png in Resources */,
 				CE90000000000000000A0012 /* ArchiveRevision.png in Resources */,
+				CE91000000000000000B0002 /* IconAutoCompileSubmodules.png in Resources */,
+				CE91000000000000000B0004 /* IconBackgroundFetch.png in Resources */,
+				CE91000000000000000B0006 /* IconCreateLocalBranches.png in Resources */,
+				CE91000000000000000B0008 /* IconDeleteUnusedBranches.png in Resources */,
+				CE91000000000000000B000A /* IconFindLargeFiles.png in Resources */,
+				CE91000000000000000B000C /* IconGitHub.png in Resources */,
+				CE91000000000000000B000E /* IconGitImpact.png in Resources */,
+				CE91000000000000000B0010 /* IconGitStatistics.png in Resources */,
+				CE91000000000000000B0012 /* IconGource.png in Resources */,
+				CE91000000000000000B0014 /* IconProxySwitcher.png in Resources */,
+				CE91000000000000000B0016 /* IconReleaseNotesGenerator.png in Resources */,
 				CE90000000000000000A0014 /* Advanced.png in Resources */,
 				CE90000000000000000A0016 /* AdvancedSettings.png in Resources */,
 				CE90000000000000000A0018 /* Integration.png in Resources */,
