@@ -122,11 +122,11 @@ private final class ReflogViewController: NSViewController, NSWindowDelegate, NS
         displayRow.orientation = .horizontal
         displayRow.alignment = .centerY
         displayRow.spacing = 8
-        let controls = NSStackView(views: [referenceRow, NSView(), displayRow])
+        let controls = NSStackView(views: [referenceRow, displayRow, NSView()])
         controls.orientation = .horizontal
         controls.alignment = .centerY
         controls.spacing = 12
-        controls.views[1].setContentHuggingPriority(.defaultLow, for: .horizontal)
+        controls.views[2].setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         configureTable()
         let scroll = NSScrollView()
