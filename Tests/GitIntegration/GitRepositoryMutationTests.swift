@@ -3486,6 +3486,35 @@ extension GitIntegrationTests {
                 try fixture.git(["merge-base", "--is-ancestor", target, "HEAD"], in: repository).trimmed.isEmpty, "advanced rebase: target is an ancestor")
             let updatedDependent = try fixture.git(["rev-parse", "dependent"], in: repository).trimmed
             try #require(updatedDependent != first, "advanced rebase: update-refs rewrites dependent branch")
+            try #require(
+                try fixture.git(["symbolic-ref", "--short", "HEAD"], in: repository).trimmed == "advanced-feature",
+                "advanced rebase: the rebased branch stays checked out")
+            try #require(
+                try fixture.git(["rev-parse", "HEAD~2"], in: repository).trimmed == target,
+                "advanced rebase: the branch holds the replayed commits")
+
+            try fixture.git(["checkout", "-b", "advanced-range", first], in: repository)
+            try fixture.write("range\n", to: repository.appendingPathComponent("advanced-range.txt"))
+            try fixture.git(["add", "--all", "--"], in: repository)
+            try fixture.git(["commit", "-m", "Advanced range"], in: repository)
+            let original = try fixture.git(["rev-parse", "HEAD"], in: repository).trimmed
+            try fixture.git(["checkout", "main"], in: repository)
+            let todo = try await source.loadNativeInteractiveRebaseTodo(
+                RepositoryInteractiveRebaseTodoRequest(
+                    upstream: "main", autoStash: false, autoSquash: false, rebaseMerges: false, updateRefs: nil,
+                    onto: "main", from: first, branch: "advanced-range"))
+            try #require(
+                try fixture.git(["symbolic-ref", "--short", "HEAD"], in: repository).trimmed == "main"
+                    && fixture.git(["rev-parse", "advanced-range"], in: repository).trimmed == original,
+                "advanced rebase: reading the todo list leaves the branches alone")
+            let interactive = try await source.interactiveRebase(
+                RepositoryInteractiveRebaseRequest(
+                    upstream: "main", items: [], autoStash: false, onto: "main", from: first, branch: "advanced-range", nativeTodo: todo))
+            try #require(interactive.outcome == .completed, "advanced rebase: interactive range completes")
+            try #require(
+                try fixture.git(["symbolic-ref", "--short", "HEAD"], in: repository).trimmed == "advanced-range"
+                    && fixture.git(["rev-parse", "advanced-range~1"], in: repository).trimmed == target,
+                "advanced rebase: an interactive range moves the chosen branch")
         }
 
         private static func testInteractiveAutosquash(_ fixture: MutationGitFixture) async throws {
@@ -3534,8 +3563,9 @@ extension GitIntegrationTests {
             do {
                 _ = try await source.rebase(RepositoryRebaseRequest(upstream: "missing/rebase-ref", autoStash: false))
                 throw MutationFixtureError("invalid rebase: missing revision was accepted")
-            } catch RepositoryMutationError.invalidRevision(let revision) {
-                try #require(revision == "missing/rebase-ref", "invalid rebase: invalid ref is preserved in the error")
+            } catch GitError.commandFailed(let arguments, _, let stderr) {
+                try #require(arguments.suffix(2) == ["rebase", "missing/rebase-ref"], "invalid rebase: Git gets the name as typed")
+                try #require(stderr.contains("missing/rebase-ref"), "invalid rebase: Git's own message is shown")
             }
             let result = try await source.rebase(RepositoryRebaseRequest(upstream: target, autoStash: false))
             try #require(result.outcome == .completed, "detached rebase: operation completes")

@@ -1695,9 +1695,8 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         let repository = try mutationRepository()
         let state = try await mutationState(in: repository)
         try validateCanStartRebase(state)
-        let upstream = try await validateRevision(request.upstream, repository: repository)
-        let arguments = try await rebaseArguments(
-            upstream: upstream,
+        let arguments = try rebaseArguments(
+            upstream: request.upstream,
             interactive: true,
             autoSquash: request.autoSquash,
             autoStash: request.autoStash,
@@ -1707,8 +1706,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             committerDateIsAuthorDate: false,
             onto: request.onto,
             from: request.from,
-            branch: request.branch,
-            repository: repository
+            branch: request.branch
         )
         let temporaryDirectory = FileManager.default.temporaryDirectory
             .appendingPathComponent("GitExtensionsMac-RebaseTodo-\(UUID().uuidString)", isDirectory: true)
@@ -1844,10 +1842,9 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         let repository = try mutationRepository()
         let state = try await mutationState(in: repository)
         try validateCanStartRebase(state)
-        let upstream = try await validateRevision(request.upstream, repository: repository)
         pendingRebaseActions = [:]
-        let arguments = try await rebaseArguments(
-            upstream: upstream,
+        let arguments = try rebaseArguments(
+            upstream: request.upstream,
             interactive: false,
             autoSquash: false,
             autoStash: request.autoStash,
@@ -1857,8 +1854,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             committerDateIsAuthorDate: request.committerDateIsAuthorDate,
             onto: request.onto,
             from: request.from,
-            branch: request.branch,
-            repository: repository
+            branch: request.branch
         )
         let command = try await rawMutation(arguments, in: repository)
         return try await resolveRebaseExecution(
@@ -1872,7 +1868,6 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         let repository = try mutationRepository()
         let state = try await mutationState(in: repository)
         try validateCanStartRebase(state)
-        let upstream = try await validateRevision(request.upstream, repository: repository)
         let todo: String
         if let nativeTodo = request.nativeTodo {
             let prepared = prepareNativeRebaseTodo(nativeTodo)
@@ -1882,7 +1877,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             pendingRebaseActions = prepared.actions
             todo = prepared.todo
         } else {
-            let expected = try await loadInteractiveRebasePlan(upstream: upstream.string)
+            let expected = try await loadInteractiveRebasePlan(upstream: request.upstream)
             let effectiveItems = request.autoSquash ? autosquashed(request.items) : request.items
             try validateInteractivePlan(effectiveItems, expected: expected)
             pendingRebaseActions = Dictionary(uniqueKeysWithValues: effectiveItems.map { ($0.commitID.string, $0.action) })
@@ -1890,8 +1885,8 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
                 "\(rebaseTodoCommand(item.action)) \(item.commitID.string) \(sanitizeTodoSubject(item.subject))"
             }.joined(separator: "\n") + "\n"
         }
-        let arguments = try await rebaseArguments(
-            upstream: upstream,
+        let arguments = try rebaseArguments(
+            upstream: request.upstream,
             interactive: true,
             autoSquash: request.autoSquash,
             autoStash: request.autoStash,
@@ -1901,8 +1896,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             committerDateIsAuthorDate: false,
             onto: request.onto,
             from: request.from,
-            branch: request.branch,
-            repository: repository
+            branch: request.branch
         )
         let command = try await git.run(
             GitCommand(arguments: arguments, accessesRemote: false, changesRepositoryState: true),
@@ -2273,7 +2267,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
     }
 
     private func rebaseArguments(
-        upstream: ObjectID,
+        upstream: String,
         interactive: Bool,
         autoSquash: Bool,
         autoStash: Bool,
@@ -2283,9 +2277,11 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         committerDateIsAuthorDate: Bool,
         onto: String?,
         from: String?,
-        branch: String?,
-        repository: ResolvedGitRepository
-    ) async throws -> [String] {
+        branch: String?
+    ) throws -> [String] {
+        if let invalid = [upstream, onto, from, branch].compactMap({ $0 }).first(where: { $0.isEmpty || ($0.hasPrefix("-") && $0 != "-") }) {
+            throw RepositoryMutationError.invalidRevision(invalid)
+        }
         guard !(ignoreDate && committerDateIsAuthorDate) else {
             throw RepositoryMutationError.invalidRebasePlan("the date options are mutually exclusive")
         }
@@ -2305,12 +2301,10 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         if let updateRefs { arguments.append(updateRefs ? "--update-refs" : "--no-update-refs") }
         if autoStash { arguments.append("--autostash") }
         if let onto, let from {
-            let resolvedOnto = try await validateRevision(onto, repository: repository)
-            let resolvedFrom = try await validateRevision(from, repository: repository)
-            let resolvedBranch = try await validateRevision(branch ?? "HEAD", repository: repository)
-            arguments.append(contentsOf: ["--onto", resolvedOnto.string, resolvedFrom.string, resolvedBranch.string])
+            arguments.append(contentsOf: ["--onto", onto, from])
+            if let branch { arguments.append(branch) }
         } else {
-            arguments.append(upstream.string)
+            arguments.append(upstream)
         }
         return arguments
     }
