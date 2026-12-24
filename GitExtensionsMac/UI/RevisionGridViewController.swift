@@ -840,18 +840,33 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
     }
 
     private func beginColumnResize() {
-        overflowingLastColumnWidth = isMessageWidthPinned ? tableView.lastVisibleResizableColumn?.width : nil
+        let last = tableView.lastVisibleResizableColumn
+        overflowingLastColumnWidth = isMessageWidthPinned ? last.map { min($0.width, usefulWidth($0)) } : nil
         resizeScrollOffset = max(0, tableView.enclosingScrollView?.contentView.bounds.minX ?? 0)
     }
 
     private func columnResizing(_ column: NSTableColumn) {
-        guard let last = tableView.lastVisibleResizableColumn, last !== column,
-              let width = fillWidth(last, gap: releasedGap - resizeScrollOffset) else { return }
+        guard let last = tableView.lastVisibleResizableColumn else { return }
+        guard last !== column else {
+            let limit = max(fillWidth(last) ?? 0, usefulWidth(last))
+            if last.width > limit { last.width = limit }
+            overflowingLastColumnWidth = last.width
+            return
+        }
+        guard let width = fillWidth(last, gap: releasedGap - resizeScrollOffset) else { return }
         let absorbed = max(width, overflowingLastColumnWidth ?? 0)
         if abs(last.width - absorbed) >= 0.5 { last.width = absorbed }
     }
 
+    private func usefulWidth(_ column: NSTableColumn) -> CGFloat {
+        column.identifier.rawValue == "Commit ID" ? ceil(commitIDCharacterWidth * 40) + 8 : .greatestFiniteMagnitude
+    }
+
     private func finishColumnResize() {
+        if resizeScrollOffset > 0, let last = tableView.lastVisibleResizableColumn, let width = fillWidth(last, gap: releasedGap) {
+            let kept = max(width, min(overflowingLastColumnWidth ?? 0, last.width))
+            if last.width > kept { last.width = kept }
+        }
         overflowingLastColumnWidth = nil
         if let message = tableView.tableColumn(withIdentifier: .init("Message")), let width = fillWidth(message) {
             isMessageWidthPinned = message.width - width > Self.messageFillSnapDistance

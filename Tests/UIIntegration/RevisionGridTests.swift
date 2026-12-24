@@ -185,12 +185,21 @@ extension UIIntegrationTests {
             grid.fitMessageColumn()
             #expect(widths() == narrowed, "and gives it back")
             _ = drag("Commit ID", by: 600)
-            #expect(table.frame.width > clip, "a wide hash column scrolls")
+            #expect(table.frame.width <= clip + 1, "the hash column's own edge stops before it adds only empty space")
+            _ = drag("Author Name", by: 700)
+            #expect(table.frame.width > clip + 100, "a wide author column scrolls")
             scroll.contentView.scroll(to: NSPoint(x: table.frame.width - clip, y: 0))
             scroll.reflectScrolledClipView(scroll.contentView)
             let before = column("Date").width
             _ = drag("Date", by: -20)
             #expect(abs(column("Date").width - before + 20) < 1, "a drag in a scrolled grid moves as far as the pointer")
+            let hash = column("Commit ID").width
+            _ = drag("Commit ID", by: 30)
+            #expect(abs(column("Commit ID").width - hash - 30) < 1, "the hash column's own edge keeps its width in a scrolled grid")
+            _ = drag("Commit ID", by: -30)
+            _ = drag("Author Name", by: -690)
+            #expect(table.frame.width <= clip + 1, "dragging back removes the overflow: \(table.frame.width) of \(clip)")
+            #expect(scroll.contentView.bounds.minX < 1, "and the sideways scrolling: \(scroll.contentView.bounds.minX)")
         }
 
         @Test("Revision links stored by the Windows app are read") private static func revisionLinksDeclaredAsUTF16() throws {
