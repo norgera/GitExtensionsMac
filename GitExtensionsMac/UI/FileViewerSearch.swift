@@ -109,6 +109,14 @@ final class FileViewerSearchState {
         return result
     }
 
+    func word(at offset: Int) -> String {
+        let source = Array(text.utf16)
+        var start = min(max(0, offset), source.count), end = start
+        while start > 0, Self.alphanumeric(source[start - 1]) { start -= 1 }
+        while end < source.count, Self.alphanumeric(source[end]) { end += 1 }
+        return String(decoding: source[start..<end], as: UTF16.self)
+    }
+
     func markAll() {
         highlightAll = !query.isEmpty
         var end = 0
@@ -121,7 +129,7 @@ final class FileViewerSearchState {
 }
 
 @MainActor
-final class FileViewerFindPanel: NSWindowController {
+final class FileViewerFindPanel: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate {
     private let state: FileViewerSearchState
     private let changed: () -> Void
     private let caret: () -> Int
@@ -135,34 +143,64 @@ final class FileViewerFindPanel: NSWindowController {
         self.state = state
         self.caret = caret
         self.changed = changed
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 470, height: 140), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 470, height: 150), styleMask: [.titled, .closable, .utilityWindow], backing: .buffered, defer: false)
         panel.title = "Find"
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = true
         super.init(window: panel)
+        panel.delegate = self
+        query.delegate = self
         let next = NSButton(title: "Find next", target: self, action: #selector(findNext))
         next.keyEquivalent = "\r"
         let previous = NSButton(title: "Find previous", target: self, action: #selector(findPrevious))
         let all = NSButton(title: "Find & highlight all", target: self, action: #selector(findAll))
-        let stack = NSStackView(views: [NSStackView(views: [NSTextField(labelWithString: "Find what:"), query]), NSStackView(views: [matchCase, wholeWord]), NSStackView(views: [all, previous, next])])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelFind))
+        cancel.keyEquivalent = "\u{1b}"
+        let label = NSTextField(labelWithString: "Find what:")
+        label.setContentHuggingPriority(.required, for: .horizontal)
         let root = NSView()
-        root.addSubview(stack)
-        NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12), stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 12), stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12), query.widthAnchor.constraint(greaterThanOrEqualToConstant: 330)])
+        for view in [label, query, matchCase, wholeWord, previous, next, all, cancel] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            label.centerYAnchor.constraint(equalTo: query.centerYAnchor),
+            query.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
+            query.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 8),
+            query.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            query.widthAnchor.constraint(greaterThanOrEqualToConstant: 330),
+            matchCase.topAnchor.constraint(equalTo: query.bottomAnchor, constant: 8),
+            matchCase.leadingAnchor.constraint(equalTo: query.leadingAnchor),
+            wholeWord.topAnchor.constraint(equalTo: matchCase.bottomAnchor, constant: 5),
+            wholeWord.leadingAnchor.constraint(equalTo: query.leadingAnchor),
+            next.topAnchor.constraint(equalTo: wholeWord.bottomAnchor, constant: 10),
+            next.trailingAnchor.constraint(equalTo: query.trailingAnchor),
+            next.widthAnchor.constraint(equalToConstant: 105),
+            previous.centerYAnchor.constraint(equalTo: next.centerYAnchor),
+            previous.trailingAnchor.constraint(equalTo: next.leadingAnchor, constant: -6),
+            previous.widthAnchor.constraint(equalTo: next.widthAnchor),
+            cancel.topAnchor.constraint(equalTo: next.bottomAnchor, constant: 6),
+            cancel.leadingAnchor.constraint(equalTo: next.leadingAnchor),
+            cancel.trailingAnchor.constraint(equalTo: next.trailingAnchor),
+            cancel.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12),
+            all.centerYAnchor.constraint(equalTo: cancel.centerYAnchor),
+            all.trailingAnchor.constraint(equalTo: previous.trailingAnchor),
+            all.leadingAnchor.constraint(equalTo: query.leadingAnchor)
+        ])
         panel.contentView = root
     }
 
     required init?(coder: NSCoder) { nil }
 
     func present(owner: NSWindow?, selection: NSRange? = nil) {
-        if let selection, selection.length > 0, NSMaxRange(selection) <= state.text.utf16.count {
+        state.scanRegion = nil
+        if let selection, NSMaxRange(selection) <= state.text.utf16.count {
             let selected = (state.text as NSString).substring(with: selection)
             if selected.contains("\n") { state.scanRegion = selection }
-            else { state.query = selected; state.scanRegion = nil }
+            else { state.query = selection.length > 0 ? selected : state.word(at: selection.location) }
         }
+        updateTitle()
         query.stringValue = state.query
         matchCase.state = state.matchCase ? .on : .off
         wholeWord.state = state.wholeWord ? .on : .off
@@ -177,6 +215,10 @@ final class FileViewerFindPanel: NSWindowController {
 
     static func origin(ownerFrame: NSRect) -> NSPoint {
         NSPoint(x: ownerFrame.minX + 100, y: ownerFrame.maxY - 100)
+    }
+
+    private func updateTitle() {
+        window?.title = state.scanRegion == nil ? "Find" : "Find (selection only)"
     }
 
     private func update() {
@@ -200,18 +242,32 @@ final class FileViewerFindPanel: NSWindowController {
             let result = await state.findAcrossFiles(direction, caret: start, viaKeyboard: viaKeyboard, allowsNavigation: navigates, loadNext: loadNext)
             guard !Task.isCancelled else { return }
             if result == nil { inform(state.query.isEmpty ? "No string specified to look for!" : "Text not found") }
+            updateTitle()
             changed()
         }
     }
 
-    override func close() { searchTask?.cancel(); super.close() }
     override func cancelOperation(_ sender: Any?) { close() }
+    @objc private func cancelFind() { close() }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        close()
+        return true
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        searchTask?.cancel()
+        state.scanRegion = nil
+        if let window { window.parent?.removeChildWindow(window) }
+        changed()
+    }
 
     @objc private func findAll() {
         update()
         state.markAll()
         changed()
-        if !state.highlightedRanges.isEmpty { window?.orderOut(nil) } else if !state.query.isEmpty { inform("No occurrences found.") }
+        if !state.highlightedRanges.isEmpty { close() } else if !state.query.isEmpty { inform("Search text not found.") }
     }
 
     private func inform(_ message: String) {

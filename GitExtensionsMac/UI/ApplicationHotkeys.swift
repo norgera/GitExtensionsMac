@@ -339,9 +339,32 @@ final class FileViewerTableView: NSTableView {
         let span = DiffLineCellView.horizontalSpan(
             of: range, in: line, gutterMetrics: gutterMetrics, showsNonPrintingCharacters: showsNonPrintingCharacters)
         let end = min(span.upperBound + 16, frame.width)
-        let start = end <= clip.bounds.width ? 0 : min(span.lowerBound, max(span.lowerBound - 16, end - clip.bounds.width))
+        let gutter = gutterMetrics.totalWidth
+        let start = end <= clip.bounds.width ? 0 : max(0, min(span.lowerBound - gutter, max(span.lowerBound - gutter - 16, end - clip.bounds.width)))
         let row = rect(ofRow: row)
         scrollToVisible(NSRect(x: start, y: row.minY, width: min(end - start, clip.bounds.width), height: row.height))
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        guard let clip = superview as? NSClipView else { return }
+        clip.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(viewportMoved), name: NSView.boundsDidChangeNotification, object: clip)
+    }
+
+    @objc private func viewportMoved() {
+        enumerateAvailableRowViews { [self] row, _ in pinGutter(in: row) }
+    }
+
+    override func didAdd(_ rowView: NSTableRowView, forRow row: Int) {
+        super.didAdd(rowView, forRow: row)
+        pinGutter(in: rowView)
+    }
+
+    private func pinGutter(in row: NSTableRowView) {
+        guard row.numberOfColumns > 0, let cell = row.view(atColumn: 0) as? DiffLineCellView, let clip = superview as? NSClipView else { return }
+        cell.gutterOffset = max(0, clip.bounds.minX - cell.frame.minX)
     }
 
     override func resize(withOldSuperviewSize oldSize: NSSize) {

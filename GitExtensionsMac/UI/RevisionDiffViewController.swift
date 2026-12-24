@@ -1680,7 +1680,22 @@ struct FileViewerOccurrences {
     }
 }
 
+private final class DiffGutterView: NSView {
+    var fills: [NSColor] = []
+    override func draw(_ dirtyRect: NSRect) {
+        for fill in fills {
+            fill.setFill()
+            bounds.fill(using: .sourceOver)
+        }
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 final class DiffLineCellView: NSTableCellView {
+    private let gutter = DiffGutterView()
+    private var gutterLeading: NSLayoutConstraint!
+    private var gutterWidth: NSLayoutConstraint!
+    private var contentLeading: NSLayoutConstraint!
     private let oldNumber = NSTextField(labelWithString: "")
     private let newNumber = NSTextField(labelWithString: "")
     private let prefix = NSTextField(labelWithString: "")
@@ -1720,14 +1735,17 @@ final class DiffLineCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        let stack = NSStackView(views: [oldNumber, newNumber, prefix, content])
+        let stack = NSStackView(views: [prefix, content])
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 0
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
+        gutter.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(gutter)
 
         [oldNumber, newNumber].forEach {
+            gutter.addSubview($0)
             $0.font = AppSettingsStore.shared.diffGutterFont
             $0.textColor = .tertiaryLabelColor
             $0.alignment = .left
@@ -1737,6 +1755,9 @@ final class DiffLineCellView: NSTableCellView {
         newNumberWidthConstraint = newNumber.widthAnchor.constraint(equalToConstant: gutterMetrics.numberColumnWidth)
         oldNumberWidthConstraint.isActive = true
         newNumberWidthConstraint.isActive = true
+        contentLeading = stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: gutterMetrics.totalWidth)
+        gutterLeading = gutter.leadingAnchor.constraint(equalTo: leadingAnchor)
+        gutterWidth = gutter.widthAnchor.constraint(equalToConstant: gutterMetrics.totalWidth)
         prefix.font = AppSettingsStore.shared.codeFont
         prefix.alignment = .center
         prefix.translatesAutoresizingMaskIntoConstraints = false
@@ -1747,7 +1768,15 @@ final class DiffLineCellView: NSTableCellView {
         content.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: DiffGutterMetrics.leadingMargin),
+            contentLeading,
+            gutterLeading,
+            gutterWidth,
+            gutter.topAnchor.constraint(equalTo: topAnchor),
+            gutter.bottomAnchor.constraint(equalTo: bottomAnchor),
+            oldNumber.leadingAnchor.constraint(equalTo: gutter.leadingAnchor, constant: DiffGutterMetrics.leadingMargin),
+            newNumber.leadingAnchor.constraint(equalTo: oldNumber.trailingAnchor),
+            oldNumber.centerYAnchor.constraint(equalTo: gutter.centerYAnchor),
+            newNumber.centerYAnchor.constraint(equalTo: gutter.centerYAnchor),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor)
         ])
@@ -1755,29 +1784,39 @@ final class DiffLineCellView: NSTableCellView {
 
     required init?(coder: NSCoder) { nil }
 
+    var gutterOffset: CGFloat = 0 {
+        didSet {
+            guard gutterOffset != oldValue else { return }
+            gutterLeading.constant = gutterOffset
+            updateGutter()
+        }
+    }
+
+    private func updateGutter() {
+        let base = presentation.flatMap { Self.baseColor(for: $0.line.kind) }
+        let opaque = gutterOffset > 0 ? ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor) : nil
+        gutter.fills = [opaque, ApplicationColors.color("LineNumberBackground", fallback: .clear), base].compactMap { $0 }
+        gutter.needsDisplay = true
+    }
+
+    private static func baseColor(for kind: DiffLine.Kind) -> NSColor? {
+        switch kind {
+        case .addition: ApplicationColors.color("AnsiTerminalGreenBackNormal", fallback: NSColor.systemGreen.withAlphaComponent(0.13))
+        case .deletion: ApplicationColors.color("AnsiTerminalRedBackNormal", fallback: NSColor.systemRed.withAlphaComponent(0.13))
+        case .hunk: ApplicationColors.color("DiffSection", fallback: NSColor.systemBlue.withAlphaComponent(0.10))
+        case .header, .context: nil
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let presentation else { return }
 
         let gutterWidth = gutterMetrics.totalWidth
-        ApplicationColors.color("LineNumberBackground", fallback: .clear).setFill()
-        NSRect(x: 0, y: 0, width: min(gutterWidth, bounds.width), height: bounds.height).fill()
-        let baseColor: NSColor?
-        switch presentation.line.kind {
-        case .addition:
-            baseColor = ApplicationColors.color("AnsiTerminalGreenBackNormal", fallback: NSColor.systemGreen.withAlphaComponent(0.13))
-        case .deletion:
-            baseColor = ApplicationColors.color("AnsiTerminalRedBackNormal", fallback: NSColor.systemRed.withAlphaComponent(0.13))
-        case .hunk:
-            baseColor = ApplicationColors.color("DiffSection", fallback: NSColor.systemBlue.withAlphaComponent(0.10))
-        case .header, .context:
-            baseColor = nil
-        }
+        let baseColor = Self.baseColor(for: presentation.line.kind)
 
         if let baseColor {
             baseColor.setFill()
-            NSRect(x: 0, y: 0, width: min(gutterWidth, bounds.width), height: bounds.height).fill()
-
             if diffAppearance == .patch, presentation.line.styles.isEmpty, presentation.line.kind == .addition || presentation.line.kind == .deletion {
                 let textWidth = ceil((presentation.line.text as NSString).size(withAttributes: AppSettingsStore.shared.codeTextAttributes).width)
                 let width = min(prefixWidth + textWidth + 1, max(0, bounds.width - gutterWidth))
@@ -1836,6 +1875,9 @@ final class DiffLineCellView: NSTableCellView {
         self.diffAppearance = appearance
         oldNumberWidthConstraint.constant = gutterMetrics.numberColumnWidth
         newNumberWidthConstraint.constant = gutterMetrics.numberColumnWidth
+        gutterWidth.constant = gutterMetrics.totalWidth
+        contentLeading.constant = gutterMetrics.totalWidth
+        updateGutter()
         let line = presentation.line
         oldNumber.stringValue = line.oldLineNumber.map(String.init) ?? ""
         newNumber.stringValue = line.newLineNumber.map(String.init) ?? ""

@@ -591,9 +591,46 @@ extension UIIntegrationTests {
                     + text.attributedSubstring(from: NSRange(location: 0, length: (text.string as NSString).range(of: "needle").location)).size().width
                 #expect(
                     clip.bounds.minX <= start && start + 40 <= clip.bounds.maxX, "\(name): match at \(start) is visible in \(clip.bounds)")
+                window.layoutIfNeeded()
+                func number(in view: NSView) -> NSTextField? {
+                    ((view as? NSTextField).flatMap { $0.stringValue == "2" ? $0 : nil }) ?? view.subviews.lazy.compactMap { number(in: $0) }.first
+                }
+                let number = try #require(number(in: cell))
+                let numberX = number.convert(NSPoint.zero, to: table).x
+                #expect(clip.bounds.minX > 100, "\(name): the view scrolled sideways")
+                #expect(numberX >= clip.bounds.minX && numberX < clip.bounds.minX + 60, "\(name): line number at \(numberX) stays at the edge of \(clip.bounds)")
+                #expect(start >= number.convert(NSPoint(x: number.bounds.maxX, y: 0), to: table).x, "\(name): the match is clear of the line numbers")
                 try await find("start")
                 #expect(clip.bounds.minX == 0, "\(name): a match near the start shows the line start: \(clip.bounds.minX)")
             }
+        }
+
+        @Test("Find window closes with Escape and drops the search region") static func findWindowCloses() throws {
+            let state = FileViewerSearchState()
+            state.setText("one two\nthree two\nfour")
+            var changes = 0
+            let panel = FileViewerFindPanel(state: state, caret: { 0 }, changed: { changes += 1 })
+            let window = try #require(panel.window)
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            let content = try #require(window.contentView)
+            let buttons = views(content).compactMap { $0 as? NSButton }.map(\.title)
+            #expect(
+                buttons == ["Match case", "Match whole word", "Find previous", "Find next", "Find & highlight all", "Cancel"], "\(buttons)")
+
+            panel.present(owner: nil, selection: NSRange(location: 4, length: 9))
+            #expect(state.scanRegion != nil && window.title == "Find (selection only)", "\(window.title)")
+            let field = try #require(views(content).compactMap { $0 as? NSSearchField }.first)
+            let editor = try #require(field.currentEditor() as? NSTextView)
+            field.stringValue = "two"
+            editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            #expect(!window.isVisible, "Escape closes Find while its field has the focus")
+            #expect(state.scanRegion == nil && changes > 0, "closing drops the search region and repaints")
+
+            panel.present(owner: nil, selection: NSRange(location: 4, length: 3))
+            #expect(field.stringValue == "two" && window.title == "Find")
+            panel.present(owner: nil, selection: NSRange(location: 10, length: 0))
+            #expect(field.stringValue == "three", "the word at the caret is offered: \(field.stringValue)")
+            panel.close()
         }
 
         @Test("Unchanged words are dimmed") static func unchangedWordsAreDimmed() throws {
