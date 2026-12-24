@@ -25,6 +25,45 @@ extension UIIntegrationTests {
             return count
         }
 
+        @Test("Narrowing a list that fits never shows its horizontal scroll bar", arguments: [6, 60])
+        static func narrowingKeepsScrollerHidden(rows: Int) async throws {
+            let source = Source()
+            source.items = (0..<rows).map { "File\($0).swift" }
+            let outline = NSOutlineView()
+            let column = NSTableColumn(identifier: .init("File"))
+            outline.addTableColumn(column)
+            outline.outlineTableColumn = column
+            outline.dataSource = source
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 260, height: 200))
+            scroll.scrollerStyle = .legacy
+            scroll.documentView = outline
+            scroll.hasHorizontalScroller = true
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 260, height: 200), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = scroll
+            defer { window.close() }
+            let font = NSFont.systemFont(ofSize: 11)
+            var measured = 0
+            let fitter = OutlineContentWidthFitter(outline: outline, chrome: 25) { item in
+                measured += 1
+                return (item as? String).map { ($0, font) }
+            }
+            outline.reloadData()
+            fitter.setNeedsUpdate()
+            try await settle()
+            measured = 0
+            var shown: [CGFloat] = []
+            for width in stride(from: CGFloat(260), through: 500, by: 20).map({ $0 }) + stride(from: CGFloat(500), through: 160, by: -7).map({ $0 }) {
+                window.setContentSize(NSSize(width: width, height: 200))
+                scroll.layoutSubtreeIfNeeded()
+                if scroll.horizontalScroller?.isHidden == false || outline.frame.width > scroll.contentView.bounds.width + 0.5 { shown.append(width) }
+            }
+            #expect(shown.isEmpty, "scroll bar or overflow at widths \(shown)")
+            #expect(measured == 0, "resizing does not measure the rows again")
+        }
+
         @Test("Scrollable outlines keep full row width instead of shrinking to the viewport")
         static func keepsContentWidth() async throws {
             let source = Source()

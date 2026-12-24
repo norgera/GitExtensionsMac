@@ -621,6 +621,8 @@ final class OutlineContentWidthFitter {
     }
 
     private var updateScheduled = false
+    private var isUpdating = false
+    private var measuredWidth: CGFloat?
 
     func setNeedsUpdate() {
         guard !updateScheduled else { return }
@@ -628,6 +630,7 @@ final class OutlineContentWidthFitter {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             updateScheduled = false
+            measuredWidth = nil
             update()
         }
     }
@@ -646,11 +649,15 @@ final class OutlineContentWidthFitter {
     }
 
     func update() {
-        guard let outline, let column = outline.tableColumns.first else { return }
+        guard !isUpdating, let outline, let column = outline.tableColumns.first else { return }
+        isUpdating = true
+        defer { isUpdating = false }
         observeClip()
         let visible = outline.enclosingScrollView?.contentView.bounds.width ?? outline.bounds.width
         let inset = outline.rect(ofColumn: 0).minX
-        let content = requiredWidth() - inset
+        let required = measuredWidth ?? requiredWidth()
+        measuredWidth = required
+        let content = required - inset
         let fill = visible - 2 * inset - (outline.rect(ofColumn: 0).width - column.width)
         let width = max(fill, content, column.minWidth)
         if abs(column.width - width) > 0.5 { column.width = width }
@@ -664,8 +671,15 @@ final class OutlineContentWidthFitter {
         guard let clip = outline?.enclosingScrollView?.contentView, clip !== observedClip else { return }
         observedClip = clip
         clip.postsFrameChangedNotifications = true
-        observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.setNeedsUpdate() }
+        observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: clip, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.updateScheduled else { return }
+                if self.isUpdating {
+                    DispatchQueue.main.async { [weak self] in self?.update() }
+                } else {
+                    self.update()
+                }
+            }
         })
     }
 }
