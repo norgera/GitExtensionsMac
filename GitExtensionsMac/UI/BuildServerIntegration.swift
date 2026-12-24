@@ -226,6 +226,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
     private var gitLabInstanceEdited = false
     private var chooserLink: NSButton?
     private var clipboardLink: NSButton?
+    private static let captionWidth: CGFloat = 200
     var savedToken: (String) -> String? = { BuildServerSettingsStore.token($0) }
     var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
 
@@ -291,15 +292,21 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
         let control: NSTextField = secure ? NSSecureTextField(string: value) : NSTextField(string: value)
         control.delegate = self; control.isEnabled = scope != .effective
         control.widthAnchor.constraint(equalToConstant: 380).isActive = true
-        let caption = NSTextField(labelWithString: caption); caption.widthAnchor.constraint(equalToConstant: 200).isActive = true
+        let caption = NSTextField(labelWithString: caption); caption.widthAnchor.constraint(equalToConstant: Self.captionWidth).isActive = true
         adapterPanel.addArrangedSubview(NSStackView(views: [caption, control]))
         adapterFields[key] = control
         return control
     }
+    private func addBesideCaption(_ view: NSView) {
+        let row = NSStackView(views: [view])
+        row.edgeInsets.left = Self.captionWidth + row.spacing
+        if let label = view as? NSTextField { label.widthAnchor.constraint(lessThanOrEqualToConstant: 560).isActive = true }
+        adapterPanel.addArrangedSubview(row)
+    }
     private func link(_ title: String, _ action: Selector) -> NSButton {
         let button = NSButton(title: title, target: self, action: action)
         button.isBordered = false; button.contentTintColor = .linkColor
-        adapterPanel.addArrangedSubview(button); return button
+        addBesideCaption(button); return button
     }
     private func buildAdapterPanel(_ values: [String: String]) {
         lookupTask?.cancel()
@@ -313,9 +320,9 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             let account = value("AppVeyorAccountName") ?? ""
             _ = field("AppVeyorAccountName", "Account name", account)
             addAdapterToken(type, identity: account, caption: "Api token")
-            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "Token used to be able to query AppVeyor rest Api. You will find out in the user account menu."))
+            addBesideCaption(NSTextField(wrappingLabelWithString: "Token used to be able to query AppVeyor rest Api. You will find out in the user account menu."))
             _ = field("AppVeyorProjectName", "Project(s) Name(s)", value("AppVeyorProjectName") ?? workingDirectoryName ?? "")
-            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "If you want to use the result of different projects, separate your different projects names by a '|'."))
+            addBesideCaption(NSTextField(wrappingLabelWithString: "If you want to use the result of different projects, separate your different projects names by a '|'."))
             addAdapterCheck("AppVeyorLoadTestsResults", "Display test results in build status summary for each build result (network intensive!)", value("AppVeyorLoadTestsResults"))
         case .gitHubActions:
             let detected = BuildServerAutoDetector.detect(remoteURLs, only: .gitHubActions)?.1 ?? [:]
@@ -335,15 +342,15 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             if project.trimmingCharacters(in: .whitespaces).isEmpty { project = AzureDevOpsProjectURL.project(fromRemotes: remoteURLs) ?? "" }
             _ = link("Extract data from a build result url copied in the clipboard", #selector(extractFromClipboard))
             _ = field(BuildServerSettingKeys.azureProjectURL, "Project Url", project)
-            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "Examples:\n - https://dev.azure.com/yourorganization/projectname/\n - https://yourhost:8080/tfs/collectionname/projectname/\n - https://yourorganization.visualstudio.com/projectname/"))
+            addBesideCaption(NSTextField(wrappingLabelWithString: "Examples:\n - https://dev.azure.com/yourorganization/projectname/\n - https://yourhost:8080/tfs/collectionname/projectname/\n - https://yourorganization.visualstudio.com/projectname/"))
             _ = field(BuildServerSettingKeys.azureDefinitionFilter, "Build definition name\n(all existing if left empty)", value(BuildServerSettingKeys.azureDefinitionFilter) ?? "")
-            adapterPanel.addArrangedSubview(NSTextField(labelWithString: "If needed, use the '*' wildcard or enter a Regular Expression"))
-            adapterPanel.addArrangedSubview(regexError)
+            addBesideCaption(NSTextField(labelWithString: "If needed, use the '*' wildcard or enter a Regular Expression"))
+            addBesideCaption(regexError)
             tokenField = field("token", "Rest Api Token", "", secure: true) as? NSSecureTextField
             tokenField?.placeholderString = BuildServerSettingsStore.token(BuildServerSettingsStore.azureTokenKey(projectURL: project)) == nil
                 ? "Not set — Git credential helper is used when available" : "Stored in Keychain — enter a replacement"
             tokenManagement = link("Go to token management page", #selector(openAzureTokenPage))
-            adapterPanel.addArrangedSubview(NSTextField(wrappingLabelWithString: "You need to create a token with the following scopes:\n - 'Build (read)'\n - 'Project and team (read)'"))
+            addBesideCaption(NSTextField(wrappingLabelWithString: "You need to create a token with the following scopes:\n - 'Build (read)'\n - 'Project and team (read)'"))
             updateAzureView()
         case .gitLab:
             let detected = remoteURLs.compactMap(CIConfiguration.gitLabRemote).first
@@ -352,7 +359,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
             _ = field("ProjectId", "Project ID", value("ProjectId") ?? "")
             gitLabInstanceEdited = false
             lookupLink = link("Get Project ID from server", #selector(getGitLabProjectID))
-            lookupStatus.stringValue = ""; lookupStatus.textColor = .systemRed; adapterPanel.addArrangedSubview(lookupStatus)
+            lookupStatus.stringValue = ""; lookupStatus.textColor = .systemRed; addBesideCaption(lookupStatus)
             addAdapterToken(type, identity: instance, caption: "Api Token")
             tokenManagement = link("Go to token management page", #selector(openGitLabTokenPage))
             updateExtraView()
@@ -372,11 +379,11 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
                 projectRow.addArrangedSubview(chooser)
                 chooserLink = chooser
             }
-            adapterPanel.addArrangedSubview(NSTextField(labelWithString: "Several names splitted by | char"))
+            addBesideCaption(NSTextField(labelWithString: "Several names splitted by | char"))
             _ = field("BuildIdFilter", "Build Id Filter", value("BuildIdFilter") ?? "")
             regexError.stringValue = "The \"Build Id Filter\" regular expression is not valid and won't be saved!"
             let regexRow = NSStackView(views: [NSTextField(labelWithString: "Regexp"), regexError])
-            adapterPanel.addArrangedSubview(regexRow)
+            addBesideCaption(regexRow)
             addAdapterCheck("LogAsGuest", "Log as guest to display the build report", value("LogAsGuest") ?? "false")
             updateExtraView()
         }
@@ -389,7 +396,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
     private func addAdapterCheck(_ key: String, _ title: String, _ value: String?) {
         let inherited = InheritedValueCheckbox(checkboxWithTitle: title, target: self, action: #selector(controlsChanged))
         inherited.setInherited(BuildServerSettingsStore.bool(value)); inherited.isEnabled = scope != .effective
-        adapterButtons[key] = inherited; adapterPanel.addArrangedSubview(inherited)
+        adapterButtons[key] = inherited; addBesideCaption(inherited)
     }
     private func updateExtraView() {
         clipboardLink?.isEnabled = scope != .effective

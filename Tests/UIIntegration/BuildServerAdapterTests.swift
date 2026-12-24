@@ -495,6 +495,33 @@ extension UIIntegrationTests {
             }
         }
 
+        @Test("Build server hints and links line up with the text fields")
+        @MainActor
+        static func hintAlignment() async throws {
+            let hints: [(BuildServerType, String, [String])] = [
+                (.teamCity, "BuildServerUrl", ["Several names splitted by | char", "Regexp", "Extract the data from the build url copied in the clipboard", "Log as guest to display the build report"]),
+                (.appVeyor, "AppVeyorProjectName", ["Token used to be able", "If you want to use", "Display test results"]),
+                (.azureDevOps, BuildServerSettingKeys.azureProjectURL, ["Examples:", "If needed, use the", "You need to create", "Go to token management page"]),
+                (.gitLab, "InstanceUrl", ["Get Project ID from server", "Go to token management page"]),
+                (.gitHubActions, BuildServerSettingKeys.gitHubOwner, ["Create a GitHub personal access token"])
+            ]
+            for (type, key, prefixes) in hints {
+                try await settingsPage([BuildServerSettingKeys.type: type.rawValue, BuildServerSettingKeys.adapter(type.rawValue, key): "https://ci.test"]) { page, _, _ in
+                    page.view.layoutSubtreeIfNeeded()
+                    func controls(_ view: NSView) -> [NSControl] { ((view as? NSControl).map { [$0] } ?? []) + view.subviews.flatMap(controls) }
+                    func minX(_ control: NSControl) -> CGFloat { control.convert(control.alignmentRect(forFrame: control.bounds), to: page.view).minX }
+                    let all = controls(page.view)
+                    let field = all.first { ($0 as? NSTextField)?.isEditable == true && $0.stringValue == "https://ci.test" }
+                    let fieldX = field.map(minX) ?? -1
+                    for prefix in prefixes {
+                        let hint = all.first { ($0 as? NSButton)?.title.hasPrefix(prefix) == true || ($0 as? NSTextField)?.stringValue.hasPrefix(prefix) == true }
+                        let hintX = hint.map(minX) ?? -100
+                        #expect(abs(hintX - fieldX) <= 4, "\(type.rawValue): \(prefix)")
+                    }
+                }
+            }
+        }
+
         @Test("The GitLab page reports a failed lookup only after its link is clicked")
         @MainActor
         static func gitLabLookupFailure() async throws {
