@@ -134,6 +134,7 @@ final class GitUICommands {
                         try await controller.load()
                         applicationCommandLineWindows.append(controller)
                         if CommandLineSession.active { owner.orderOut(nil) }
+                        controller.window?.center()
                         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
                     } catch { continuation.resume(throwing: error); controller = nil }
                 }

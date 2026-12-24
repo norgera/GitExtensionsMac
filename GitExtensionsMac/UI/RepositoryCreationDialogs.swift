@@ -578,6 +578,7 @@ private final class RepositoryCreationProcessViewController: NSViewController, N
         progress.style = .bar; progress.controlSize = .small; progress.isIndeterminate = true; progress.minValue = 0; progress.maxValue = 100
         progress.widthAnchor.constraint(equalToConstant: 92).isActive = true
         status.font = AppSettingsStore.shared.applicationFont(size: 12, weight: .bold)
+        ProcessOutputWriter.keepOnOneLine(status)
         outputView.isEditable = false; outputView.isSelectable = true; outputView.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))
         outputView.textContainerInset = NSSize(width: 6, height: 6); ProcessOutputWriter.wrapLines(in: outputView)
         let scroll = NSScrollView(); scroll.documentView = outputView; scroll.hasVerticalScroller = true; scroll.borderType = .bezelBorder

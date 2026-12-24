@@ -22,6 +22,11 @@ final class ProcessOutputWriter {
         self.textView = textView
     }
 
+    static func keepOnOneLine(_ status: NSTextField) {
+        status.lineBreakMode = .byTruncatingTail
+        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
     static func wrapLines(in textView: NSTextView) {
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)

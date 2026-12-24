@@ -307,6 +307,28 @@ extension UIIntegrationTests {
             #expect(try fixture.read("a.txt") == "changed\n", "Yes saved the file")
         }
 
+        @Test("File editor from the command line starts centered at the top of the file") private static func commandLineEditorPlacement() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("a.txt", "one\ntwo\n")
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            let request = CommandLineRequest(verb: .fileeditor, arguments: ["a.txt"], options: [:], currentDirectory: fixture.repo)
+            let run = Task { try await GitUICommands.runApplicationCommandLine(request, owner: owner) { _ in } }
+            func editor() -> FileEditorWindowController? {
+                NSApp.windows.compactMap { $0.windowController as? FileEditorWindowController }.first { $0.window?.isVisible == true && $0.window?.title == "a.txt" }
+            }
+            try await wait("editor opens") { editor() != nil }
+            let controller = try #require(editor())
+            let window = try #require(controller.window)
+            let screen = try #require(window.screen ?? NSScreen.main).visibleFrame
+            #expect(abs(window.frame.midX - screen.midX) < 2, "\(window.frame) in \(screen)")
+            #expect(controller.editor.textView.selectedRange() == NSRange(location: 0, length: 0), "caret at the start")
+            window.close()
+            _ = try await run.value
+        }
+
         @Test("Browser entry points") private static func testBrowserEntryPoints() async throws {
             let fixture = try FileStatusFixture.make()
             defer { fixture.remove() }

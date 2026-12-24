@@ -1165,6 +1165,7 @@ private final class PullProcessViewController: NSViewController, NSWindowDelegat
         progress.maxValue = 100
         progress.widthAnchor.constraint(equalToConstant: 92).isActive = true
         status.font = AppSettingsStore.shared.applicationFont(size: 12, weight: .bold)
+        ProcessOutputWriter.keepOnOneLine(status)
         outputView.isEditable = false; outputView.isSelectable = true
         outputView.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))
         outputView.textContainerInset = NSSize(width: 6, height: 6)

@@ -50,6 +50,31 @@ extension UIIntegrationTests {
             }
         }
 
+        @Test("A long output line does not widen the process window") private static func longOutputKeepsProcessWidth() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            _ = try fixture.git(["commit", "--allow-empty", "-q", "-m", "base"])
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            _ = try await module.loadRepositoryState()
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.orderFront(nil)
+            defer { owner.close() }
+            let name = String(repeating: "missing-remote-", count: 16)
+            let run = Task { await PullProcessDialog.runPrune(remote: name, source: module, parent: owner) }
+            func button() -> NSButton? {
+                owner.attachedSheet.flatMap { sheet in
+                    DialogBehaviorTests.allSubviews(sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "OK" && $0.isEnabled }
+                }
+            }
+            try await RepositoryWorkflowTests.waitUntil("prune fails") { button() != nil }
+            let sheet = try #require(owner.attachedSheet)
+            sheet.contentView?.layoutSubtreeIfNeeded()
+            #expect(sheet.frame.width < 720, "\(sheet.frame.width)")
+            button()?.performClick(nil)
+            _ = await run.value
+        }
+
         @Test("The help picture follows the chosen action") private static func helpPictureFollowsTheChosenAction() {
             let first = NSImage(size: NSSize(width: 4, height: 4)), second = NSImage(size: NSSize(width: 4, height: 4))
             let hover = NSImage(size: NSSize(width: 4, height: 4))

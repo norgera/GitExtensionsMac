@@ -194,6 +194,7 @@ final class EditableFileTextView: NSView, NSTextViewDelegate {
         get { textView.string }
         set {
             textView.string = newValue
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
             updateHighlighting()
             textView.undoManager?.removeAllActions(withTarget: textView.textStorage as Any)
         }
