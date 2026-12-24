@@ -814,7 +814,7 @@ final class GitUICommands {
             try await finishScript(script, result: result, module: module)
             return true
         }
-        let result = try await HostingProcessDialog.readInWindow("Process (\(directory))", owner: browser?.view.window, succeeded: { $0.succeeded }) { output in
+        let result = try await HostingProcessDialog.readInWindow("Process (\(directory))", owner: OwnedModalWindow.frontmostOwner, succeeded: { $0.succeeded }) { output in
             try await ScriptExecution.run(invocation, output: output)
         }
         try await finishScript(script, result: result, module: module)

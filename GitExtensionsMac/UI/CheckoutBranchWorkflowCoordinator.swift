@@ -20,6 +20,7 @@ final class CheckoutBranchWorkflowCoordinator {
     private let onCheckoutCompleted: (() -> Void)?
     private var task: Task<Void, Never>?
     private var hasStashFromFailedCheckout = false
+    private var hasOfferedStashConflicts = false
 
     init(
         source: any RepositoryCheckoutBranchDataSource,
@@ -118,6 +119,7 @@ final class CheckoutBranchWorkflowCoordinator {
                 let preferences = AppSettingsStore.shared.checkoutBranchPreferences
                 let effectiveDirty = state.isDirty || !preferences.checkForUncommittedChanges
                 hasStashFromFailedCheckout = false
+                hasOfferedStashConflicts = false
                 var completed: RepositoryMutationResult?
                 func attempt(_ draft: CheckoutBranchDialogResult, window: NSWindow) async -> BranchFormOutcome {
                     let (outcome, result) = await performCheckout(
@@ -155,7 +157,7 @@ final class CheckoutBranchWorkflowCoordinator {
                 }
                 guard let completed else { return }
                 actionDone = true
-                if case .conflicts = completed.outcome { onConflicts() }
+                if case .conflicts = completed.outcome, !hasOfferedStashConflicts { onConflicts() }
                 if case .completed = completed.outcome { onCheckoutCompleted?() }
             } catch is CancellationError {
                 await refreshAfterFailure(previousSelection: previousSelection)
@@ -205,6 +207,12 @@ final class CheckoutBranchWorkflowCoordinator {
                     onStatus("Reapplying stashed changes…")
                     result = try await MutationProcessDialog.perform(source: source, window: window) { try await stashSource.popStash(nil) }
                     await publish(selected: result.selectedCommitID)
+                }
+                if case .conflicts = result.outcome, let conflictSource = source as? any RepositoryConflictResolutionDataSource {
+                    hasOfferedStashConflicts = true
+                    if await WorkflowManagementDialogs.handleMergeConflicts(source: conflictSource, window: window, offerCommit: false, scriptHooks: scriptHooks) {
+                        await publish(selected: result.selectedCommitID)
+                    }
                 }
             }
             result = try await updateSubmodulesIfRequested(result, previousContext: previousContext, owner: window)

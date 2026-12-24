@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import GitExtensionsCore
 import Testing
@@ -107,6 +108,44 @@ extension UIIntegrationTests {
             #expect(detached.executable == shellPath && !detached.arguments.contains("-NoExit"))
             #expect(detached.arguments.last == "Write-Output 'hello λ'")
             try await repositoryContextAndHookPlacement()
+        }
+
+        @Test("A script's output opens over the window that ran it", arguments: [false, true]) @MainActor private static func outputOpensOverRunningWindow(hasSheet: Bool) async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("a.txt", "a\n")
+            try fixture.commitAll("base")
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            _ = try await module.loadRepositoryState()
+            let browser = RepositoryBrowserViewController(repositoryModule: module)
+            let browserWindow = NSWindow(contentViewController: browser)
+            browserWindow.isReleasedWhenClosed = false
+            browserWindow.setFrame(NSRect(x: 40, y: 40, width: 1100, height: 760), display: false)
+            defer { browserWindow.close() }
+            let commands = GitUICommands(repositoryModule: module, browser: browser)
+            let form = NSWindow(contentRect: NSRect(x: 300, y: 300, width: 560, height: 280), styleMask: [.titled], backing: .buffered, defer: false)
+            form.isReleasedWhenClosed = false
+            form.makeKeyAndOrderFront(nil)
+            defer { form.close() }
+            let sheet = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+            sheet.isReleasedWhenClosed = false
+            if hasSheet { form.beginSheet(sheet, completionHandler: nil) }
+            defer { if hasSheet { form.endSheet(sheet) } }
+            var script = ScriptDefinition()
+            script.name = "Status"
+            script.command = "git"
+            script.arguments = "status -sb"
+            script.enabled = true
+            script.askConfirmation = false
+            script.onEvent = .afterPull
+            let run = Task { await commands.runScriptEvent(.afterPull, definitions: [script]) }
+            func output() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.title.hasPrefix("Process (") } }
+            for _ in 0..<500 where output() == nil { try await Task.sleep(for: .milliseconds(20)) }
+            let window = try #require(output())
+            #expect(window.parent === (hasSheet ? sheet : form), "the output belongs to the window that ran the script")
+            #expect(!browserWindow.isVisible, "the hidden main window stays hidden")
+            window.close()
+            _ = await run.value
         }
 
         private static func repositoryContextAndHookPlacement() async throws {

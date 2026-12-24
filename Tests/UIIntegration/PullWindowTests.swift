@@ -307,5 +307,59 @@ extension UIIntegrationTests {
             #expect(completed == nil, "the push is not retried")
             #expect(try fixture.git(["ls-files", "-u"], in: repository).contains("shared.txt"), "the conflict is left for later")
         }
+
+        @Test("A pull after a rejected push restores the stash before its after scripts") private static func rejectedPushPullRunsScriptsLast() async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try fixture.clone(named: "Script client")
+            let peer = try fixture.clone(named: "Script peer")
+            try fixture.commit("other\n", path: "other.txt", message: "Local", in: repository)
+            try fixture.commit("remote\n", path: "remote.txt", message: "Remote", in: peer)
+            try fixture.git(["push", "origin", "main"], in: peer)
+            try fixture.write("dirty\n", to: repository.appendingPathComponent("other.txt"))
+            let settings = AppSettingsStore.shared
+            let savedPush = settings.pushPreferences
+            let savedPull = settings.pullPreferences
+            var pushPreferences = savedPush
+            pushPreferences.rejectedAction = .merge
+            settings.savePushPreferences(pushPreferences)
+            var pullPreferences = savedPull
+            pullPreferences.autoStash = true
+            pullPreferences.autoPopStash = .always
+            settings.savePullPreferences(pullPreferences)
+            defer { settings.savePushPreferences(savedPush); settings.savePullPreferences(savedPull) }
+            var events: [ScriptEvent] = []
+            var stashesAfterPull: [String] = []
+            let hooks = ApplicationScriptHooks(begin: {}, end: {}, run: { event in
+                events.append(event)
+                if event == .afterFetch || event == .afterPull {
+                    stashesAfterPull.append((try? fixture.git(["stash", "list"], in: repository)) ?? "failed")
+                }
+                return true
+            })
+            let module = try await module(repository)
+            let context = try await module.loadRepositoryState().networkContext
+            var completed: Bool?
+            let controller = PushDialog.present(
+                source: module, context: context,
+                onManageRemotes: { _, _ in }, scriptHooks: hooks, onRepositoryChanged: { _ in }, onCompletion: { completed = $0 }, onClose: {})
+            let window = try #require(controller.window)
+            defer { window.close() }
+            let push = try #require(DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Push" })
+            try await wait("push is ready") { push.isEnabled }
+            push.performClick(nil)
+            try await wait("push completes") {
+                var last = window.attachedSheet
+                while let next = last?.attachedSheet { last = next }
+                if let last, let ok = DialogBehaviorTests.allSubviews(last.contentView!).compactMap({ $0 as? NSButton }).first(where: { $0.title == "OK" }), ok.isEnabled {
+                    ok.performClick(nil)
+                }
+                return completed != nil
+            }
+            let pullEvents = events.filter { [.beforePull, .beforeFetch, .afterFetch, .afterPull].contains($0) }
+            #expect(pullEvents == [.beforePull, .beforeFetch, .afterFetch, .afterPull], "each pull script event runs once, in order")
+            #expect(stashesAfterPull.count == 2 && stashesAfterPull.allSatisfy(\.isEmpty), "the changes are back before the after scripts run")
+            #expect(try fixture.git(["status", "--porcelain"], in: repository).contains("other.txt"), "the local changes are restored")
+        }
     }
 }

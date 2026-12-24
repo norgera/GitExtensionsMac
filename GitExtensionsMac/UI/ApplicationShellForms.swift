@@ -690,6 +690,12 @@ enum OwnedModalWindow {
             ?? NSApp.orderedWindows.first { $0.isVisible && !($0 is NSPanel) && $0.canBecomeMain }
     }
 
+    static var frontmostOwner: NSWindow? {
+        var owner = defaultOwner
+        while let sheet = owner?.attachedSheet { owner = sheet }
+        return owner
+    }
+
     static func center(_ window: NSWindow, over owner: NSWindow?, includingHiddenOwner: Bool = false) {
         guard let owner, owner !== window, owner.isVisible || includingHiddenOwner else {
             window.center()

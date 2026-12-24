@@ -113,6 +113,42 @@ extension UIIntegrationTests {
             #expect(try fixture.git(["branch", "--show-current"], in: repository).hasPrefix("topic"), "the second choice is used")
         }
 
+        @Test("Conflicts from the restored stash are offered before the after script", arguments: [PullAutoPopPreference.always, .ask]) private static func stashConflictsBeforeAfterScript(reapply: PullAutoPopPreference) async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try repository(fixture)
+            try fixture.write("dirty\n", to: repository.appendingPathComponent("shared.txt"))
+            let store = AppSettingsStore.shared
+            let savedCheckout = store.checkoutBranchPreferences
+            defer { store.saveCheckoutBranchPreferences(savedCheckout) }
+            var preferences = savedCheckout
+            preferences.alwaysShowDialog = false
+            preferences.useDefaultLocalChangesAction = true
+            preferences.checkForUncommittedChanges = true
+            preferences.localChangesAction = .stash
+            preferences.autoPopStash = reapply
+            store.saveCheckoutBranchPreferences(preferences)
+            var events: [ScriptEvent] = []
+            let session = try await Session(repository, hooks: ApplicationScriptHooks(begin: {}, end: {}, run: { events.append($0); return true }))
+            defer { session.owner.close() }
+            session.coordinator.checkoutBranch(initialTarget: .local(try session.local("topic")), onFinished: { session.finished = $0 })
+            func asksAboutConflicts() -> Bool {
+                session.owner.attachedSheet.map { session.controls(NSTextField.self, in: $0).contains { $0.stringValue.contains("unresolved merge conflicts") } } ?? false
+            }
+            try await wait("conflict question opens") {
+                if let sheet = session.owner.attachedSheet, !asksAboutConflicts() {
+                    session.controls(NSButton.self, in: sheet).first { ["OK", "Yes"].contains($0.title) && $0.isEnabled }?.performClick(nil)
+                }
+                return asksAboutConflicts() || session.finished != nil
+            }
+            #expect(asksAboutConflicts(), "the conflicts are offered during the checkout")
+            #expect(events == [.beforeCheckout], "the after script waits for the answer")
+            if asksAboutConflicts() { try session.press("No", in: #require(session.owner.attachedSheet)) }
+            try await session.waitForEnd()
+            #expect(events == [.beforeCheckout, .afterCheckout] && session.finished == true)
+            #expect(try fixture.git(["ls-files", "-u"], in: repository).contains("shared.txt"), "the conflict is left for later")
+        }
+
         @Test("Changes stashed by a failed checkout come back with the next one") private static func stashedByFailedCheckout() async throws {
             let fixture = try PullGitFixture.make()
             defer { fixture.remove() }

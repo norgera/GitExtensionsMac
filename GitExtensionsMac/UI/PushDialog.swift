@@ -1107,7 +1107,8 @@ private final class PushDialogViewController: NSViewController,
             autoStash: pullPreferences.autoStash,
             includeUntrackedInAutoStash: pullPreferences.includeUntrackedInAutoStash
         )
-        guard let pullResult = await PullProcessDialog.run(request: pullRequest, source: source, parent: window, scriptHooks: scriptHooks) else { return nil }
+        guard await PullProcessDialog.runBeforeScripts(for: pullRequest, scriptHooks: scriptHooks),
+              let pullResult = await PullProcessDialog.run(request: pullRequest, source: source, parent: window) else { return nil }
         switch pullResult {
         case .success(let value) where value.outcome == .completed:
             onRepositoryChanged(value.selectedCommitID)
@@ -1115,6 +1116,7 @@ private final class PushDialogViewController: NSViewController,
             if value.automaticStashCreated {
                 await MutationDialogs.reapplyPullStash(source: source, window: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged)
             }
+            await PullProcessDialog.runAfterScripts(for: pullRequest, scriptHooks: scriptHooks)
             return request
         case .success(let value):
             onRepositoryChanged(value.selectedCommitID)
