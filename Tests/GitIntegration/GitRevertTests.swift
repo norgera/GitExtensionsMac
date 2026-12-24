@@ -9,6 +9,42 @@ extension GitIntegrationTests {
     @Suite("Git revert")
     enum GitRevertTests {
 
+        @Test("Sequencer commands work while a rebase is stopped") private static func duringStoppedRebase() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            _ = try fixture.git(["config", "core.editor", "true"])
+            _ = try fixture.git(["config", "sequence.editor", "sed -i.bak 1s/^pick/edit/"])
+            for name in ["base", "one", "two"] {
+                try fixture.write("\(name).txt", "\(name)\n")
+                try fixture.commitAll(name)
+            }
+            for name in ["picked", "merged"] {
+                _ = try fixture.git(["checkout", "-q", "-b", name, "HEAD~2"])
+                try fixture.write("\(name).txt", "\(name)\n")
+                try fixture.commitAll(name)
+                _ = try fixture.git(["checkout", "-q", "-"])
+            }
+            func id(_ revision: String) throws -> ObjectID {
+                let text = try fixture.git(["rev-parse", revision]).trimmingCharacters(in: .whitespacesAndNewlines)
+                return try #require(try ObjectID(parsing: text))
+            }
+            let picked = try id("picked")
+            _ = try fixture.git(["rebase", "-i", "HEAD~2"])
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            _ = try await module.loadRepositoryState()
+            #expect(try await module.loadMutationState().rebaseInProgress)
+            _ = try await module.cherryPick(.init(
+                items: [.init(commitID: picked, mainlineParent: nil)], options: .init(automaticallyCommit: true, addReference: false)))
+            #expect(try fixture.git(["log", "-1", "--format=%s"]).hasPrefix("picked"))
+            _ = try await module.revert(.init(commitID: try id("HEAD"), automaticallyCommit: true))
+            #expect(try fixture.git(["log", "-1", "--format=%s"]).hasPrefix("Revert \"picked\""))
+            let merged = try await module.performMerge(.init(
+                targets: ["merged"], allowFastForward: true, squash: false, noCommit: false, strategy: nil,
+                allowUnrelatedHistories: false, message: nil, logCount: nil)) { _ in }
+            #expect(merged.outcome == .completed)
+            #expect(try fixture.git(["log", "-1", "--format=%s"]).hasPrefix("Merge branch 'merged'"))
+        }
+
         @Test("Command construction and ordering") private static func testCommandConstructionAndOrdering() throws {
             let commit = testObjectID("revert-command")
             let automatic = GitRevertCommands.revert(.init(commitID: commit, automaticallyCommit: true))

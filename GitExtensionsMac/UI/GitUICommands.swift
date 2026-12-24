@@ -2619,8 +2619,8 @@ final class GitUICommands {
                 ) else {
                     browser.statusLabel.stringValue = completedCount == 0
                         ? "Revert cancelled."
-                        : "Reverted \(completedCount) commit(s); remaining revisions were cancelled."
-                    return
+                        : "Reverted \(completedCount) commit(s)."
+                    continue
                 }
 
                 do {
@@ -2651,14 +2651,13 @@ final class GitUICommands {
                         }
                     case .paused(let reason):
                         browser.statusLabel.stringValue = reason
-                        return
                     }
                 } catch is CancellationError {
                     return
                 } catch {
+                    notifyRepositoryChanged(preferredCommitID: preferredCommitID)
                     browser.statusLabel.stringValue = error.localizedDescription
                     await MutationDialogs.showError(error, title: "Revert failed", window: window)
-                    return
                 }
             }
         }

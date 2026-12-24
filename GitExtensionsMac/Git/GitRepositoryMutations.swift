@@ -1356,8 +1356,6 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         let repository = try mutationRepository()
         guard !request.items.isEmpty else { throw RepositoryMutationError.noRevisions }
         let state = try await mutationState(in: repository)
-        if state.cherryPickInProgress { throw RepositoryMutationError.operationInProgress("a cherry-pick") }
-        if state.rebaseInProgress { throw RepositoryMutationError.operationInProgress("a rebase") }
         guard state.conflictedPaths.isEmpty else {
             throw RepositoryMutationError.unresolvedConflicts(state.conflictedPaths)
         }

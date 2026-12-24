@@ -3626,7 +3626,6 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                     case .paused(let reason):
                         statusLabel.stringValue = reason
                         refreshOperationIndicators()
-                        return
                     }
                 } catch is CancellationError {
                     return
@@ -3635,13 +3634,14 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                     statusLabel.stringValue = error.localizedDescription
                     await MutationDialogs.showError(error, title: "Cherry-pick failed", window: window)
                     refreshOperationIndicators()
-                    return
                 }
             }
 
-            statusLabel.stringValue = completedCount == 1
-                ? "Cherry-picked 1 commit."
-                : "Cherry-picked \(completedCount) commits."
+            if completedCount > 0 {
+                statusLabel.stringValue = completedCount == 1
+                    ? "Cherry-picked 1 commit."
+                    : "Cherry-picked \(completedCount) commits."
+            }
             refreshOperationIndicators()
         }
     }

@@ -62,9 +62,6 @@ extension GitRepositoryModule: RepositoryRevertingDataSource {
     package func revert(_ request: RepositoryRevertRequest) async throws -> RepositoryMutationResult {
         let repository = try mutationRepository()
         let state = try await mutationState(in: repository)
-        if state.cherryPickInProgress { throw RepositoryMutationError.operationInProgress("a cherry-pick") }
-        if state.rebaseInProgress { throw RepositoryMutationError.operationInProgress("a rebase") }
-        if state.mergeInProgress { throw RepositoryMutationError.operationInProgress("a merge") }
         guard state.conflictedPaths.isEmpty else {
             throw RepositoryMutationError.unresolvedConflicts(state.conflictedPaths)
         }

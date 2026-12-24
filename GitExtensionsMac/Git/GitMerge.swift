@@ -132,7 +132,6 @@ extension GitRepositoryModule: RepositoryMergingDataSource {
 
         let before = try await mutationState(in: repository)
         if !before.conflictedPaths.isEmpty { throw RepositoryMergeError.unresolvedConflicts(before.conflictedPaths) }
-        if before.rebaseInProgress { throw RepositoryMergeError.operationInProgress("a rebase") }
         if before.cherryPickInProgress { throw RepositoryMergeError.operationInProgress("a cherry-pick") }
         if before.mergeInProgress { throw RepositoryMergeError.operationInProgress("a merge") }
 

@@ -265,6 +265,90 @@ extension UIIntegrationTests {
             try await session.waitForEnd()
             try await wait("scripts run", seconds: 3) { events == [.beforeFetch, .afterFetch] }
         }
+
+        @Test("Several cherry-picks and reverts go on after Git refuses one") private static func sequenceAfterFailure() async throws {
+            let store = AppSettingsStore.shared
+            let saved = store.cherryPickPreferences
+            defer { store.saveCherryPickPreferences(saved) }
+            store.saveCherryPickPreferences(CherryPickPreferences(automaticallyCommit: true, addReference: false))
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            _ = try fixture.git(["config", "core.editor", "true"])
+            try fixture.write("shared.txt", "base\n")
+            try fixture.commitAll("base")
+            _ = try fixture.git(["branch", "-M", "main"])
+            _ = try fixture.git(["checkout", "-q", "-b", "topic"])
+            try fixture.write("shared.txt", "changed\n")
+            try fixture.commitAll("one")
+            try fixture.write("two.txt", "two\n")
+            try fixture.commitAll("two")
+            _ = try fixture.git(["checkout", "-q", "main"])
+            try fixture.write("shared.txt", "changed\n")
+            try fixture.commitAll("same change")
+            let browser = RepositoryBrowserViewController(repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = browser
+            window.makeKeyAndOrderFront(nil)
+            defer { browser.viewWillDisappear(); window.close() }
+            func buttons(_ sheet: NSWindow?) -> [NSButton] {
+                sheet?.contentView.map { DialogBehaviorTests.allSubviews($0).compactMap { $0 as? NSButton } } ?? []
+            }
+            func press(_ title: String) throws {
+                try #require(buttons(window.attachedSheet).first { $0.title == title && $0.isEnabled }, "\(title)").performClick(nil)
+            }
+            func dialog(_ button: String, after previous: NSWindow?) async throws -> NSWindow {
+                try await wait("\(button) dialog opens") {
+                    let sheet = window.attachedSheet
+                    if buttons(sheet).contains(where: { $0.title == "Keep dialog open" }) {
+                        buttons(sheet).first { $0.title == "OK" && $0.isEnabled }?.performClick(nil)
+                    }
+                    return sheet !== previous && buttons(sheet).contains { $0.title == button && $0.isEnabled }
+                }
+                return try #require(window.attachedSheet)
+            }
+            func subjects() throws -> [String] {
+                try fixture.git(["log", "--format=%s"]).split(separator: "\n").map(String.init)
+            }
+            func commits(_ subjects: [String]) async throws -> [Commit] {
+                try await wait("\(subjects) are listed") { subjects.allSatisfy { subject in browser.revisions.contains { $0.subject == subject } } }
+                return subjects.compactMap { subject in browser.revisions.first { $0.subject == subject } }
+            }
+            func settle() async throws {
+                try await wait("the workflow ends") {
+                    buttons(window.attachedSheet).first { $0.title == "OK" && $0.isEnabled }?.performClick(nil)
+                    return window.attachedSheet == nil
+                }
+            }
+
+            browser.uiCommands.startCherryPick(try await commits(["two", "one"]))
+            let firstPick = try await dialog("Cherry pick", after: nil)
+            try press("Cherry pick")
+            _ = try await dialog("Cherry pick", after: firstPick)
+            try press("Cherry pick")
+            try await wait("the second commit is picked") { try subjects().first == "two" }
+            try await settle()
+            #expect(try subjects() == ["two", "same change", "base"], "the commit already applied is left out")
+
+            _ = try fixture.git(["revert", "--no-edit", "HEAD"])
+            browser.uiCommands.startRevert(Array(try await commits(["two", "same change"])))
+            let firstRevert = try await dialog("Revert this commit", after: nil)
+            try press("Automatically create a commit")
+            try press("Revert this commit")
+            let secondRevert = try await dialog("Revert this commit", after: firstRevert)
+            try press("Abort")
+            try await wait("the second revert is cancelled") { window.attachedSheet !== secondRevert }
+            try await settle()
+
+            browser.uiCommands.startRevert(Array(try await commits(["two", "same change"])))
+            let cancelled = try await dialog("Revert this commit", after: nil)
+            try press("Abort")
+            _ = try await dialog("Revert this commit", after: cancelled)
+            try press("Automatically create a commit")
+            try press("Revert this commit")
+            try await wait("the other commit is reverted") { try subjects().first == "Revert \"same change\"" }
+            try await settle()
+        }
     }
 }
 
