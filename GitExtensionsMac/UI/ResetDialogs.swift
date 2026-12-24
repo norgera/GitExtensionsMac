@@ -124,7 +124,7 @@ private final class ResetCurrentBranchViewController: NSViewController, NSWindow
 
     override func loadView() {
         let root = NSView()
-        let branch = branchName ?? "detached HEAD"
+        let branch = branchName ?? RepositoryHistory.detachedBranch
         let heading = NSTextField(labelWithString: "Reset branch '\(branch)' to revision:")
         heading.font = AppSettingsStore.shared.applicationFont(size: NSFont.systemFontSize, weight: .bold)
         summary.apply(target)
@@ -163,7 +163,7 @@ private final class ResetCurrentBranchViewController: NSViewController, NSWindow
         let help = NSButton(title: "Help", target: self, action: #selector(openHelp))
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
         cancel.keyEquivalent = "\u{1b}"
-        let reset = NSButton(title: "Reset", target: self, action: #selector(accept))
+        let reset = NSButton(title: "OK", target: self, action: #selector(accept))
         reset.keyEquivalent = "\r"
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -207,7 +207,8 @@ private final class ResetCurrentBranchViewController: NSViewController, NSWindow
         else if merge.state == .on { mode = .merge }
         else if hard.state == .on { mode = .hard }
         else { mode = .soft }
-        finish(mode)
+        guard mode == .hard, let panel else { finish(mode); return }
+        Task { if await ResetDialogs.confirmHardReset(owner: panel) { finish(mode) } }
     }
 
     @objc private func openHelp() {

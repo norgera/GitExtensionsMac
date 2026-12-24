@@ -2816,10 +2816,6 @@ final class GitUICommands {
                 return
             }
             await Task.yield()
-            if mode == .hard, !(await ResetDialogs.confirmHardReset(owner: owner)) {
-                browser.statusLabel.stringValue = "Reset cancelled"
-                return
-            }
             do {
                 let hasChangedTarget = identity.headID != targetID
                 let hasSubmodules = !(browser.repositoryNavigation?.submodules.isEmpty ?? true)

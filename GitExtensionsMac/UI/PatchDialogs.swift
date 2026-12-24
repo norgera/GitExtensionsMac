@@ -257,7 +257,7 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         status.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         if mode == .format {
             let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let branchName = NSTextField(labelWithString: "Current branch: \(currentBranch ?? "(detached HEAD)")")
+            let branchName = NSTextField(labelWithString: "Current branch: \(currentBranch ?? RepositoryHistory.detachedBranch)")
             let bottom = NSStackView(views: [branchName, spacer, button("Create patch(es)", key: "format", action: #selector(format))])
             bottom.setAccessibilityIdentifier("FormatPatch.BottomRow")
             stack.addArrangedSubview(bottom)

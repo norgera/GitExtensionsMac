@@ -47,6 +47,36 @@ extension UIIntegrationTests {
                 "No acknowledges exact Yes-default confirmation and closes large-file dialog")
         }
 
+        @Test("Declining a hard reset keeps the Reset window") static func declinedHardReset() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            _ = try fixture.git(["commit", "--allow-empty", "-q", "-m", "base"])
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            _ = try await module.loadRepositoryState()
+            let target = try await module.comparisonTarget("HEAD")
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.makeKeyAndOrderFront(nil)
+            defer { owner.close() }
+            func button(_ title: String, in window: NSWindow) throws -> NSButton {
+                try #require(allSubviews(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title.hasPrefix(title) }, "\(title)")
+            }
+            let reset = Task { await ResetDialogs.resetCurrentBranch(branchName: nil, target: target, owner: owner) }
+            try await RepositoryWorkflowTests.waitUntil("Reset opens") { owner.attachedSheet != nil }
+            let window = try #require(owner.attachedSheet)
+            #expect(allSubviews(window.contentView!).contains { ($0 as? NSTextField)?.stringValue == "Reset branch '(no branch)' to revision:" })
+            try button("Hard:", in: window).performClick(nil)
+            try button("OK", in: window).performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("hard reset is questioned") { window.attachedSheet != nil }
+            try button("No", in: try #require(window.attachedSheet)).performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("question closes") { window.attachedSheet == nil }
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(owner.attachedSheet === window, "the Reset window stays open")
+            try button("Mixed:", in: window).performClick(nil)
+            try button("OK", in: window).performClick(nil)
+            #expect(await reset.value == .mixed, "another type can be chosen")
+        }
+
         @Test("Empty submodule dialogs") static func testEmptySubmoduleDialogs() async throws {
             let fixture = try FileStatusFixture.make()
             defer { fixture.remove() }

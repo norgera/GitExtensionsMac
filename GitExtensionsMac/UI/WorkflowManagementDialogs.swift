@@ -511,7 +511,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
 
     private func apply(state: RepositoryRebaseState, context: RepositoryRebaseContext) {
         rebaseState = state
-        currentBranch.stringValue = "Current branch: \(state.currentBranch ?? "(detached HEAD)")"
+        currentBranch.stringValue = "Current branch: \(state.currentBranch ?? RepositoryHistory.detachedBranch)"
         populateReferences(from: context)
         if let configuration = rebaseConfiguration {
             updateRefsOption.isHidden = !configuration.supportsUpdateRefs

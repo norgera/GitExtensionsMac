@@ -2195,7 +2195,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                 configureMessageMenu()
                 configureTemplatesMenu()
                 configureOptionsMenu()
-                let branch = context.branches.first(where: \.isCurrent)?.name ?? "detached HEAD"
+                let branch = context.branches.first(where: \.isCurrent)?.name ?? RepositoryHistory.detachedBranch
                 commitWindow?.title = "Commit to \(branch) (\(context.repository.path))"
                 remoteNameLink.isEnabled = onManageRemotes != nil && context.branches.contains(where: \.isCurrent)
                 var discovered: [ChangedFile] = []
@@ -3049,7 +3049,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     }
 
     private func updateStatus() {
-        let branch = commitState?.mutationState.currentBranch ?? "detached HEAD"
+        let branch = commitState?.mutationState.currentBranch ?? RepositoryHistory.detachedBranch
         if let tracking = commitState?.branchTracking {
             branchNameLabel.stringValue = "\(branch) \u{2192}"
             remoteNameLink.statusText = CommitPushTarget.describe(tracking)
