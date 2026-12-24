@@ -154,7 +154,6 @@ package enum PatchPreviewParser {
 }
 
 package protocol RepositoryPatchingDataSource: RepositoryConflictResolutionDataSource {
-    func addPatchFiles(_ paths: [String], force: Bool, preview: Bool) async throws -> RepositoryPatchResult
     func loadPatchPreview(_ url: URL) async throws -> PatchPreview
     func formatPatches(_ revisions: [PatchRevision], outputDirectory: URL) async throws -> String
     func loadPatchState() async throws -> RepositoryPatchState
@@ -198,15 +197,6 @@ package enum GitPatchCommands {
 }
 
 extension GitRepositoryModule: RepositoryPatchingDataSource {
-    package func addPatchFiles(_ paths: [String], force: Bool, preview: Bool) async throws -> RepositoryPatchResult {
-        let repository = try mutationRepository()
-        var args = ["add"]
-        if preview { args.append("--dry-run") }
-        if force { args.append("-f") }
-        args += paths
-        return try await executePatch(GitCommand(arguments: args, accessesRemote: false, changesRepositoryState: !preview),
-                                      repository: repository, output: { _ in })
-    }
     package func loadPatchPreview(_ url: URL) async throws -> PatchPreview {
         try PatchPreviewParser.parse(Data(contentsOf: url))
     }

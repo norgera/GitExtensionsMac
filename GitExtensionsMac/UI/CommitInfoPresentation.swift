@@ -112,7 +112,7 @@ enum CommitInfoPresentation {
 
     private static func linkText(_ id: RevisionID) -> String {
         switch id {
-        case .object(let objectID): String(objectID.string.prefix(10))
+        case .object(let objectID): objectID.shortString
         case .workingDirectory: "Working directory"
         case .index: "Commit index"
         }

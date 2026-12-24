@@ -227,14 +227,7 @@ private final class CleanViewController: NSViewController, NSWindowDelegate {
 
     @objc private func confirmClean() {
         guard let panel else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Cleanup"
-        alert.informativeText = "Are you sure you want to cleanup the repository?"
-        alert.addButton(withTitle: "Cleanup")
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons[0].keyEquivalent = "\r"
-        alert.buttons[1].keyEquivalent = ""
+        let alert = MutationDialogs.question("Cleanup", "Are you sure you want to cleanup the repository?")
         alert.beginSheetModal(for: panel) { [weak self] response in
             guard response == .alertFirstButtonReturn, let self else { return }
             let cleanRequest = request()

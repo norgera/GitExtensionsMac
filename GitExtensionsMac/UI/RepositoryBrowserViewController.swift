@@ -218,6 +218,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     private var revisionChangeURLs: [URL] = []
     private var browserCloseObserver: NSObjectProtocol?
     private var openingSelection: [RevisionID]
+    private var refreshedSelection: [RevisionID] = []
     private let fileHistory: FileHistoryBrowseRequest?
     private var fileHistoryLeftPanelStartupState: Bool?
     var scriptChooserAnchor: NSPoint? { revisionGridController.quickSelectorAnchor }
@@ -275,6 +276,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             guard let self else { return }
             let preferredCommitID = self.notifierPreferredCommitID
             self.notifierPreferredCommitID = nil
+            self.focusesRevisionListOnRefresh = !self.isDiffFocused
             if self.statusMonitor.isRunning {
                 self.notifierPreferredCommitID = preferredCommitID
                 self.pendingRepositoryReload = true
@@ -528,7 +530,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         setInitialDividerPositionsIfNeeded()
         refreshLayoutToggleButtonStates()
         if layoutSaveObservers.isEmpty {
-
+            revisionGridController.focusRevisionList()
             layoutSaveObservers = [NSWindow.willCloseNotification, NSApplication.willTerminateNotification, CommandLineSession.willExit].map { name in
                 NotificationCenter.default.addObserver(forName: name, object: name == NSWindow.willCloseNotification ? view.window : nil,
                                                        queue: .main) { [weak self] _ in
@@ -765,6 +767,8 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         window.title = BrowserPresentation.windowTitle(repositoryURL: path, branch: branch,
                                                        pathFilter: revisionGridController.currentFilter.effectivePathFilter)
     }
+
+    func settingsSaved() { [revisionDiffController, fileTreeController].forEach { $0.settingsSaved() } }
 
     private func saveLayout() {
         layout.leftPanelCollapsed = fileHistoryLeftPanelStartupState ?? mainSplitController.isCollapsed(leftSplitItem)
@@ -1135,6 +1139,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             item.target = self
             item.representedObject = title
             if index < 3 { AppKitFactory.setMenuShortcut(["stash", "stashStaged", "stashPop"][index], for: item) }
+            item.toolTip = ["Stash changes", "Stash staged changes", "Apply and drop single stash", "Manage stashes", nil][index]
             stashMenu.addItem(item)
         }
     }
@@ -1153,9 +1158,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         minimum: CGFloat,
         includesLeadingImage: Bool
     ) {
-        let textWidth = ceil((title as NSString).size(withAttributes: [.font: button.font ?? NSFont.systemFont(ofSize: 11)]).width)
-        let imageGutter: CGFloat = includesLeadingImage ? 20 : 0
-        constraint?.constant = max(minimum, textWidth + imageGutter + 10 + ToolStripHighlightView.dropDownWidth)
+        constraint?.constant = ToolStripHighlightView.popUpWidth(button, title: title, minimum: minimum, includesLeadingImage: includesLeadingImage)
     }
 
     private func updateToolbarRepositoryState() {
@@ -1244,6 +1247,11 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             let item = NSMenuItem(title: title, action: #selector(pullMenuCommand(_:)), keyEquivalent: "")
             item.target = self
             BrowserCommandCenter.assign(command, to: item)
+            item.toolTip = [
+                .fetch: "Fetch branches and tags",
+                .fetchAll: "Fetch branches and tags from all remote repositories",
+                .fetchPruneAll: "Fetch branches and tags from all remote repositories also prune deleted branches"
+            ][action]
             item.image = AppKitFactory.resourceImage(imageName, accessibilityDescription: title)
             if action == .openDialog {
                 item.keyEquivalent = String(UnicodeScalar(NSDownArrowFunctionKey)!)
@@ -1463,7 +1471,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         guard view.window != nil else { return }
         switch command {
         case .openRepository: presentOpenRepositoryPanel()
-        case .refresh: reloadRepositoryState()
+        case .refresh: refreshRepository()
         case .undoLastCommit: uiCommands.startUndoLastCommit()
         case .fileListCommand(let identifier):
             performFileListHotkey(identifier)
@@ -1619,11 +1627,11 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         case .settings:
             uiCommands.startSettings()
         case .repositorySettings:
-            uiCommands.startSettings(initialPage: "detailed", initialScope: .local)
+            uiCommands.startSettings(initialPage: "git_config")
         case .showStatus(let message):
             statusLabel.stringValue = message
         case .unavailable(let title):
-            showPlaceholderStatus(for: title)
+            showUnavailableStatus(for: title)
         default:
             break
         }
@@ -1631,6 +1639,18 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
 
     func prepareNotifierRefresh(preferredCommitID: RevisionID?) {
         notifierPreferredCommitID = preferredCommitID ?? notifierPreferredCommitID
+    }
+
+    private var focusesRevisionListOnRefresh = false
+
+    private var isDiffFocused: Bool {
+        guard isViewLoaded, let responder = view.window?.firstResponder as? NSView else { return false }
+        return responder.isDescendant(of: revisionDiffController.view)
+    }
+
+    private func refreshRepository() {
+        focusesRevisionListOnRefresh = true
+        reloadRepositoryState()
     }
 
     private func reloadRepositoryState(preferredCommitID: RevisionID? = nil, automatic: Bool = false) {
@@ -1716,7 +1736,8 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             requestedSelection = .object(head)
         }
         if !sameRepository {
-
+            revisionLinksTask?.cancel()
+            commitDetailController.clear()
             revisionDiffController.repositoryChanged()
             fileTreeController.repositoryChanged()
         }
@@ -1820,10 +1841,17 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         statusMonitor.revisionsRefreshed()
         revisionReadTask?.cancel()
         let oldRevisions = previousRevisions ?? revisions
+        let selection = revisionGridController.selectedRevisionIDsBySelectionOrder
+        if !selection.isEmpty { refreshedSelection = selection }
+        if refreshedSelection.first != preferredCommitID { refreshedSelection = [] }
         revisions = []
         revisionGridController.resetNavigationHistory()
         revisionGridController.beginIncrementalLoad(preferredCommitID: preferredCommitID)
         revisionGridController.showLoading(spinner: true)
+        if focusesRevisionListOnRefresh {
+            focusesRevisionListOnRefresh = false
+            revisionGridController.focusRevisionList()
+        }
         loadGridLabelContext()
         publishGridMenuState()
         activeRevisionReader = request.reader
@@ -1858,8 +1886,8 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                     previousCommits: oldRevisions,
                     refreshedCommits: revisions
                 )
-
-                if let requested = preferredCommitID?.objectID, !revisions.contains(where: { $0.id == preferredCommitID }),
+                let requestedID = preferredCommitID ?? repositoryIdentity?.headID.map(RevisionID.object)
+                if let requested = requestedID?.objectID, !revisions.contains(where: { $0.id == requestedID }),
                    let gridSource = repositoryModule as? any RepositoryRevisionGridDataSource {
                     let listed = Set(revisions.map(\.id))
                     let ancestors = await gridSource.ancestors(of: requested)
@@ -1869,7 +1897,12 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                     }
                     if let ancestor = ancestors.first(where: { listed.contains(.object($0)) }) { restored = .object(ancestor) }
                 }
-                if let restored, !revisionGridController.userSelectedDuringLoad { revisionGridController.selectCommit(id: restored) }
+                let listedSelection = refreshedSelection.filter { id in revisions.contains { $0.id == id } }
+                refreshedSelection = []
+                if !revisionGridController.userSelectedDuringLoad {
+                    if listedSelection.count > 1 { revisionGridController.selectCommits(ids: listedSelection) }
+                    else if let restored = listedSelection.first ?? restored { revisionGridController.selectCommit(id: restored) }
+                }
                 if !openingSelection.isEmpty {
                     revisionGridController.selectCommits(ids: openingSelection)
                     openingSelection = []
@@ -2061,6 +2094,9 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         case .stash(let stash):
             revisionGridController.selectCommit(id: .object(stash.commitID))
             statusLabel.stringValue = "Selected \(stash.selector)"
+        case .bisect(let reference, let commitID):
+            revisionGridController.selectCommit(id: .object(commitID))
+            statusLabel.stringValue = "Selected \(reference.name)"
         case .worktree(let worktree):
             statusLabel.stringValue = "Worktree: \(worktree.path)"
             if let id = worktree.headID { revisionGridController.selectCommit(id: .object(id)) }
@@ -2075,7 +2111,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
 
     private func presentOpenRepositoryPanel() {
         guard repositoryModule is any RepositoryOpeningDataSource else {
-            showPlaceholderStatus(for: "Open repository is unavailable for this repository")
+            showStatus("Open repository is unavailable for this repository")
             return
         }
 
@@ -2194,7 +2230,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     }
 
     @objc private func refresh() {
-        reloadRepositoryState()
+        refreshRepository()
     }
 
     @objc func toggleLeftPanel() {
@@ -2345,7 +2381,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         case "Manage stashes…":
             uiCommands.startStashManagement()
         default:
-            showPlaceholderStatus(for: selectedAction)
+            showUnavailableStatus(for: selectedAction)
         }
     }
 
@@ -2422,7 +2458,6 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         }
         filterOverflow.updateButton()
         if shellProvider.available.isEmpty { shellPopUp.isHidden = true }
-        refreshToolbarNavigationStateVisibility()
         BrowserCommandAvailability.shared.toolbars = ["Standard", "Filters", "Scripts"].map { toolbar in
             BrowserToolbarState(id: toolbar, isVisible: toolbarVisible[toolbar] ?? true,
                                 items: toolbarItems.filter { $0.toolbar == toolbar }
@@ -2486,15 +2521,12 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                                                           accessibilityDescription: inSubmodule ? "Go to superproject" : "Submodules")
         levelUpButton.toolTip = inSubmodule ? "Go to superproject" : "Submodules"
         levelUpButton.isEnabled = !(repositoryIdentity?.currentRepository.isBare ?? true)
-        refreshToolbarNavigationStateVisibility()
+        worktreeButton.isEnabled = repositoryIdentity != nil
+        worktreeDropdownButton.isEnabled = repositoryIdentity != nil
+        if let path = repositoryIdentity?.currentRepository.path {
+            AppSettingsStore.shared.recordRecentRepository(URL(fileURLWithPath: path, isDirectory: true))
+        }
         rebuildWorkingDirectoryMenu()
-    }
-
-    private func refreshToolbarNavigationStateVisibility() {
-        let showsWorktrees = (repositoryNavigation?.worktrees.count ?? 0) > 1
-            && (toolbarVisible["Standard"] ?? true) && isToolbarItemVisible("toolStripWorktrees")
-        worktreeButton.isHidden = !showsWorktrees
-        worktreeDropdownButton.isHidden = !showsWorktrees
     }
 
     private func rebuildWorkingDirectoryMenu() {
@@ -2505,7 +2537,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         var caption = "No working directory"
         if let path {
             let settings = AppSettingsStore.shared.recentRepositorySettings
-            let history = RepositoryHistory.addAsMostRecent(path, to: AppSettingsStore.shared.recentRepositories)
+            let history = AppSettingsStore.shared.recentRepositories
             let split = RecentRepoSplitter(settings: settings, measure: RepositoryHistoryUIService.menuMeasure).split(history)
             let info = (split.top + split.recent).first { RepositoryHistory.samePath($0.repo.path, path) }
             caption = RepositoryHistory.displayPath(info?.caption ?? path)
@@ -2529,7 +2561,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             menuItem.representedObject = item.path
             menuItem.toolTip = item.toolTip
             if let branch = item.branch, #available(macOS 14.4, *) { menuItem.subtitle = branch }
-            if item.anchored { menuItem.image = AppKitFactory.resourceImage("Pin", accessibilityDescription: "Pinned") }
+            if item.anchored { AppKitFactory.setMenuImage(AppKitFactory.resourceImage("Pin", accessibilityDescription: "Pinned"), for: menuItem) }
             menuItem.tag = 1
             return menuItem
         }
@@ -2608,10 +2640,6 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         performTopLevelCommand(.settings)
     }
 
-    @objc private func placeholderPopUp(_ sender: NSPopUpButton) {
-        showPlaceholderStatus(for: sender.titleOfSelectedItem ?? "Option")
-    }
-
     func showRevisionFilterDialog() {
         guard let window = view.window else { return }
         RevisionFilterDialogController.present(filter: revisionGridController.currentFilter,
@@ -2635,6 +2663,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                                                                       remoteBranches: preferences.showSuperprojectRemoteBranches,
                                                                       tags: preferences.showSuperprojectTags)
             for remote in (try? await remoteSource?.loadRemoteConfigurations()) ?? [] where !remote.isDisabled {
+                context.remoteNames.append(remote.name)
                 if let color = remote.color.flatMap(NSColor.init(hexString:)) { context.remoteColors[remote.name] = color }
                 if let prefix = remote.prefix, !prefix.isEmpty { context.remotePrefixes[remote.name] = prefix }
             }
@@ -2647,7 +2676,14 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         BrowserCommandAvailability.shared.gridMenuState = revisionGridController.menuState
     }
 
+    override func cancelOperation(_ sender: Any?) { filterToolbar.clearRevisionFilter() }
+
+    override func keyDown(with event: NSEvent) {
+        if event.isPlainEscape { cancelOperation(nil) } else { super.keyDown(with: event) }
+    }
+
     private func restartRevisionReadForFilterChange() {
+        focusesRevisionListOnRefresh = true
         revisionReadTask?.cancel()
         revisionReadTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -2663,8 +2699,8 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         }
     }
 
-    private func showPlaceholderStatus(for title: String) {
-        statusLabel.stringValue = "\(title) — not implemented"
+    private func showUnavailableStatus(for title: String) {
+        showStatus("\(title) is unavailable for this repository")
     }
 
     @objc private func manageWorktreesToolbar(_ sender: NSButton) { uiCommands.startWorktreeManagement() }
@@ -2886,7 +2922,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         case ("repository.stashes.manage", _):
             uiCommands.startStashManagement()
         default:
-            showPlaceholderStatus(for: identifier)
+            showUnavailableStatus(for: identifier)
         }
     }
 
@@ -2969,19 +3005,16 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             return
         }
         if identifier == "revision.rebase.continue" {
-            beginMutation(errorTitle: "Continue rebase failed") { source in
-                try await source.continueRebase()
-            }
+            continueRebaseFromBanner()
             return
         }
         if identifier == "revision.rebase.skip" {
-            beginMutation(errorTitle: "Skip rebase patch failed") { source in
-                try await source.skipRebase()
-            }
+            guard let source = repositoryModule as? any RepositoryRebaseDataSource else { return }
+            runProcess { try await source.skipRebase() }
             return
         }
         if identifier == "revision.rebase.abort" {
-            beginAbortRebase()
+            abortRebaseFromBanner()
             return
         }
         if identifier == "revision.branch.rebase.selected" || identifier == "revision.branch.rebase.interactive" {
@@ -3012,9 +3045,9 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         if identifier == "revision.commit.edit" || identifier == "revision.commit.reword" {
             guard !focused.isArtificial,
                   let parentID = focused.parentIDs.first,
-                  let parent = revisions.first(where: { $0.id == .object(parentID) }),
                   let focusedObjectID = focused.objectID
             else { return }
+            let parent = uiCommands.rebaseBase(parentID)
             let action: RepositoryRebaseTodoAction = identifier == "revision.commit.edit"
                 ? .edit
                 : .reword(focused.subject + (focused.body.isEmpty ? "" : "\n\n\(focused.body)"))
@@ -3063,6 +3096,10 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             case "revision.stash.drop": beginDropStash(stash)
             default: break
             }
+            return
+        }
+        if identifier == "revision.commit.editWithFixup" {
+            uiCommands.startEditCommitWithFixup(focused)
             return
         }
         if identifier == "revision.commit.fixup" {
@@ -3156,7 +3193,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             uiCommands.renameBranch(reference.name)
             return
         }
-        showPlaceholderStatus(for: identifier)
+        showUnavailableStatus(for: identifier)
     }
 
     private func performFileMutation(
@@ -3332,6 +3369,9 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                 statusLabel.stringValue = "Repository refreshed after Merge."
                 refreshOperationIndicators()
             },
+            onSquashed: { [weak self] message in
+                self?.uiCommands.startCommitWhenChanged(initialMessage: message)
+            },
             onClose: { [weak self] in
                 self?.mergeWindowController = nil
             }
@@ -3347,6 +3387,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         draft: CommitDialogDraft?,
         owner: NSWindow,
         initialMessage: String? = nil,
+        onCommitCreated: ((NSWindow) async -> Void)? = nil,
         previousSelection: RevisionID?
     ) -> NSWindowController {
         CommitWorkflowDialog.present(
@@ -3371,6 +3412,12 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             onEditIgnoredFiles: { [weak self] localExclude, window, completion in
                 self?.uiCommands.startEditGitIgnore(localExclude: localExclude, owner: window, onClosed: completion)
             },
+            fileCommands: CommitFileCommandHandler(
+                notifier: uiCommands.repositoryChangedNotifier,
+                diffTools: { [weak self] in AppSettingsStore.shared.fileViewerPreferences.availableDiffTools(self?.revisionDiffController.diffTools ?? []) },
+                perform: { [weak self] in self?.uiCommands.performFileStatusCommand($0, owner: $1) }
+            ),
+            onCommitCreated: onCommitCreated,
             onRepositoryChanged: { [weak self] selected in
                 guard let self else { return }
                 commitDraft = nil
@@ -3433,7 +3480,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     ) {
         guard let mutationSource = repositoryModule as? any RepositoryStashWorkflowDataSource,
               let window = view.window else {
-            showPlaceholderStatus(for: "Stash is unavailable for this repository")
+            showStatus("Stash is unavailable for this repository")
             return
         }
         let previousSelection = selectedCommitID
@@ -3443,7 +3490,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             do {
                 statusLabel.stringValue = "Updating stash state…"
                 revisionDetailsTask?.cancel()
-                let result = try await operation(mutationSource)
+                let result = try await MutationProcessDialog.perform(source: mutationSource, window: window) { try await operation(mutationSource) }
                 guard !Task.isCancelled else { return }
                 uiCommands.notifyRepositoryChanged(preferredCommitID: result.selectedCommitID ?? previousSelection)
                 switch result.outcome {
@@ -3451,8 +3498,8 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                     statusLabel.stringValue = result.message
                 case .conflicts(let paths):
                     statusLabel.stringValue = "\(result.message) \(paths.count) conflicted path(s) remain."
-                    if await MutationDialogs.confirmResolveStashConflicts(paths: paths, window: window),
-                       await WorkflowManagementDialogs.resolveConflicts(source: mutationSource, window: window, scriptHooks: uiCommands.scriptHooks) {
+                    if await WorkflowManagementDialogs.handleMergeConflicts(
+                        source: mutationSource, window: window, offerCommit: false, scriptHooks: uiCommands.scriptHooks) {
                         uiCommands.notifyRepositoryChanged(preferredCommitID: result.selectedCommitID ?? previousSelection)
                         statusLabel.stringValue = "Repository refreshed after resolving stash conflicts."
                     }
@@ -3472,21 +3519,21 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     private func beginDropStash(_ stash: Stash) {
         guard let mutationSource = repositoryModule as? any RepositoryStashWorkflowDataSource,
               let window = view.window else {
-            showPlaceholderStatus(for: "Drop stash is unavailable for this repository")
+            showStatus("Drop stash is unavailable for this repository")
             return
         }
         let previousSelection = selectedCommitID
         mutationTask?.cancel()
         mutationTask = Task { @MainActor [weak self, weak window] in
             guard let self, let window else { return }
-            guard await MutationDialogs.confirmDrop(stash: stash, window: window) else {
+            guard await MutationDialogs.confirmDropStash(window: window) else {
                 statusLabel.stringValue = "Drop stash cancelled"
                 return
             }
             do {
                 statusLabel.stringValue = "Dropping \(stash.selector)…"
                 revisionDetailsTask?.cancel()
-                let result = try await mutationSource.dropStash(stash)
+                let result = try await MutationProcessDialog.perform(source: mutationSource, window: window) { try await mutationSource.dropStash(stash) }
                 guard !Task.isCancelled else { return }
                 uiCommands.notifyRepositoryChanged(preferredCommitID: result.selectedCommitID ?? previousSelection)
                 statusLabel.stringValue = result.message
@@ -3544,13 +3591,16 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                 do {
                     statusLabel.stringValue = "Cherry-picking \(selection.commit.shortID)…"
                     revisionDetailsTask?.cancel()
-                    let result = try await mutationSource.cherryPick(RepositoryCherryPickRequest(
+                    let request = RepositoryCherryPickRequest(
                         items: [RepositoryCherryPickItem(
                             commitID: selection.commit.objectID!,
                             mainlineParent: selection.mainlineParent
                         )],
                         options: selection.options
-                    ))
+                    )
+                    let result = try await MutationProcessDialog.perform(source: mutationSource, window: window) {
+                        try await mutationSource.cherryPick(request)
+                    }
                     guard !Task.isCancelled else { return }
                     preferredCommitID = result.selectedCommitID ?? preferredCommitID
                     uiCommands.notifyRepositoryChanged(preferredCommitID: preferredCommitID)
@@ -3559,33 +3609,19 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                     case .completed:
                         completedCount += 1
                         statusLabel.stringValue = result.message
+                        if let checkoutSource = mutationSource as? any RepositoryCheckoutBranchDataSource {
+                            await MutationDialogs.offerSubmoduleUpdate(source: checkoutSource, window: window) { [weak self] in
+                                self?.uiCommands.notifyRepositoryChanged(preferredCommitID: $0 ?? preferredCommitID)
+                            }
+                        }
                     case .conflicts(let paths):
                         statusLabel.stringValue = "\(result.message) Resolve and stage \(paths.count) path(s), then Continue or Abort."
                         refreshOperationIndicators()
-                        guard await MutationDialogs.confirmResolveCherryPickConflicts(paths: paths, window: window) else {
-                            return
-                        }
-                        let resolution = await WorkflowManagementDialogs.resolveCherryPickConflicts(
-                            source: mutationSource,
-                            window: window, scriptHooks: uiCommands.scriptHooks
-                        )
-                        if resolution.repositoryChanged {
+                        if await WorkflowManagementDialogs.handleMergeConflicts(
+                            source: mutationSource, window: window, offerCommit: selection.options.automaticallyCommit, scriptHooks: uiCommands.scriptHooks) {
                             uiCommands.notifyRepositoryChanged(preferredCommitID: preferredCommitID)
                         }
                         refreshOperationIndicators()
-                        switch resolution.sequencerAction {
-                        case .continued:
-                            completedCount += 1
-                            statusLabel.stringValue = "Cherry-pick continued."
-                        case .aborted:
-                            statusLabel.stringValue = completedCount == 0
-                                ? "Cherry-pick aborted."
-                                : "Cherry-pick aborted after \(completedCount) completed commit(s)."
-                            return
-                        case .none:
-                            statusLabel.stringValue = "Cherry-pick remains paused. Resolve all conflicts, then Continue or Abort."
-                            return
-                        }
                     case .paused(let reason):
                         statusLabel.stringValue = reason
                         refreshOperationIndicators()
@@ -3616,7 +3652,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     private func beginAbortCherryPick() {
         guard let mutationSource = repositoryModule as? any RepositoryCherryPickDataSource,
               let window = view.window else {
-            showPlaceholderStatus(for: "Abort cherry-pick is unavailable for this repository")
+            showStatus("Abort cherry-pick is unavailable for this repository")
             return
         }
         let previousSelection = selectedCommitID
@@ -3658,7 +3694,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             guard let self, let window else { return }
             statusLabel.stringValue = "Opening Rebase…"
             revisionDetailsTask?.cancel()
-            if await WorkflowManagementDialogs.startRebase(
+            let changed = await WorkflowManagementDialogs.startRebase(
                 source: mutationSource,
                 target: target,
                 interactive: interactive,
@@ -3666,12 +3702,9 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                 advancedFrom: advancedFrom,
                 showAdvancedOptions: showAdvancedOptions,
                 window: window, scriptHooks: uiCommands.scriptHooks
-            ) {
-                uiCommands.notifyRepositoryChanged(preferredCommitID: previousSelection)
-                statusLabel.stringValue = "Repository refreshed after Rebase."
-            } else {
-                statusLabel.stringValue = "Rebase closed."
-            }
+            )
+            uiCommands.notifyRepositoryChanged(preferredCommitID: previousSelection)
+            statusLabel.stringValue = changed ? "Repository refreshed after Rebase." : "Rebase closed."
             refreshOperationIndicators()
         }
     }
@@ -3690,32 +3723,6 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             advancedFrom: advancedFrom,
             showAdvancedOptions: showAdvancedOptions
         )
-    }
-
-    private func beginAbortRebase() {
-        guard let mutationSource = repositoryModule as? any RepositoryRebaseDataSource,
-              let window = view.window else {
-            showPlaceholderStatus(for: "Abort rebase is unavailable for this repository")
-            return
-        }
-        let previousSelection = selectedCommitID
-        mutationTask?.cancel()
-        mutationTask = Task { @MainActor [weak self, weak window] in
-            guard let self, let window else { return }
-            do {
-                statusLabel.stringValue = "Aborting rebase…"
-                let result = try await mutationSource.abortRebase()
-                guard !Task.isCancelled else { return }
-                uiCommands.notifyRepositoryChanged(preferredCommitID: result.selectedCommitID ?? previousSelection)
-                statusLabel.stringValue = result.message
-            } catch is CancellationError {
-                return
-            } catch {
-                if !Task.isCancelled { uiCommands.notifyRepositoryChanged(preferredCommitID: previousSelection) }
-                statusLabel.stringValue = error.localizedDescription
-                await MutationDialogs.showError(error, title: "Abort rebase failed", window: window)
-            }
-        }
     }
 
     private func refreshOperationIndicators() {
@@ -3792,7 +3799,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         case .rebase: continueRebaseFromBanner()
         case .merge:
             guard let source = repositoryModule as? any RepositoryConflictDataSource else { return }
-            runBannerMutation(errorTitle: "Continue merge failed") { try await source.continueMerge() }
+            runProcess { try await source.continueMerge() }
         case .patch: continuePatchFromBanner(.resolved)
         case .none: break
         }
@@ -3803,14 +3810,14 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         case .rebase: abortRebaseFromBanner()
         case .merge:
             guard let source = repositoryModule as? any RepositoryConflictDataSource else { return }
-            runBannerMutation(errorTitle: "Abort merge failed") { try await source.abortMerge() }
+            runProcess { try await source.abortMerge() }
         case .patch: continuePatchFromBanner(.abort)
         case .none: break
         }
     }
 
     @objc private func resolveGitActionFromBanner() {
-        if gitAction == .rebase { resolveRebaseFromBanner() } else { uiCommands.startConflictResolution() }
+        uiCommands.startConflictResolution()
     }
 
     @objc private func showGitActionMore() {
@@ -3821,58 +3828,35 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         }
     }
 
-    private func runBannerMutation(errorTitle: String, _ operation: @escaping @Sendable () async throws -> RepositoryMutationResult) {
+    private func runProcess(_ operation: @escaping @Sendable () async throws -> RepositoryMutationResult) {
+        guard let window = view.window else { return }
+        let source = repositoryModule
         let previousSelection = selectedCommitID
         mutationTask?.cancel()
         mutationTask = Task { @MainActor [weak self] in
+            let outcome = await MutationProcessDialog.run(source: source, window: window, operation: operation)
             guard let self else { return }
-            do {
-                let result = try await operation()
-                uiCommands.notifyRepositoryChanged(preferredCommitID: result.selectedCommitID ?? previousSelection)
-                statusLabel.stringValue = result.message
-            } catch is CancellationError {
-                return
-            } catch {
-                uiCommands.notifyRepositoryChanged(preferredCommitID: previousSelection)
-                if let window = view.window { await MutationDialogs.showError(error, title: errorTitle, window: window) }
-            }
+            let result = try? outcome.get()
+            uiCommands.notifyRepositoryChanged(preferredCommitID: result?.selectedCommitID ?? previousSelection)
         }
     }
 
     private func continuePatchFromBanner(_ action: PatchContinuation) {
         guard let source = repositoryModule as? any RepositoryPatchingDataSource else { return }
-        let previousSelection = selectedCommitID
-        mutationTask?.cancel()
-        mutationTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await source.continuePatches(action) { _ in }
-                uiCommands.notifyRepositoryChanged(preferredCommitID: previousSelection)
-            } catch {
-                uiCommands.notifyRepositoryChanged(preferredCommitID: previousSelection)
-                if let window = view.window {
-                    await MutationDialogs.showError(error, title: action == .abort ? "Abort patch failed" : "Continue patch failed", window: window)
-                }
-            }
+        runProcess {
+            let result = try await source.continuePatches(action, output: ProcessOutputHistory.presentedOutputHandler)
+            return RepositoryMutationResult(selectedCommitID: nil, outcome: result.succeeded ? .completed : .conflicts([]), message: result.output)
         }
     }
 
     @objc private func continueRebaseFromBanner() {
-        beginMutation(errorTitle: "Continue rebase failed") { try await $0.continueRebase() }
+        guard let source = repositoryModule as? any RepositoryRebaseDataSource else { return }
+        runProcess { try await source.continueRebase() }
     }
 
-    @objc private func abortRebaseFromBanner() { beginAbortRebase() }
-
-    @objc private func resolveRebaseFromBanner() {
-        guard let source = repositoryModule as? any RepositoryRebaseDataSource, let window = view.window else { return }
-        mutationTask?.cancel()
-        mutationTask = Task { @MainActor [weak self, weak window] in
-            guard let self, let window else { return }
-            if await WorkflowManagementDialogs.resolveConflicts(source: source, window: window, scriptHooks: uiCommands.scriptHooks) {
-                uiCommands.notifyRepositoryChanged(preferredCommitID: selectedCommitID)
-            }
-            refreshOperationIndicators()
-        }
+    @objc private func abortRebaseFromBanner() {
+        guard let source = repositoryModule as? any RepositoryRebaseDataSource else { return }
+        runProcess { try await source.abortRebase() }
     }
 
     @objc private func showRebaseManager() {
@@ -3880,9 +3864,8 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         mutationTask?.cancel()
         mutationTask = Task { @MainActor [weak self, weak window] in
             guard let self, let window else { return }
-            if await WorkflowManagementDialogs.manageRebase(source: source, window: window, scriptHooks: uiCommands.scriptHooks) {
-                uiCommands.notifyRepositoryChanged(preferredCommitID: selectedCommitID)
-            }
+            _ = await WorkflowManagementDialogs.manageRebase(source: source, window: window, scriptHooks: uiCommands.scriptHooks)
+            uiCommands.notifyRepositoryChanged(preferredCommitID: selectedCommitID)
             refreshOperationIndicators()
         }
     }
@@ -3893,7 +3876,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     ) {
         guard let mutationSource = repositoryModule as? any RepositoryBrowserMutationDataSource,
               let window = view.window else {
-            showPlaceholderStatus(for: "Repository mutation is unavailable for this repository")
+            showStatus("Repository mutation is unavailable for this repository")
             return
         }
         let previousSelection = selectedCommitID

@@ -65,10 +65,12 @@ extension UIIntegrationTests {
 
         @Test("Splitter captions") private static func testSplitterCaptions() {
             let history = [entry("/Users/me/src/one/app"), entry("/Users/me/other/one/app"), entry("/opt/tools")]
-            var captions = splitter().split(history).recent.map { $0.caption ?? "" }
+            var captions = splitter { $0.shorteningStrategy = .none }.split(history).recent.map { $0.caption ?? "" }
             #expect(captions == ["~/src/one/app", "~/other/one/app", "/opt/tools"], "captions: none \(captions)")
-            captions = splitter { $0.shorteningStrategy = .mostSignDir }.split(history).recent.map { $0.caption ?? "" }
+            captions = splitter().split(history).recent.map { $0.caption ?? "" }
             #expect(captions == ["app (src/one)", "app (other/one)", "tools"], "captions: most significant directory \(captions)")
+            captions = splitter().split([entry("/x/repo"), entry("/a/x/repo")]).recent.map { $0.caption ?? "" }
+            #expect(captions == ["/x/repo", "repo (a/x)"], "captions: an exhausted directory falls back to the full path \(captions)")
             captions = splitter { $0.shorteningStrategy = .middleDots }.split([
                 entry("/Users/me/a/b/c/proj/wd"), entry("/Users/me/github/proj/wd"), entry("/x/y/z"),
             ])
@@ -263,6 +265,23 @@ extension UIIntegrationTests {
         }
 
         @MainActor
+        @Test("Menu commands wait for an open dialog") private static func testMenuCommandsDuringDialog() async throws {
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.orderFront(nil)
+            defer { owner.close() }
+            #expect(!BrowserCommandCenter.isDialogOpen, "menu commands run without a dialog")
+            let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+            sheet.isReleasedWhenClosed = false
+            owner.beginSheet(sheet) { _ in }
+            for _ in 0..<100 where owner.attachedSheet == nil { try await Task.sleep(nanoseconds: 10_000_000) }
+            #expect(BrowserCommandCenter.isDialogOpen, "menu commands are blocked while a dialog is open")
+            owner.endSheet(sheet)
+            for _ in 0..<200 where owner.attachedSheet != nil { try await Task.sleep(nanoseconds: 10_000_000) }
+            #expect(!BrowserCommandCenter.isDialogOpen, "menu commands run again after the dialog closes")
+        }
+
+        @MainActor
         @Test("Environment information") private static func testEnvironmentInformation() {
             #expect(UserEnvironmentInformation.gitVersionInfo(nil) == "- (minimum: 2.43.0, recommended: 2.53.0)", "environment: no git")
             #expect(UserEnvironmentInformation.gitVersionInfo("2.39.5") == "2.39.5 (minimum: 2.43.0, please update!)", "environment: old git")
@@ -273,7 +292,7 @@ extension UIIntegrationTests {
             #expect(GitExtensionsContributors.all.count > 100 && GitExtensionsContributors.all.contains("Henk Westhuis"), "about: contributors")
             let item = RepositoryHistoryUIService.menuItem(
                 splitter().split([entry("/Users/me/x", .anchoredInTop)]).top[0], number: 10, group: "top", anchored: true)
-            #expect(item.title == "10: ~/x" && item.toolTip == "/Users/me/x" && item.anchored, "menu: numbered caption with path tooltip")
+            #expect(item.title == "10: x" && item.toolTip == "/Users/me/x" && item.anchored, "menu: numbered caption with path tooltip")
         }
 
         private static func withStore(_ body: (AppSettingsStore, UserDefaults) -> Void) {

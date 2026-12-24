@@ -208,6 +208,15 @@ extension UIIntegrationTests {
                 try ScriptExecution.validateContext("{UserInput:Target={sHash}}", options: [:], beforePrompts: true)
                 Issue.record("Missing nested revision context was not rejected before prompting")
             } catch ScriptExecutionError.missingOption("sHash") {}
+            prompt.name = "&Deploy"
+            let confirmation = ScriptMessages.confirmation(prompt)
+            #expect(confirmation.messageText == "Script" && confirmation.informativeText == "Do you want to execute script: 'Deploy'?")
+            #expect(confirmation.buttons.map(\.title) == ["Yes", "No"])
+            #expect(
+                ScriptMessages.failure(ScriptExecutionError.missingOption("sHash"), script: prompt).informativeText
+                    == "Script: 'Deploy'\nA valid revision is required to substitute the argument options")
+            #expect(ScriptMessages.failure(CocoaError(.fileNoSuchFile), script: prompt).informativeText.hasPrefix("Failed to execute script: 'Deploy'\n\n"))
+            #expect(ScriptMessages.notStarted(prompt).informativeText == "Script not started.")
             prompt.arguments = "{{UserInput:Target={cLocalBranch}}} {{UserInput:Target}}"
             var promptCalls = 0
             let resolved = await ScriptPrompts.resolve(

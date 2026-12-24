@@ -5,8 +5,7 @@ import Testing
 @testable import GitExtensionsCore
 @testable import GitUI
 
-extension UIIntegrationTests {
-    @MainActor
+extension GitIntegrationTests {
     @Suite("Diff and file tree")
     enum DiffAndFileTreeTests {
 
@@ -497,4 +496,4 @@ extension UIIntegrationTests {
     }
 }
 
-typealias DiffAndFileTreeTests = UIIntegrationTests.DiffAndFileTreeTests
+typealias DiffAndFileTreeTests = GitIntegrationTests.DiffAndFileTreeTests

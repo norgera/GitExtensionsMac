@@ -218,7 +218,7 @@ final class ApplicationHostViewController: NSViewController {
                 }
                 guard let browser else { throw RepositoryDataSourceError.unavailable }
                 if loadsHistory { return }
-                browser.prepareCommandLineRevision(state.identity.headID == nil ? nil : try await module.loadBlameRevision(state.identity.headID))
+                browser.prepareCommandLineRevision(state.identity.headID == nil ? nil : try await module.comparisonTarget("HEAD"))
                 let presentation = CommandLinePresentation(owner: owner, notifier: browser.uiCommands.repositoryChangedNotifier)
                 defer { presentation.finish() }
                 presentation.successfulRead = request.succeedsOnClose
@@ -415,11 +415,9 @@ final class ApplicationHostViewController: NSViewController {
             guard let self else { return }
             store.recordRecentRepository(result.repositoryURL)
             dashboard?.refreshContent()
-            let alert = NSAlert()
-            alert.messageText = "Repository cloned successfully"
-            alert.informativeText = "Do you want to open \(result.repositoryURL.path) now?"
-            alert.addButton(withTitle: "Open repository")
-            alert.addButton(withTitle: "Not now")
+            let alert = MutationDialogs.question(
+                "Open",
+                "The repository has been cloned successfully.\nDo you want to open the new repository \"\(result.repositoryURL.path)\" now?")
             let completion: (NSApplication.ModalResponse) -> Void = { [weak self] response in
                 guard response == .alertFirstButtonReturn else { return }
                 self?.openRepository(result.repositoryURL)

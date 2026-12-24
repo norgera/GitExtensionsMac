@@ -1,4 +1,5 @@
 import AppKit
+import os
 import GitCommands
 import GitExtensionsCore
 import Security
@@ -249,30 +250,69 @@ enum HostingProcessDialog {
     static var runConfigured: (_ title: String, _ parent: NSWindow, _ useDialogSettings: Bool, _ operation: @escaping Operation) async -> Bool = { title, parent, useDialogSettings, operation in
         await present(title, parent: parent, useDialogSettings: useDialogSettings, size: NSSize(width: 549, height: 327), minimum: NSSize(width: 500, height: 200), operation: operation)
     }
-    private static func present(_ title: String, parent: NSWindow, useDialogSettings: Bool, size: NSSize, minimum: NSSize, operation: @escaping Operation) async -> Bool {
-        let controller = HostingProcessViewController(useDialogSettings: useDialogSettings, operation: operation)
+    fileprivate static func runGated(_ title: String, _ parent: NSWindow, useDialogSettings: Bool, gate: ProcessWindowGate, operation: @escaping Operation) async {
+        _ = await present(title, parent: parent, useDialogSettings: useDialogSettings, size: NSSize(width: 549, height: 327), minimum: NSSize(width: 500, height: 200), gate: gate, operation: operation)
+    }
+    private static func present(_ title: String, parent: NSWindow, useDialogSettings: Bool, size: NSSize, minimum: NSSize, gate: ProcessWindowGate? = nil, operation: @escaping Operation) async -> Bool {
+        let controller = HostingProcessViewController(useDialogSettings: useDialogSettings, gate: gate, operation: operation)
         let panel = NSPanel(contentViewController: controller)
         panel.title = title; panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(size); panel.minSize = minimum
         panel.delegate = controller
         return await withCheckedContinuation { continuation in
             controller.onClose = { succeeded in
-                if parent.attachedSheet === panel { parent.endSheet(panel) }
+                controller.onClose = nil
+                gate?.onOpen = nil
+                if panel.sheetParent != nil { parent.endSheet(panel) }
                 continuation.resume(returning: succeeded)
             }
-            parent.beginSheet(panel); controller.start()
+            if let gate { gate.onOpen = { parent.beginSheet(panel) } } else { parent.beginSheet(panel) }
+            controller.start()
         }
+    }
+    static func readInWindow<Value: Sendable>(_ title: String, owner: NSWindow?, closesWhenFinished: Bool = false,
+                                             succeeded: @escaping @Sendable (Value) -> Bool,
+                                             operation: @escaping @Sendable (@escaping GitOutputHandler) async throws -> Value) async throws -> Value {
+        let result = ProcessDialogResult<Value>()
+        let controller = HostingProcessViewController(useDialogSettings: !closesWhenFinished, closesWhenFinished: closesWhenFinished) { output in
+            let value = try await operation(output)
+            await result.store(value)
+            return succeeded(value)
+        }
+        let window = NSWindow(contentViewController: controller)
+        window.title = title
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 700, height: 430))
+        window.minSize = NSSize(width: 520, height: 300)
+        window.delegate = controller
+        OwnedModalWindow.center(window, over: owner)
+        owner?.addChildWindow(window, ordered: .above)
+        window.makeKeyAndOrderFront(nil)
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                controller.onClose = { _ in
+                    controller.onClose = nil
+                    window.parent?.removeChildWindow(window)
+                    window.close()
+                    continuation.resume()
+                }
+                controller.start()
+            }
+        } onCancel: {
+            Task { @MainActor in window.close() }
+        }
+        guard let value = await result.value else { throw CancellationError() }
+        return value
     }
     static func read<Value: Sendable>(_ title: String, parent: NSWindow, useDialogSettings: Bool = true,
                                      succeeded: @escaping @Sendable (Value) -> Bool = { _ in true },
                                      operation: @escaping @Sendable (@escaping GitOutputHandler) async throws -> Value) async -> Value? {
         let result = ProcessDialogResult<Value>()
-        _ = await ProcessOutputHistory.presentsCommands.withValue(true) {
-            await runConfigured(title, parent, useDialogSettings) { output in
-                let value = try await operation(output)
-                await result.store(value)
-                return succeeded(value)
-            }
+        _ = await runConfigured(title, parent, useDialogSettings) { output in
+            let value = try await operation(output)
+            await result.store(value)
+            return succeeded(value)
         }
         return await result.value
     }
@@ -288,6 +328,101 @@ enum HostingProcessDialog {
     }
 }
 
+private final class ProcessWindowGate: Sendable {
+    private let opened = OSAllocatedUnfairLock(initialState: false)
+    @MainActor var onOpen: (() -> Void)?
+    var isOpen: Bool { opened.withLock { $0 } }
+
+    @MainActor func open() {
+        guard !isOpen else { return }
+        opened.withLock { $0 = true }
+        onOpen?()
+        onOpen = nil
+    }
+}
+
+struct ShownProcessError: LocalizedError {
+    let underlying: Error
+    var errorDescription: String? { underlying is CancellationError ? "Aborted" : underlying.localizedDescription }
+}
+
+@MainActor
+enum MutationProcessDialog {
+    static func perform<Value: Sendable>(
+        source: Any, window: NSWindow, useDialogSettings: Bool = true,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+        try await perform(source: source, window: window, useDialogSettings: useDialogSettings, beforeExecution: nil) { _ in try await operation() }
+    }
+
+    static func perform<Value: Sendable>(
+        source: Any, window: NSWindow, useDialogSettings: Bool = true, showsEarlierCommands: Bool = false,
+        beforeExecution: (@Sendable () async throws -> Void)?,
+        operation: @escaping @Sendable (@escaping @Sendable () async throws -> Void) async throws -> Value
+    ) async throws -> Value {
+        let gate = ProcessWindowGate()
+        let title = GitUICommands.commands(for: source as AnyObject)?.processTitle ?? "Process"
+        let outcome = ProcessDialogResult<Result<Value, Error>>()
+        await HostingProcessDialog.runGated(title, window, useDialogSettings: useDialogSettings, gate: gate) { output in
+            if beforeExecution == nil { await gate.open() }
+            do {
+                let value = try await ProcessOutputHistory.presentedOutput.withValue({ event in
+                    if showsEarlierCommands || gate.isOpen { output(event) }
+                }) {
+                    try await operation {
+                        guard let beforeExecution else { return }
+                        try await ProcessOutputHistory.presentedOutput.withValue(nil) { try await beforeExecution() }
+                        await gate.open()
+                    }
+                }
+                await outcome.store(.success(value))
+                return succeeded(value)
+            } catch {
+                await outcome.store(.failure(error))
+                if case GitError.commandFailed = error { return false }
+                throw error
+            }
+        }
+        switch await outcome.value {
+        case .success(let value): return value
+        case .failure(let error): throw gate.isOpen ? ShownProcessError(underlying: error) : error
+        case nil: throw ShownProcessError(underlying: CancellationError())
+        }
+    }
+
+    nonisolated private static func succeeded(_ value: Any) -> Bool {
+        switch value {
+        case let result as RepositoryMutationResult:
+            if case .conflicts = result.outcome { return false }
+            return true
+        case let result as RepositoryWorktreeResult: return result.succeeded
+        case let result as RepositoryResetResult:
+            if case .completedWithSubmoduleUpdateFailure = result.outcome { return false }
+            return true
+        default: return true
+        }
+    }
+
+    static func run(source: Any, window: NSWindow,
+                    operation: @escaping @Sendable () async throws -> RepositoryMutationResult) async -> Result<RepositoryMutationResult, Error> {
+        let title = GitUICommands.commands(for: source as AnyObject)?.processTitle ?? "Process"
+        let outcome = ProcessDialogResult<Result<RepositoryMutationResult, Error>>()
+        _ = await HostingProcessDialog.runConfigured(title, window, true) { output in
+            do {
+                let result = try await ProcessOutputHistory.presentedOutput.withValue(output) { try await operation() }
+                await outcome.store(.success(result))
+                if case .conflicts = result.outcome { return false }
+                return true
+            } catch {
+                await outcome.store(.failure(error))
+                if case GitError.commandFailed = error { return false }
+                throw error
+            }
+        }
+        return await outcome.value ?? .failure(CancellationError())
+    }
+}
+
 @MainActor
 private final class HostingProcessViewController: NSViewController, NSWindowDelegate {
     var onClose: ((Bool) -> Void)?
@@ -296,6 +431,7 @@ private final class HostingProcessViewController: NSViewController, NSWindowDele
     private let progress = NSProgressIndicator()
     private let status = NSTextField(labelWithString: "Running…")
     private let outputView = NSTextView()
+    private lazy var output = ProcessOutputWriter(textView: outputView)
     private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
     private let abortButton = NSButton(title: "Abort", target: nil, action: nil)
     private let closeButton = NSButton(title: "OK", target: nil, action: nil)
@@ -303,7 +439,9 @@ private final class HostingProcessViewController: NSViewController, NSWindowDele
     private var task: Task<Void, Never>?
     private var succeeded = false
     private var didClose = false
-    init(useDialogSettings: Bool, operation: @escaping HostingProcessDialog.Operation) { self.useDialogSettings = useDialogSettings; self.operation = operation; super.init(nibName: nil, bundle: nil) }
+    private let closesWhenFinished: Bool
+    private let gate: ProcessWindowGate?
+    init(useDialogSettings: Bool, closesWhenFinished: Bool = false, gate: ProcessWindowGate? = nil, operation: @escaping HostingProcessDialog.Operation) { self.gate = gate; self.useDialogSettings = useDialogSettings; self.closesWhenFinished = closesWhenFinished; self.operation = operation; super.init(nibName: nil, bundle: nil) }
     required init?(coder: NSCoder) { nil }
     override func loadView() {
         let root = NSView()
@@ -345,7 +483,7 @@ private final class HostingProcessViewController: NSViewController, NSWindowDele
                         try await operation { [weak self] event in
                             Task { @MainActor in
                                 self?.processInput.observeOutput(event.text)
-                                self?.append(event.text, error: event.stream == .standardError)
+                                self?.append(event.text, error: false)
                             }
                         }
                     }
@@ -356,13 +494,10 @@ private final class HostingProcessViewController: NSViewController, NSWindowDele
             processInput.finish()
             progress.stopAnimation(nil); progress.isHidden = true; abortButton.isEnabled = false; closeButton.isEnabled = true; task = nil
             view.window?.makeFirstResponder(closeButton)
-            if succeeded, useDialogSettings, keepOpen.state == .off { finish() }
+            if closesWhenFinished || gate?.isOpen == false || (succeeded && useDialogSettings && keepOpen.state == .off) { finish() }
         }
     }
-    private func append(_ text: String, error: Bool) {
-        outputView.textStorage?.append(NSAttributedString(string: text, attributes: [.font: outputView.font as Any, .foregroundColor: error ? NSColor.systemRed : NSColor.textColor]))
-        outputView.scrollToEndOfDocument(nil)
-    }
+    private func append(_ text: String, error: Bool) { output.write(text, color: error ? .systemRed : .textColor) }
     @objc private func keepOpenChanged() {
         var preferences = AppSettingsStore.shared.pullPreferences
         preferences.closeProcessOnSuccess = keepOpen.state == .off
@@ -426,7 +561,7 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
 
     init(context: GitHubHostingContext) {
         self.context = context
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 754, height: 560),
+        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 754, height: 560),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "View Pull Requests"; window.minSize = NSSize(width: 640, height: 420); window.isReleasedWhenClosed = false
         super.init(window: window); window.delegate = self; window.setFrameAutosaveName("RepositoryHosting.PullRequests")
@@ -553,8 +688,8 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let column = tableColumn?.identifier.rawValue
-        if tableView === files { return patch.map { label($0.files[row].path) } }
-        if loading { return label(column == "heading" ? " : LOADING : " : "") }
+        if tableView === files { return patch.map { TableLabel(labelWithString: $0.files[row].path) } }
+        if loading { return TableLabel(labelWithString: column == "heading" ? " : LOADING : " : "") }
         let entry = pullRequests[row]
         let text: String
         switch column {
@@ -564,7 +699,7 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
         case "branch": text = entry.fetchBranch
         default: text = entry.title
         }
-        let field = label(text); field.lineBreakMode = .byTruncatingTail; return field
+        let field = TableLabel(labelWithString: text); field.lineBreakMode = .byTruncatingTail; return field
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
         guard let table = notification.object as? NSTableView else { return }
@@ -734,7 +869,7 @@ final class CreateHostedPullRequestWindowController: NSWindowController, NSWindo
 
     init(context: GitHubHostingContext, chooseRemote: String? = nil) {
         self.context = context; self.chooseRemote = chooseRemote
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 546, height: 380),
+        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 546, height: 380),
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Create Pull Request"; window.minSize = NSSize(width: 480, height: 340); window.isReleasedWhenClosed = false
         super.init(window: window); window.delegate = self; window.setFrameAutosaveName("RepositoryHosting.CreatePullRequest")
@@ -744,6 +879,7 @@ final class CreateHostedPullRequestWindowController: NSWindowController, NSWindo
         titleField.identifier = .init("pullRequest.title")
         body.identifier = .init("pullRequest.body")
         let grid = NSGridView(views: [[label("Target repository:"), targetRepository], [label("Your branch:"), yourBranch], [label("Target branch:"), targetBranch]])
+        grid.yPlacement = .center
         grid.column(at: 0).xPlacement = .trailing
         let data = NSStackView(views: [label("Title:"), titleField, label("Body:"), scrolled(body)])
         data.orientation = .vertical; data.alignment = .width
@@ -928,6 +1064,7 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
             [label("Create directory:"), createDirectory, NSGridCell.emptyContentView, NSGridCell.emptyContentView],
             [label("Add upstream remote as:"), upstreamRemote, NSGridCell.emptyContentView, NSGridCell.emptyContentView],
             [label("Limit Depth:"), depth, NSGridCell.emptyContentView, NSGridCell.emptyContentView]])
+        setup.yPlacement = .center
         depth.widthAnchor.constraint(equalToConstant: 100).isActive = true
         let setupStack = NSStackView(views: [setup, cloneInfo]); setupStack.orientation = .vertical; setupStack.alignment = .leading
         setupStack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 8, right: 8)
@@ -1135,15 +1272,15 @@ final class ForkAndCloneWindowController: NSWindowController, NSWindowDelegate, 
         let column = tableColumn?.identifier.rawValue
         let isMine = tableView === myRepositoriesTable
         if (isMine && myLoading) || (!isMine && searching) {
-            return label(column == "name" ? (isMine ? " : LOADING : " : " : SEARCHING : ") : "")
+            return TableLabel(labelWithString: column == "name" ? (isMine ? " : LOADING : " : " : SEARCHING : ") : "")
         }
         let repository = isMine ? myRepositories[row] : searchResults[row]
         switch column {
-        case "name": return label(repository.name)
-        case "owner": return label(repository.owner.login)
-        case "fork": return label(repository.fork ? "Yes" : "No")
-        case "forks": return label(String(repository.forks_count ?? 0))
-        default: return label(repository.private ? "Yes" : "No")
+        case "name": return TableLabel(labelWithString: repository.name)
+        case "owner": return TableLabel(labelWithString: repository.owner.login)
+        case "fork": return TableLabel(labelWithString: repository.fork ? "Yes" : "No")
+        case "forks": return TableLabel(labelWithString: String(repository.forks_count ?? 0))
+        default: return TableLabel(labelWithString: repository.private ? "Yes" : "No")
         }
     }
 }

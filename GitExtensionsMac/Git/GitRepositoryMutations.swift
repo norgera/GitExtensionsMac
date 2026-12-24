@@ -360,6 +360,8 @@ package struct RepositoryRebasePatch: Hashable, Sendable {
     package let author: String
     package let date: String
     package let status: RepositoryRebasePatchStatus
+    package var committedAt: Date?
+    package var file: URL?
 }
 
 package struct RepositoryRebaseState: Hashable, Sendable {
@@ -387,6 +389,17 @@ package struct RepositoryRebaseState: Hashable, Sendable {
         self.patches = patches
         self.canEditTodo = canEditTodo
         self.hasAutoStash = hasAutoStash
+    }
+}
+
+package enum GitVersionFeatures {
+    package static func supportsUpdateRefs(_ version: String) -> Bool {
+        let components = version.split(whereSeparator: { !($0.isNumber || $0 == ".") })
+            .first(where: { $0.contains(".") })?
+            .split(separator: ".")
+            .compactMap { Int($0) } ?? []
+        guard components.count >= 2 else { return false }
+        return components[0] > 2 || (components[0] == 2 && components[1] >= 38)
     }
 }
 
@@ -525,11 +538,13 @@ package struct RepositoryMutationResult: Sendable {
     package let selectedCommitID: RevisionID?
     package let outcome: RepositoryMutationOutcome
     package let message: String
+    package let createdStash: Bool
 
-    package init(selectedCommitID: RevisionID?, outcome: RepositoryMutationOutcome, message: String) {
+    package init(selectedCommitID: RevisionID?, outcome: RepositoryMutationOutcome, message: String, createdStash: Bool = false) {
         self.selectedCommitID = selectedCommitID
         self.outcome = outcome
         self.message = message
+        self.createdStash = createdStash
     }
 }
 
@@ -788,11 +803,10 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         var shouldReapplyStash = false
 
         if case .stash(let includeUntracked, let reapply) = request.localChanges, before.isDirty {
-            var stashArguments = ["stash", "push"]
-            if includeUntracked { stashArguments.append("--include-untracked") }
-            stashArguments += ["--message", "GitExtensionsMac automatic checkout stash"]
-            _ = try await checkedMutation(stashArguments, in: repository)
-            createdStash = true
+            let revision = ["rev-parse", "--verify", "--quiet", "refs/stash"]
+            let previousStash = try await rawRead(revision, in: repository).standardOutputString
+            _ = try await checkedMutation(["stash", "save"] + (includeUntracked ? ["-u"] : []), in: repository)
+            createdStash = try await rawRead(revision, in: repository).standardOutputString != previousStash
             shouldReapplyStash = reapply
         }
 
@@ -828,7 +842,8 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         return RepositoryMutationResult(
             selectedCommitID: selectedID.map(RevisionID.object),
             outcome: outcome,
-            message: message
+            message: message,
+            createdStash: createdStash
         )
     }
 
@@ -847,7 +862,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
                 applicablePaths.append(path)
                 continue
             }
-            let tracked = try await rawMutation(["ls-files", "--error-unmatch", "--", path], in: repository)
+            let tracked = try await rawRead(["ls-files", "--error-unmatch", "--", path], in: repository)
             if tracked.succeeded { applicablePaths.append(path) }
         }
         guard !applicablePaths.isEmpty else { throw RepositoryMutationError.noPaths }
@@ -997,7 +1012,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
                 messageLoadError = error.localizedDescription
             }
         } else if !isMerge {
-            let configured = try await rawMutation(["config", "--get", "commit.template"], in: repository)
+            let configured = try await rawRead(["config", "--get", "commit.template"], in: repository)
             if configured.succeeded {
                 let configuredPath = configured.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !configuredPath.isEmpty {
@@ -1018,8 +1033,8 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             }
         }
 
-        async let nameResult = rawMutation(["config", "--get", "user.name"], in: repository)
-        async let emailResult = rawMutation(["config", "--get", "user.email"], in: repository)
+        async let nameResult = rawRead(["config", "--get", "user.name"], in: repository)
+        async let emailResult = rawRead(["config", "--get", "user.email"], in: repository)
         let name = try await nameResult.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
         let email = try await emailResult.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
         let committer = name.isEmpty && email.isEmpty ? "Not configured" : "\(name) <\(email)>"
@@ -1028,7 +1043,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         if showOnlyMyMessages, !name.isEmpty, !email.isEmpty {
             logArguments += ["--author=^\(NSRegularExpression.escapedPattern(for: name)) <\(NSRegularExpression.escapedPattern(for: email))>$"]
         }
-        let log = try await rawMutation(logArguments, in: repository, logMetadata: true)
+        let log = try await rawRead(logArguments, in: repository, logMetadata: true)
         let messages = log.succeeded
             ? log.standardOutputString.split(separator: "\0", omittingEmptySubsequences: true)
                 .map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -1054,9 +1069,9 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
 
     private func branchTracking(_ branch: String?, in repository: ResolvedGitRepository) async -> RepositoryBranchTracking? {
         guard let branch, !branch.isEmpty else { return nil }
-        async let remote = try? rawMutation(["config", "--get", "branch.\(branch).remote"], in: repository)
-        async let merge = try? rawMutation(["config", "--get", "branch.\(branch).merge"], in: repository)
-        async let remotes = try? rawMutation(["remote"], in: repository)
+        async let remote = try? rawRead(["config", "--get", "branch.\(branch).remote"], in: repository)
+        async let merge = try? rawRead(["config", "--get", "branch.\(branch).merge"], in: repository)
+        async let remotes = try? rawRead(["remote"], in: repository)
         let trackingRemote = await remote.map { $0.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         let mergeRef = await merge.map { $0.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
         let mergeWith = mergeRef.replacingOccurrences(of: "refs/heads/", with: "")
@@ -1215,7 +1230,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
 
     package func createStash(_ request: RepositoryStashCreateRequest) async throws -> RepositoryMutationResult {
         let repository = try mutationRepository()
-        let beforeRef = try await rawMutation(["rev-parse", "--verify", "--quiet", "refs/stash"], in: repository)
+        let beforeRef = try await rawRead(["rev-parse", "--verify", "--quiet", "refs/stash"], in: repository)
             .standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var seenPaths = Set<String>()
@@ -1254,7 +1269,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             throw commandError(from: command)
         }
 
-        let afterRef = try await rawMutation(["rev-parse", "--verify", "--quiet", "refs/stash"], in: repository)
+        let afterRef = try await rawRead(["rev-parse", "--verify", "--quiet", "refs/stash"], in: repository)
             .standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
         let created = !afterRef.isEmpty && afterRef != beforeRef
         return RepositoryMutationResult(
@@ -1287,7 +1302,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         let repository = try mutationRepository()
         if let stash { try await validate(stash: stash, repository: repository) }
         if stash == nil {
-            let exists = try await rawMutation(["rev-parse", "--verify", "--quiet", "refs/stash"], in: repository)
+            let exists = try await rawRead(["rev-parse", "--verify", "--quiet", "refs/stash"], in: repository)
             guard exists.succeeded else { throw RepositoryMutationError.noStashes }
         }
         var arguments = ["stash", "pop"]
@@ -1554,22 +1569,22 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
 
     package func loadMergeTools() async throws -> [String] {
         let repository = try mutationRepository()
-        let selected = try await conflictRead(["config", "--get", "merge.tool"], in: repository)
-        let result = try await conflictRead(["mergetool", "--tool-help"], in: repository)
+        let selected = try await rawRead(["config", "--get", "merge.tool"], in: repository)
+        let result = try await rawRead(["mergetool", "--tool-help"], in: repository)
         return MergeToolInvocation.availableTools(output: result.standardOutputString, defaultTool: selected.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     package func loadMergeToolConfiguration() async throws -> RepositoryMergeToolConfiguration? {
         let repository = try mutationRepository()
-        let gui = try await conflictRead(["config", "--get", "merge.guitool"], in: repository)
+        let gui = try await rawRead(["config", "--get", "merge.guitool"], in: repository)
         let guiName = gui.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let standard = try await conflictRead(["config", "--get", "merge.tool"], in: repository)
+        let standard = try await rawRead(["config", "--get", "merge.tool"], in: repository)
         let standardName = standard.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
         let usesGUISetting = gui.succeeded && !guiName.isEmpty
         let selectedName = usesGUISetting ? guiName : standardName
         guard !selectedName.isEmpty else { return nil }
 
-        let configured = try await conflictRead(
+        let configured = try await rawRead(
             ["config", "--name-only", "--get-regexp", #"^mergetool\..*\.(cmd|path)$"#],
             in: repository
         )
@@ -1579,12 +1594,12 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             return String(components[1])
         })
         names.insert(selectedName)
-        let trust = try await conflictRead(
+        let trust = try await rawRead(
             ["config", "--bool", "--get", "mergetool.\(selectedName).trustExitCode"],
             in: repository
         )
         func value(_ key: String) async throws -> String? {
-            let result = try await conflictRead(["config", "--get", "mergetool.\(selectedName).\(key)"], in: repository)
+            let result = try await rawRead(["config", "--get", "mergetool.\(selectedName).\(key)"], in: repository)
             let text = result.standardOutputString.trimmingCharacters(in: .newlines)
             return result.succeeded && !text.isEmpty ? text : nil
         }
@@ -1624,7 +1639,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             guard conflict?.version(for: side) != nil else {
                 return FileManager.default.fileExists(atPath: target.path) ? target : nil
             }
-            let result = try await conflictRead(["checkout-index", "--temp", "--stage=\(side.rawValue)", "--", path], in: repository)
+            let result = try await rawRead(["checkout-index", "--temp", "--stage=\(side.rawValue)", "--", path], in: repository)
             let temporary = result.standardOutputString.split(separator: "\t", maxSplits: 1).first.map(String.init) ?? ""
             let available = URL(fileURLWithPath: ConflictPartFileName.available(target.path) { FileManager.default.fileExists(atPath: $0) })
             if !temporary.isEmpty {
@@ -1641,7 +1656,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
 
     package func isBinaryConflictFile(path: String) async -> Bool {
         guard let repository = try? mutationRepository() else { return ConflictBinaryDetection.isBinary(path: path, checkAttrOutput: nil) }
-        let result = try? await conflictRead(["check-attr", "-z", "diff", "text", "crlf", "eol", "--", path], in: repository)
+        let result = try? await rawRead(["check-attr", "-z", "diff", "text", "crlf", "eol", "--", path], in: repository)
         return ConflictBinaryDetection.isBinary(path: path, checkAttrOutput: result?.succeeded == true ? result?.standardOutputString : nil)
     }
 
@@ -1655,7 +1670,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
     package func loadInteractiveRebasePlan(upstream: String) async throws -> [RepositoryRebaseTodoItem] {
         let repository = try mutationRepository()
         let resolvedUpstream = try await validateRevision(upstream, repository: repository)
-        let output = try await checkedMutation([
+        let output = try await checkedRead([
             "log", "--reverse", "--topo-order", "--no-merges",
             "--format=%H%x00%s", "\(resolvedUpstream.string)..HEAD"
         ], in: repository, logMetadata: true).standardOutputString
@@ -1726,14 +1741,14 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
     package func loadRebaseConfiguration() async throws -> RepositoryRebaseConfiguration {
         let repository = try mutationRepository()
         let state = try await mutationState(in: repository)
-        async let autoSquashResult = rawMutation(["config", "--bool", "--get", "rebase.autosquash"], in: repository)
-        async let updateRefsResult = rawMutation(["config", "--bool", "--get", "rebase.updateRefs"], in: repository)
-        async let versionResult = rawMutation(["version"], in: repository)
+        async let autoSquashResult = rawRead(["config", "--bool", "--get", "rebase.autosquash"], in: repository)
+        async let updateRefsResult = rawRead(["config", "--bool", "--get", "rebase.updateRefs"], in: repository)
+        async let versionResult = rawRead(["version"], in: repository)
         let (autoSquash, updateRefs, version) = try await (autoSquashResult, updateRefsResult, versionResult)
         return RepositoryRebaseConfiguration(
             autoSquash: configuredBoolean(autoSquash),
             updateRefs: configuredBoolean(updateRefs),
-            supportsUpdateRefs: gitVersionSupportsUpdateRefs(version.standardOutputString),
+            supportsUpdateRefs: GitVersionFeatures.supportsUpdateRefs(version.standardOutputString),
             isDirty: state.isDirty
         )
     }
@@ -1788,24 +1803,23 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             patches.append(RepositoryRebasePatch(action: "pick", revisionToken: stopped, subject: "", author: "", date: "", status: .applying))
         }
         for index in patches.indices {
-            let metadata = try await rawMutation(
-                ["show", "-s", "--format=%an%x00%aI%x00%B", patches[index].revisionToken],
+            let metadata = try await rawRead(
+                ["show", "-s", "--format=%an%x00%ct%x00%B", patches[index].revisionToken],
                 in: repository,
                 logMetadata: true
             )
             guard metadata.succeeded else { continue }
             let fields = metadata.standardOutputString.split(separator: "\0", maxSplits: 2, omittingEmptySubsequences: false)
             guard fields.count == 3 else { continue }
-            let subject = patches[index].subject.isEmpty
-                ? String(fields[2]).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
-                : patches[index].subject
+            let message = String(fields[2]).trimmingCharacters(in: .whitespacesAndNewlines)
             patches[index] = RepositoryRebasePatch(
                 action: patches[index].action,
                 revisionToken: patches[index].revisionToken,
-                subject: subject,
+                subject: message.isEmpty ? patches[index].subject : message,
                 author: String(fields[0]),
-                date: String(fields[1]),
-                status: patches[index].status
+                date: "",
+                status: patches[index].status,
+                committedAt: TimeInterval(fields[1]).map(Date.init(timeIntervalSince1970:))
             )
         }
         let recordedBranch = readRebaseFile("head-name", directory: rebaseDirectory)?
@@ -2049,12 +2063,12 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw RepositoryMutationError.invalidBranchName(name)
         }
-        let result = try await rawMutation(["check-ref-format", "--branch", name], in: repository)
+        let result = try await rawRead(["check-ref-format", "--branch", name], in: repository)
         guard result.succeeded else { throw RepositoryMutationError.invalidBranchName(name) }
     }
 
     private func validate(stash: Stash, repository: ResolvedGitRepository) async throws {
-        let result = try await rawMutation(
+        let result = try await rawRead(
             ["rev-parse", "--verify", "--quiet", "\(stash.selector)^{commit}"],
             in: repository
         )
@@ -2069,7 +2083,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         repository: ResolvedGitRepository
     ) async throws {
         for item in items {
-            let resolved = try await rawMutation(
+            let resolved = try await rawRead(
                 ["rev-parse", "--verify", "--quiet", "\(item.commitID.string)^{commit}"],
                 in: repository
             )
@@ -2077,7 +2091,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
                   (try? ObjectID.parse(resolved.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines))) == item.commitID
             else { throw RepositoryMutationError.invalidRevision(item.commitID.string) }
 
-            let parents = try await checkedMutation(["rev-list", "--parents", "-n", "1", item.commitID.string], in: repository)
+            let parents = try await checkedRead(["rev-list", "--parents", "-n", "1", item.commitID.string], in: repository)
                 .standardOutputString.split(whereSeparator: \.isWhitespace)
             let parentCount = max(0, parents.count - 1)
             if parentCount > 1 {
@@ -2185,7 +2199,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
             let date = decodeMIMEHeader(headers["date"] ?? "")
             let subject = decodeMIMEHeader(headers["subject"] ?? "")
             let status: RepositoryRebasePatchStatus = number < next ? .applied : (number == next ? .applying : .pending)
-            return (number, RepositoryRebasePatch(action: "pick", revisionToken: "", subject: subject, author: author, date: date, status: status))
+            return (number, RepositoryRebasePatch(action: "pick", revisionToken: "", subject: subject, author: author, date: date, status: status, file: directory.appendingPathComponent(name)))
         }
         .sorted { $0.0 < $1.0 }
         .map(\.1)
@@ -2254,15 +2268,6 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         return ["true", "yes", "on", "1"].contains(result.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
-    private func gitVersionSupportsUpdateRefs(_ output: String) -> Bool {
-        let components = output.split(whereSeparator: { !($0.isNumber || $0 == ".") })
-            .first(where: { $0.contains(".") })?
-            .split(separator: ".")
-            .compactMap { Int($0) } ?? []
-        guard components.count >= 2 else { return false }
-        return components[0] > 2 || (components[0] == 2 && components[1] >= 38)
-    }
-
     private func rebaseArguments(
         upstream: ObjectID,
         interactive: Bool,
@@ -2313,7 +2318,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         guard !revision.isEmpty, !revision.hasPrefix("$") else {
             throw RepositoryMutationError.invalidRevision(revision)
         }
-        let result = try await rawMutation(
+        let result = try await rawRead(
             ["rev-parse", "--verify", "--quiet", "\(revision)^{commit}"],
             in: repository
         )
@@ -2493,7 +2498,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
     }
 
     private func currentRebaseHead(repository: ResolvedGitRepository) async throws -> ObjectID? {
-        let result = try await rawMutation(["rev-parse", "--verify", "--quiet", "REBASE_HEAD"], in: repository)
+        let result = try await rawRead(["rev-parse", "--verify", "--quiet", "REBASE_HEAD"], in: repository)
         guard result.succeeded else { return nil }
         let value = result.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
         return try ObjectID.parseIfPresent(value)
@@ -2626,7 +2631,7 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
     }
 
     package func commitEncodingName(in repository: ResolvedGitRepository) async -> String {
-        guard let result = try? await rawMutation(["config", "--get", "i18n.commitEncoding"], in: repository),
+        guard let result = try? await rawRead(["config", "--get", "i18n.commitEncoding"], in: repository),
               result.succeeded else { return "UTF-8" }
         let value = result.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? "UTF-8" : value
@@ -2654,9 +2659,9 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
     }
 
     package func mutationState(in repository: ResolvedGitRepository) async throws -> RepositoryMutationState {
-        async let branchResult = checkedMutation(["branch", "--show-current"], in: repository)
-        async let headResult = rawMutation(["rev-parse", "--verify", "HEAD"], in: repository)
-        async let statusResult = checkedMutation(
+        async let branchResult = checkedRead(["branch", "--show-current"], in: repository)
+        async let headResult = rawRead(["rev-parse", "--verify", "HEAD"], in: repository)
+        async let statusResult = checkedRead(
             ["--no-optional-locks", "status", "--porcelain=2", "-z", "--untracked-files=all"],
             in: repository
         )
@@ -2691,22 +2696,25 @@ extension GitRepositoryModule: RepositoryBrowserMutationDataSource, RepositorySt
         )
     }
 
-    package func checkedMutation(_ arguments: [String], in repository: ResolvedGitRepository, logMetadata: Bool = false) async throws -> GitCommandResult {
-        let result = try await rawMutation(arguments, in: repository, logMetadata: logMetadata)
+    package func checkedMutation(_ arguments: [String], in repository: ResolvedGitRepository) async throws -> GitCommandResult {
+        let result = try await rawMutation(arguments, in: repository)
         guard result.succeeded else { throw commandError(from: result) }
         return result
     }
 
-    package func rawMutation(_ arguments: [String], in repository: ResolvedGitRepository, logMetadata: Bool = false) async throws -> GitCommandResult {
-        let command = GitCommand(arguments: arguments, accessesRemote: false, changesRepositoryState: true)
-        return try await git.run(logMetadata ? command.logMetadata() : command, in: repository.rootURL)
+    package func rawMutation(_ arguments: [String], in repository: ResolvedGitRepository) async throws -> GitCommandResult {
+        try await git.run(GitCommand(arguments: arguments, accessesRemote: false, changesRepositoryState: true), in: repository.rootURL)
     }
 
-    private func conflictRead(_ arguments: [String], in repository: ResolvedGitRepository) async throws -> GitCommandResult {
-        try await git.run(
-            GitCommand(arguments: arguments, accessesRemote: false, changesRepositoryState: false),
-            in: repository.rootURL
-        )
+    package func checkedRead(_ arguments: [String], in repository: ResolvedGitRepository, logMetadata: Bool = false) async throws -> GitCommandResult {
+        let result = try await rawRead(arguments, in: repository, logMetadata: logMetadata)
+        guard result.succeeded else { throw commandError(from: result) }
+        return result
+    }
+
+    package func rawRead(_ arguments: [String], in repository: ResolvedGitRepository, logMetadata: Bool = false) async throws -> GitCommandResult {
+        let command = GitCommand(arguments: arguments, accessesRemote: false, changesRepositoryState: false)
+        return try await git.run(logMetadata ? command.logMetadata() : command, in: repository.rootURL)
     }
 
     package func commandError(from result: GitCommandResult) -> GitError {

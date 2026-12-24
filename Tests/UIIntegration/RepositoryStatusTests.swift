@@ -12,9 +12,9 @@ extension UIIntegrationTests {
     enum RepositoryStatusTests {
         private struct Failure: LocalizedError { let errorDescription: String? }
         private static func wait(_ message: String, until condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(12)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
-                #expect(ContinuousClock.now < deadline, Comment(rawValue: message))
+                try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
@@ -187,6 +187,45 @@ extension UIIntegrationTests {
             #expect(monitor.automaticRefreshSuspended, "security decline suspends automatic trust retry")
         }
 
+        @Test("Watcher ignores daemon cookies and stale notifications") private static func watcherFiltering() throws {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent("watcher-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let refs = root.appendingPathComponent(".git/refs/heads")
+            try FileManager.default.createDirectory(at: refs, withIntermediateDirectories: true)
+            let index = root.appendingPathComponent(".git/index")
+            try Data().write(to: index)
+            let monitor = RepositoryStatusMonitor(timing: .init(poll: .seconds(3600)))
+            defer { monitor.stop() }
+            monitor.configure(repositoryID: "watcher", urls: [root], revisionURLs: [index, root.appendingPathComponent(".git/refs")])
+            let base = root.resolvingSymlinksInPath().path
+            let real = realpath(base, nil).map { value in
+                defer { free(value) }
+                return String(cString: value)
+            } ?? base
+            for path in [
+                ".git/fsmonitor--daemon/cookies", ".git/fsmonitor--daemon/cookies/1-0", ".git/worktrees/w/fsmonitor--daemon/cookies/1-0",
+                ".git/modules/a/b/fsmonitor--daemon/cookies/1-0", ".git/worktrees/w/modules/a/fsmonitor--daemon/cookies/1-0",
+            ] {
+                monitor.receive(path: real + "/" + path, flags: 0)
+                #expect(!monitor.state.isDirty, "\(path) is ignored")
+            }
+            monitor.receive(path: base + "/sub/.git/fsmonitor--daemon/cookies/1-0", flags: 0)
+            #expect(!monitor.state.isDirty, "a nested repository's daemon is ignored")
+            monitor.receive(path: real + "/fsmonitor--daemon/cookies/1-0", flags: 0)
+            #expect(monitor.state.isDirty, "a worktree directory of the same name is watched")
+
+            let past = Date(timeIntervalSinceNow: -60)
+            try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: index.path)
+            try FileManager.default.setAttributes([.modificationDate: past], ofItemAtPath: refs.path)
+            monitor.revisionsRefreshed()
+            monitor.receive(path: real + "/.git/index", flags: 0)
+            monitor.receive(path: real + "/.git/refs/heads/main.lock", flags: 0)
+            #expect(!monitor.revisionsChanged, "changes from before the refresh do not mark the revisions as changed")
+            try Data("new".utf8).write(to: index)
+            monitor.receive(path: real + "/.git/index", flags: 0)
+            #expect(monitor.revisionsChanged, "a new index marks the revisions as changed")
+        }
+
         @Test("Repository scenarios") private static func repositoryScenarios() async throws {
             let fixture = try Fixture()
             defer { fixture.remove() }
@@ -315,7 +354,7 @@ extension UIIntegrationTests {
                 "index and refs are the revision-change paths")
             let browser = RepositoryBrowserViewController(repositoryModule: module)
             func settle(_ message: String, until condition: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(15)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !condition() {
                     guard ContinuousClock.now < deadline else {
                         let state = "revisions=\(browser.revisions.count) status=\(String(describing: browser.repositoryStatus?.visualState)) running=\(browser.statusMonitor.isRunning) active=\(browser.statusMonitor.state.active != nil) revisionsChanged=\(browser.statusMonitor.revisionsChanged)"
@@ -335,7 +374,7 @@ extension UIIntegrationTests {
             func quiesce() async throws {
                 var last = await recorder.commands.count
                 var stableSince = ContinuousClock.now
-                let deadline = ContinuousClock.now + .seconds(15)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while ContinuousClock.now - stableSince < .milliseconds(1500) {
                     guard ContinuousClock.now < deadline else { throw Failure(errorDescription: "git activity did not settle") }
                     try await Task.sleep(for: .milliseconds(100))

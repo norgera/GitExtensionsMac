@@ -30,7 +30,7 @@ enum BuiltInPluginKind: CaseIterable {
                 value("Fetch every (seconds) - set to 0 to disable", "0", .number(minimum: 0, maximum: Int(Int32.max))),
                 value("Refresh view after fetch", "false", .boolean), value("Fetch all submodules", "false", .boolean),
                 value("Fetch immediately on repository opening", "false", .boolean),
-                .init(name: "Warning", caption: "Background fetch updates remote refs. Without refreshing, force-with-lease may overwrite remote changes you have not reviewed.", kind: .information)]
+                .init(name: "Warning", caption: "WARNING: be careful when force push with lease having the periodic background fetch enabled but chose not to auto-refresh after each fetch.\n\nYou could lose new commits pushed by others to the remote branch.\n\nBe sure to refresh the revision grid before doing a force push with lease.", kind: .information)]
         case .deleteBranches:
             return [value("Delete obsolete branches older than (days)", "30", .number(minimum: 0, maximum: Int(Int32.max))),
                 value("Branch where all branches should be merged in", "HEAD"),
@@ -38,7 +38,7 @@ enum BuiltInPluginKind: CaseIterable {
                 value("Remote name obsoleted branches should be deleted from", "origin"),
                 value("Use regex to filter branches to delete", "false", .boolean), value("Regex to filter branches to delete", "/(feature|develop)/"),
                 value("Is regex filter case insensitive?", "false", .boolean), value("Search branches that does not match regex", "false", .boolean),
-                value("Delete unmerged branches", "false", .boolean)]
+                value("Delete unmerged branches", "false", .boolean), value("Include agentic session refs", "false", .boolean)]
         case .largeFiles: return [value("Find large files bigger than (Mb)", "1", .decimal(minimum: 0, maximum: Double(Float.greatestFiniteMagnitude)))]
         case .proxy: return [value("Username"), value("Password", "", .password), value("HTTP proxy"), value("HTTP proxy port", "8080")]
         case .statistics:

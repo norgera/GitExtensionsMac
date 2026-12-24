@@ -98,7 +98,7 @@ private struct GitExtensionsMenuCommands: Commands {
     }
 
     private func perform(_ command: BrowserCommand) {
-        BrowserCommandCenter.perform(command)
+        BrowserCommandCenter.performFromMainMenu(command)
     }
 
     @ViewBuilder

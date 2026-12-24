@@ -34,6 +34,11 @@ extension UIIntegrationTests {
                 "-c", "http.extraHeader=Authorization: secret", "fetch", "https://user:secret@example.invalid/repo?token=secret", "--password", "secret",
             ])
             #expect(!redacted.joined().contains("secret"))
+            let fetch = ["-c", "fetch.parallel=0", "-c", "submodule.fetchjobs=0", "fetch", "--progress", "origin"]
+            #expect(CommandLog.redacted(fetch) == fetch, "plain on/off and number settings stay readable")
+            #expect(
+                CommandLog.redacted(["-c", "http.extraheader=1234", "-c", "core.sshCommand=ssh -i private", "--token", "fetch.parallel=0"])
+                    == ["-c", "<redacted>", "-c", "<redacted>", "--token", "<redacted>"], "other settings stay hidden")
             #expect(CommandLog.redacted(["config", "credential.helper", "secret"]) == ["config", "<redacted>", "<redacted>"])
             #expect(CommandLog.redacted(["-chttp.extraHeader=private", "https://user:private@example.invalid/repo"]).allSatisfy { !$0.contains("private") })
             let remote = log.start(GitCommand(arguments: ["fetch", "origin"], accessesRemote: true, changesRepositoryState: true), directory: directory)
@@ -220,9 +225,19 @@ extension UIIntegrationTests {
             #expect(
                 buttons.map(\.title).sorted() == ["Always on top", "Capture call stacks", "Word wrap"],
                 "only the shared source options appear below the log, with no duplicate permanent action footer")
+            let root = window.contentView!
+            let tabs = views.compactMap { $0 as? NSTabView }.first!
+            for size in [NSSize(width: 659, height: 470), NSSize(width: 900, height: 700)] {
+                window.setContentSize(size)
+                root.layoutSubtreeIfNeeded()
+                #expect(tabs.frame.height > size.height - 60, "the log fills the window")
+                let options = buttons.map { $0.convert($0.bounds, to: root) }
+                #expect(options.allSatisfy { $0.maxY < 40 } && options.map(\.minX).min()! < 20, "the options stay at the bottom left")
+                #expect(buttons.allSatisfy { $0.frame.height >= $0.intrinsicContentSize.height }, "no option is cut off")
+            }
             let table = views.compactMap { $0 as? NSTableView }.first!
             #expect(
-                table.menu!.items.map(\.title) == ["Save to file…", "Copy full command line", "Clear"],
+                table.menu!.items.map(\.title) == ["Save to file", "Copy full command line", "Clear"],
                 "all actions remain reachable in source context-menu order")
             #expect(
                 table.menu!.items.map(\.keyEquivalent) == ["s", "c", "l"] && table.menu!.items.allSatisfy { $0.keyEquivalentModifierMask == .command },

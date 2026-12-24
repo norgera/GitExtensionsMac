@@ -28,13 +28,20 @@ extension UIIntegrationTests {
                 let start = edge(name)
                 let target = table.columnResizeIndex(at: NSPoint(x: start.x - 2, y: start.y))
                 #expect(target == index(name), "columns: \(name) right boundary starts an in-row resize within the hot zone")
+                let left = table.rect(ofColumn: index(name)).minX
+                let limits = (column(name).minWidth - column(name).width)...(column(name).maxWidth - column(name).width)
                 table.trackColumnResize(target!, from: start) { handler in
-                    for (step, type) in [(0.5, NSEvent.EventType.leftMouseDragged), (1.0, .leftMouseUp)] {
+                    for (step, type) in [(0.25, NSEvent.EventType.leftMouseDragged), (0.5, .leftMouseDragged), (0.75, .leftMouseDragged), (1.0, .leftMouseUp)] {
                         let point = table.convert(NSPoint(x: start.x + delta * step, y: start.y), to: nil)
                         let event = NSEvent.mouseEvent(
                             with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                             context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
-                        if !handler(event) { break }
+                        let more = handler(event)
+                        let expected = start.x + min(max(delta * step, limits.lowerBound), limits.upperBound)
+                        #expect(
+                            abs(edge(name).x - expected) < 1 && abs(table.rect(ofColumn: index(name)).minX - left) < 1,
+                            "columns: the \(name) boundary follows the pointer while its left edge stays put")
+                        if !more { break }
                     }
                 }
             }
@@ -54,31 +61,63 @@ extension UIIntegrationTests {
             let filled = total()
             drag("Author Name", by: -40)
             #expect(
-                column("Author Name").width == author - 40 && column("Message").width == message + 40 && column("Commit ID").width == commit
-                    && abs(total() - filled) < 1,
-                "columns: resizing a column changes only that column while Message fills the remaining width")
-            drag("Commit ID", by: 30)
-            #expect(column("Commit ID").width == commit + 30 && column("Message").width == message + 10, "columns: the last column's right boundary is resizable")
+                column("Author Name").width == author - 40 && column("Message").width == message && column("Commit ID").width == commit + 40,
+                "columns: resizing keeps Message fixed and the last resizable column absorbs the change")
             drag("Message", by: -30)
             #expect(
-                column("Message").width == message - 20 && column("Commit ID").width == commit + 30 && grid.isMessageWidthPinned,
-                "columns: a resized Message keeps the user's width")
-            drag("Date", by: 2_000)
+                column("Message").width == message - 30 && column("Commit ID").width == commit + 70 && abs(total() - filled) < 1,
+                "columns: the last resizable column absorbs a Message resize")
+            drag("Message", by: 30)
+            drag("Author Name", by: 40)
             #expect(
-                column("Message").width == message - 20 && column("Commit ID").width == commit + 30 && total() > scroll.contentView.bounds.width,
-                "columns: widening past the window keeps every user width and scrolls horizontally")
-            drag("Date", by: -2_000)
-            window.setContentSize(NSSize(width: 300, height: 300))
+                column("Message").width == message && column("Author Name").width == author && column("Commit ID").width == commit,
+                "columns: dragging back restores every width")
+            let start = edge("Message")
+            var held: CGFloat = 0
+            table.trackColumnResize(index("Message"), from: start) { handler in
+                for (step, type) in [(0.5, NSEvent.EventType.leftMouseDragged), (1.0, .leftMouseDragged), (1.0, .leftMouseUp)] {
+                    let point = table.convert(NSPoint(x: start.x - (message - column("Message").minWidth) * step, y: start.y), to: nil)
+                    _ = handler(
+                        NSEvent.mouseEvent(
+                            with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!)
+                    held = column("Message").width
+                    #expect(abs(total() - filled) < 1, "columns: dragging Message far left never opens a gap: \(total()) of \(filled)")
+                }
+            }
+            #expect(
+                column("Message").width == held && column("Commit ID").width == column("Commit ID").maxWidth,
+                "columns: Message stays where it was released once Commit ID is at its maximum: \(held) then \(column("Message").width)")
+            drag("Message", by: message - held)
+            #expect(column("Message").width == message && column("Commit ID").width == commit, "columns: dragging back restores the widths")
+            let boundary = edge("Author Name").x
+            drag("Author Name", by: 100)
+            #expect(
+                abs(edge("Author Name").x - boundary - 100) < 1 && column("Commit ID").width == column("Commit ID").minWidth
+                    && column("Message").width == message && grid.isMessageWidthPinned && total() > scroll.contentView.bounds.width,
+                "columns: widening past the last column's minimum scrolls horizontally instead of snapping back on release")
+            window.setContentSize(NSSize(width: 850, height: 300))
             scroll.layoutSubtreeIfNeeded()
             grid.fitMessageColumn()
-            #expect(column("Message").width == message - 20, "columns: a pinned Message keeps its width when the window narrows")
+            #expect(column("Message").width == message, "columns: a pinned Message keeps its width when the window narrows")
             window.setContentSize(NSSize(width: 900, height: 300))
             scroll.layoutSubtreeIfNeeded()
             grid.fitMessageColumn()
-            let shown = table.tableColumns.indices.filter { !table.tableColumns[$0].isHidden }
-            let gap = scroll.contentView.bounds.width - table.rect(ofColumn: shown.last!).maxX - table.rect(ofColumn: shown.first!).minX
-            drag("Message", by: gap - 4)
-            #expect(!grid.isMessageWidthPinned && abs(total() - filled) < 2, "columns: dragging Message back to the edge fills the row again")
+            drag("Author Name", by: -100)
+            #expect(
+                column("Message").width == message && column("Commit ID").width == commit && !grid.isMessageWidthPinned,
+                "columns: narrowing an overflowing row returns to the filled layout")
+            drag("Commit ID", by: 30)
+            #expect(
+                column("Commit ID").width == commit + 30 && column("Message").width == message && grid.isMessageWidthPinned,
+                "columns: the last column's right boundary is resizable")
+            window.setContentSize(NSSize(width: 1000, height: 300))
+            scroll.layoutSubtreeIfNeeded()
+            grid.fitMessageColumn()
+            #expect(column("Message").width > message && !grid.isMessageWidthPinned, "columns: Message fills again once the row fits the window")
+            window.setContentSize(NSSize(width: 900, height: 300))
+            scroll.layoutSubtreeIfNeeded()
+            grid.fitMessageColumn()
             window.setContentSize(NSSize(width: 300, height: 300))
             scroll.layoutSubtreeIfNeeded()
             grid.fitMessageColumn()
@@ -95,12 +134,17 @@ extension UIIntegrationTests {
                 filter.revisionArguments(currentCheckout: head, defaultCommitsLimit: 100, showStashes: true, showGitNotes: false, showSessionRefs: false)
                     == [
                         "--max-count=100", "--exclude=refs/notes/commits", "--exclude=refs/agents/**", "--exclude=refs/sessions/**",
-                        "--exclude=refs/copilot/checkpoints/**", "--all",
+                        "--exclude=refs/*/checkpoints/**", "--exclude=refs/copilot/**", "--exclude=refs/jj/keep/**", "--all",
                     ],
                 "filter: all branches excludes notes/session refs and keeps stashes")
             #expect(
                 filter.revisionArguments(currentCheckout: head, defaultCommitsLimit: 0, showStashes: false, showGitNotes: true, showSessionRefs: true)
                     == ["--exclude=refs/stash", "--all"], "filter: hidden stashes are excluded, notes/session refs included")
+
+            #expect(
+                filter.revisionArguments(
+                    currentCheckout: head, defaultCommitsLimit: 0, showStashes: true, showGitNotes: true, showSessionRefs: false,
+                    sessionRefsFilters: "--exclude=refs/custom/**") == ["--exclude=refs/custom/**", "--all"], "filter: session ref filters are configurable")
 
             filter.showCurrentBranchOnly = true
             #expect(
@@ -131,7 +175,7 @@ extension UIIntegrationTests {
                     == [
                         "--max-count=5", "--no-merges", "--author=Ann", "--regexp-ignore-case", "-Gneedle", "--grep=fix", "--parents",
                         "--first-parent", "--reflog", "--exclude=refs/notes/commits", "--exclude=refs/agents/**", "--exclude=refs/sessions/**",
-                        "--exclude=refs/copilot/checkpoints/**", "--all", "--boundary",
+                        "--exclude=refs/*/checkpoints/**", "--exclude=refs/copilot/**", "--exclude=refs/jj/keep/**", "--all", "--boundary",
                     ],
                 "filter: upstream option order with boundary for message+diff filters")
 
@@ -335,6 +379,24 @@ extension UIIntegrationTests {
                 "context: ref dropdowns are filtered to the clicked ref")
             #expect(menu.entry(id: "revision.selectInLeftPanel.ref.\(other.id)") != nil, "context: one left-panel ref is a direct command")
 
+            let trackedRemote = RevisionReference(id: "refs/remotes/origin/feature", name: "origin/feature", kind: .remoteBranch)
+            let tracking = RevisionReference(
+                id: "refs/heads/feature", name: "feature", kind: .localBranch, trackingRemote: "origin", mergeWith: "feature")
+            let sameName = RevisionReference(id: "refs/tags/origin/feature", name: "origin/feature", kind: .tag)
+            let nested = makeCommit("nested", parents: ["base"], refs: [tracking, trackedRemote, sameName])
+            var nestedContext = RevisionContextMenuContext(focusedCommit: nested, selectedCommits: [nested], history: [nested], currentBranchName: "main")
+            nestedContext.clickedReference = trackedRemote
+            menu = RevisionContextMenuBuilder.build(nestedContext)
+            #expect(
+                menu.entry(id: "revision.branch.merge")?.children.compactMap(\.id) == ["revision.branch.merge.ref.\(tracking.id)"],
+                "context: a clicked tracked remote merges through the branch tracking it")
+            #expect(
+                menu.entry(id: "revision.branch.checkout")?.children.compactMap(\.id) == ["revision.branch.checkout.ref.\(trackedRemote.id)"],
+                "context: checkout offers exactly the clicked ref")
+            #expect(
+                menu.entry(id: "revision.copy.caption.tags") == nil && menu.entry(id: "revision.copy.caption.branches") != nil,
+                "context: copy filters by ref, not by name")
+
             let head = RevisionReference(id: "refs/heads/main", name: "main", kind: .currentBranch)
             let current = makeCommit("head", parents: ["base"], refs: [head])
             menu = RevisionContextMenuBuilder.build(.init(focusedCommit: current, selectedCommits: [current], history: [current], currentBranchName: "main"))
@@ -352,6 +414,49 @@ extension UIIntegrationTests {
             #expect(
                 menu.entry(id: "revision.script")?.children.compactMap(\.id) == ["revision.script.run.a"]
                     && ids.firstIndex(of: "revision.script.run.b") == ids.firstIndex(of: "revision.script")! + 1, "context: user script placement")
+        }
+
+        @MainActor
+        @Test("Remote name icons") private static func testRemoteNameIcons() throws {
+            let local = RevisionReference(id: "refs/heads/main", name: "main", kind: .localBranch, trackingRemote: "origin", mergeWith: "main")
+            let nested = RevisionReference(id: "refs/remotes/origin/main", name: "origin/main", kind: .remoteBranch)
+            let separate = RevisionReference(id: "refs/remotes/origin/topic", name: "origin/topic", kind: .remoteBranch)
+            let short = RevisionReference(id: "refs/remotes/f/topic", name: "f/topic", kind: .remoteBranch)
+            let commit = makeCommit("icons", refs: [local, nested, separate, short])
+            func texts(_ configure: (inout RevisionLabelContext) -> Void) -> [String] {
+                let cell = RevisionMessageCellView(frame: NSRect(x: 0, y: 0, width: 900, height: 22))
+                var labels = RevisionLabelContext()
+                configure(&labels)
+                cell.configure(commit: commit, showsTags: true, isRelative: true, labels: labels)
+                return cell.labelTexts
+            }
+            #expect(texts { $0.remoteNames = ["origin"] } == ["main", "☁", "f/topic", "☁topic"], "icon: a single remote is identified by its colour")
+            #expect(
+                texts { $0.remoteNames = ["origin", "f"] } == ["main", "origin", "f/topic", "origin/topic"],
+                "icon: remotes sharing a colour keep their names")
+            #expect(
+                texts {
+                    $0.remoteNames = ["origin", "f"]
+                    $0.remoteColors["origin"] = .systemPurple
+                } == ["main", "☁", "f/topic", "☁topic"], "icon: only used where it is not wider than the name")
+
+            let cell = RevisionMessageCellView(frame: NSRect(x: 0, y: 0, width: 900, height: 22))
+            var labels = RevisionLabelContext()
+            labels.remoteNames = ["origin"]
+            cell.configure(commit: makeCommit("hover", refs: [separate]), showsTags: true, isRelative: true, labels: labels)
+            let window = NSWindow(contentRect: cell.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView?.addSubview(cell)
+            defer { window.close() }
+            #expect(cell.labelTexts == ["☁topic"])
+            let point = cell.convert(NSPoint(x: 30, y: cell.bounds.midY), to: nil)
+            let event = try #require(
+                NSEvent.mouseEvent(
+                    with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 0, pressure: 0))
+            cell.mouseMoved(with: event)
+            cell.display()
+            #expect(cell.labelTexts == ["origin/topic"], "icon: the hovered label shows the full name")
         }
 
         @Test("Copy menu") private static func testCopyMenu() {
@@ -408,6 +513,29 @@ extension UIIntegrationTests {
             let headCommit = all.first { $0.isHEAD }
             #expect(all.first { $0.references.contains { $0.kind == .bisectBad } }?.id == headCommit?.id, "reader: refs/bisect/bad decorates HEAD")
             #expect(all.flatMap(\.references).first { $0.name == "v1" }?.isAnnotated == true, "reader: annotated tag")
+
+            try fixture.git(["update-ref", "refs/bisect/skip-1", "HEAD"], in: url)
+            try fixture.git(["update-ref", "refs/agents/run", "HEAD"], in: url)
+            try fixture.git(["update-ref", "refs/pull/1/head", "HEAD"], in: url)
+            _ = try await module.loadRepositoryState()
+            func headNames(_ configure: (inout RevisionReadOptions) -> Void) async throws -> [String] {
+                let request = try await module.revisionReadRequest()
+                var options = RevisionReadOptions()
+                configure(&options)
+                for try await batch in await request.reader.read(request.context.with(options)) {
+                    if let head = batch.first(where: \.isHEAD) { return RevisionGridPresentation.sortedReferences(head.references).map(\.name) }
+                }
+                return []
+            }
+            #expect(
+                try await headNames { _ in } == ["bisect/bad", "bisect/skip-1", "main", "pull/1/head"],
+                "reader: other refs are labelled except hidden session refs")
+            #expect(
+                try await headNames { $0.showSessionRefs = true } == ["bisect/bad", "bisect/skip-1", "main", "agents/run", "pull/1/head"],
+                "reader: session refs are labelled when shown")
+            #expect(
+                try await read { $0.showGitNotes = true }.contains { $0.references.contains { $0.id == "refs/notes/commits" && $0.name == "notes/commits" } },
+                "reader: the notes commit is labelled when git notes are shown")
 
             let current = try await read { $0.filter.showCurrentBranchOnly = true }
             #expect(!current.contains { $0.subject == "Feature work" }, "reader: current branch only")
@@ -507,6 +635,21 @@ extension UIIntegrationTests {
             _ = try await plain.loadRepositoryState()
             let none = await plain.superprojectInfo(branches: true, remoteBranches: true, tags: true)
             #expect(none == nil, "superproject: none outside a submodule")
+        }
+
+        @MainActor
+        @Test("Reference label outlines") private static func testReferenceLabelOutlines() throws {
+            let frame = NSRect(x: 10, y: 2, width: 60, height: 17)
+            for shape in RevisionMessageCellView.BadgeShape.allCases {
+                let path = RevisionMessageCellView.badgePath(frame: frame, shape: shape, pointWidth: 8)
+                let bounds = path.bounds
+                try #require(abs(bounds.minX - frame.minX) < 0.01 && abs(bounds.maxX - frame.maxX) < 0.01, "the outline spans the whole label: \(shape)")
+                if shape != .pointLeft && shape != .notchLeft {
+                    try #require(path.contains(NSPoint(x: 11, y: frame.midY)), "the left edge encloses the text: \(shape)")
+                    try #require(!path.contains(NSPoint(x: 10.3, y: 2.3)), "the left corners are rounded: \(shape)")
+                    try #require(path.contains(NSPoint(x: 11.5, y: 3.5)), "corners use the upstream 5 pixel arc diameter: \(shape)")
+                }
+            }
         }
 
         @MainActor

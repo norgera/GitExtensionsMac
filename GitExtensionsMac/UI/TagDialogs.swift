@@ -30,11 +30,12 @@ enum TagDialogs {
         let alert = NSAlert()
         alert.messageText = "Create tag"
         alert.alertStyle = .informational
-        alert.addButton(withTitle: "Create")
+        let create = alert.addButton(withTitle: "Create tag")
+        create.image = AppKitFactory.resourceImage("TagCreate", accessibilityDescription: "Create tag")
+        create.imagePosition = .imageLeading
         alert.addButton(withTitle: "Cancel")
 
         let name = NSTextField(string: initial.name)
-        name.placeholderString = "Tag name"
         name.widthAnchor.constraint(equalToConstant: 330).isActive = true
 
         let target = CommitPickerSmallControl(source: source, revisions: revisions, selected: revisions.first { $0.objectID?.string == initial.target })
@@ -55,7 +56,6 @@ enum TagDialogs {
         operation.selectItem(at: initial.operation.rawValue)
 
         let signingKey = NSTextField(string: initial.signingKey)
-        signingKey.placeholderString = "Key ID"
         signingKey.maximumNumberOfLines = 1
         signingKey.formatter = TagSigningKeyFormatter(maximumLength: 16)
         signingKey.widthAnchor.constraint(equalToConstant: 160).isActive = true
@@ -74,7 +74,7 @@ enum TagDialogs {
         messageScroll.heightAnchor.constraint(equalToConstant: 92).isActive = true
 
         let push = NSButton(
-            checkboxWithTitle: remote.map { "Push tag to ‘\($0)’" } ?? "Push tag",
+            checkboxWithTitle: remote.map { "Push tag to '\($0)'" } ?? "Push tag",
             target: nil,
             action: nil
         )
@@ -85,16 +85,15 @@ enum TagDialogs {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 7
-        stack.addArrangedSubview(row("Tag name:", name))
-        stack.addArrangedSubview(row("Tag revision:", target))
-        stack.addArrangedSubview(push)
-        stack.addArrangedSubview(row("Type:", operation))
-        let keyRow = row("Specific Key ID:", signingKey)
-        stack.addArrangedSubview(keyRow)
-        stack.addArrangedSubview(label("Message:"))
-        stack.addArrangedSubview(messageScroll)
+        let keyRow = createRow("Specific Key Id", signingKey)
+        let messageRow = createRow("Message", messageScroll)
+        messageRow.alignment = .top
+        for view in [
+            createRow("Tag name", name), createRow("Create tag at this revision", target), createRow("", push),
+            createRow("", operation), keyRow, messageRow
+        ] { stack.addArrangedSubview(view) }
 
-        let accessory = enclosing(stack, minimumWidth: 455)
+        let accessory = enclosing(stack, minimumWidth: 500)
         alert.accessoryView = accessory
         let coordinator = TagOperationControlCoordinator(
             operation: operation,
@@ -189,6 +188,7 @@ enum TagDialogs {
     }
 
     static func showError(_ error: Error, title: String, window: NSWindow) async {
+        guard !(error is ShownProcessError) else { return }
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = error.localizedDescription
@@ -205,23 +205,23 @@ enum TagDialogs {
         }
     }
 
-    private static func row(_ title: String, _ control: NSView) -> NSView {
+    private static func createRow(_ title: String, _ control: NSView) -> NSStackView {
+        let row = row(title, control, captionWidth: 162)
+        (row.arrangedSubviews.first as? NSTextField)?.alignment = .left
+        return row
+    }
+
+    private static func row(_ title: String, _ control: NSView, captionWidth: CGFloat = 110) -> NSStackView {
         let row = NSStackView()
         row.orientation = .horizontal
         row.alignment = .centerY
         row.spacing = 8
         let caption = NSTextField(labelWithString: title)
         caption.alignment = .right
-        caption.widthAnchor.constraint(equalToConstant: 110).isActive = true
+        caption.widthAnchor.constraint(equalToConstant: captionWidth).isActive = true
         row.addArrangedSubview(caption)
         row.addArrangedSubview(control)
         return row
-    }
-
-    private static func label(_ value: String) -> NSTextField {
-        let label = NSTextField(labelWithString: value)
-        label.font = AppSettingsStore.shared.applicationFont(size: 12)
-        return label
     }
 
     private static func enclosing(_ stack: NSStackView, minimumWidth: CGFloat) -> NSView {

@@ -95,7 +95,7 @@ package enum FileContentDecoder {
 
     package static func hasImageExtension(_ path: String) -> Bool {
         let lower = path.lowercased()
-        return [".png", ".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".bmp", ".ico", ".webp"].contains { lower.hasSuffix($0) }
+        return [".png", ".jpg", ".jpeg", ".gif", ".tif", ".tiff", ".bmp", ".ico", ".webp", ".avif"].contains { lower.hasSuffix($0) }
     }
 
     private static func isImage(_ data: Data, path: String) -> Bool {
@@ -108,6 +108,7 @@ package enum FileContentDecoder {
             || data.starts(with: Array("BM".utf8))
             || data.starts(with: [0x00, 0x00, 0x01, 0x00])
             || (data.count >= 12 && data[0..<4] == Data("RIFF".utf8) && data[8..<12] == Data("WEBP".utf8))
+            || (data.count >= 12 && data[4..<8] == Data("ftyp".utf8) && [Data("avif".utf8), Data("avis".utf8)].contains(data[8..<12]))
     }
 
     private static func isBinary(_ data: Data) -> Bool {

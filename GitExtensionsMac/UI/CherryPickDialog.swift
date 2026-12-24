@@ -35,6 +35,7 @@ enum CherryPickDialog {
 
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 owner.endSheet(panel)
                 continuation.resume(returning: result)
             }
@@ -92,7 +93,7 @@ private final class CherryPickViewController: NSViewController, NSTableViewDataS
         let heading = NSTextField(labelWithString: "Cherry pick this commit:")
 
         let chooseButton = NSButton(
-            image: NSImage(systemSymbolName: "list.bullet.rectangle", accessibilityDescription: "Choose another revision")
+            image: AppKitFactory.resourceImage("SelectRevision", accessibilityDescription: "Choose another revision")
                 ?? NSImage(),
             target: self,
             action: #selector(chooseRevision)

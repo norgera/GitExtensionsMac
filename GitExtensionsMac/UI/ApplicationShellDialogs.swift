@@ -3,23 +3,6 @@ import GitCommands
 import AppKit
 import UniformTypeIdentifiers
 
-private final class NetworkHelpToggleButton: NSButton {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        if let target, let action {
-            _ = NSApp.sendAction(action, to: target, from: self)
-        }
-    }
-}
-
-enum NetworkOperationKind: String, Sendable {
-    case pull = "Pull"
-    case push = "Push"
-    case fetch = "Fetch"
-}
-
 enum NetworkDialogInitialAction: Sendable, Equatable {
     case merge
     case rebase
@@ -28,23 +11,11 @@ enum NetworkDialogInitialAction: Sendable, Equatable {
     case fetchPruneAll
 }
 
-struct RepositoryNetworkRequest: Hashable, Sendable {
-    let kind: NetworkOperationKind
-    let remote: String
-    let localBranch: String
-    let remoteBranch: String
-    let sourceURL: String?
-    let prune: Bool
-    let tags: Bool
-    let force: Bool
-    let rebase: Bool
-}
-
 @MainActor
 enum ApplicationShellDialogs {
     @discardableResult
-    static func presentSettings(from window: NSWindow, source: (any RepositorySettingsDataSource)? = nil, initialPage: String? = nil, initialScope: DistributedSettingsScope = .effective, pluginPages: [PluginSettingsPageEntry]? = nil, repositoryChanged: @escaping () -> Void = {}) async -> Bool {
-        let controller = SettingsViewController(store: .shared, source: source, initialPage: initialPage, initialScope: initialScope, pluginPages: pluginPages ?? GitUICommands.globalPluginSettingsPages(owner: window), repositoryChanged: repositoryChanged)
+    static func presentSettings(from window: NSWindow, source: (any RepositorySettingsDataSource)? = nil, initialPage: String? = nil, pluginPages: [PluginSettingsPageEntry]? = nil, repositoryChanged: @escaping () -> Void = {}) async -> Bool {
+        let controller = SettingsViewController(store: .shared, source: source, initialPage: initialPage, pluginPages: pluginPages ?? GitUICommands.globalPluginSettingsPages(owner: window), repositoryChanged: repositoryChanged)
         let panel = NSPanel(contentViewController: controller)
         panel.title = "Settings"
         panel.styleMask = [.titled, .closable, .resizable]
@@ -55,584 +26,12 @@ enum ApplicationShellDialogs {
         panel.delegate = controller
         let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
             controller.onClose = { response in
+                controller.onClose = nil
                 window.endSheet(panel, returnCode: response)
             }
             window.beginSheet(panel) { continuation.resume(returning: $0) }
         }
         return response == .OK
-    }
-
-    static func presentNetworkWindow(
-        kind: NetworkOperationKind,
-        initialAction: NetworkDialogInitialAction,
-        context: RepositoryNetworkContext,
-        source: (any RepositoryRemoteManagingDataSource)?,
-        onManageRemotes: @escaping (String?) -> Void,
-        onRepositoryChanged: @escaping () -> Void,
-        onClose: @escaping () -> Void
-    ) -> NSWindowController {
-        let controller = NetworkDialogViewController(
-            kind: kind,
-            initialAction: initialAction,
-            context: context,
-            source: source,
-            onManageRemotes: onManageRemotes,
-            onRepositoryChanged: onRepositoryChanged
-        )
-        let window = NSWindow(contentViewController: controller)
-        window.title = "\(kind.rawValue) (\(context.repository.path))"
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: kind == .push ? 760 : 920, height: kind == .push ? 500 : 620))
-        window.minSize = NSSize(width: kind == .push ? 620 : 700, height: kind == .push ? 410 : 510)
-        window.isReleasedWhenClosed = false
-        window.delegate = controller
-        controller.onClose = onClose
-        let windowController = NSWindowController(window: window)
-        windowController.showWindow(nil)
-        window.makeKeyAndOrderFront(nil)
-        return windowController
-    }
-
-    private static func formStack() -> NSStackView {
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        return stack
-    }
-
-    private static func labeled(_ title: String, _ control: NSView, width: CGFloat) -> NSView {
-        control.translatesAutoresizingMaskIntoConstraints = false
-        control.widthAnchor.constraint(equalToConstant: width).isActive = true
-        let label = NSTextField(labelWithString: title)
-        label.alignment = .right
-        label.widthAnchor.constraint(equalToConstant: 120).isActive = true
-        let row = NSStackView(views: [label, control])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        return row
-    }
-
-    private static func checkBox(_ title: String, _ value: Bool) -> NSButton {
-        let button = NSButton(checkboxWithTitle: title, target: nil, action: nil)
-        button.state = value ? .on : .off
-        return button
-    }
-
-    private static func accessory(for stack: NSStackView, width: CGFloat) -> NSView {
-        let view = NSView()
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: view.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            view.widthAnchor.constraint(greaterThanOrEqualToConstant: width)
-        ])
-        return view
-    }
-
-    private static func begin(_ alert: NSAlert, for window: NSWindow) async -> NSApplication.ModalResponse {
-        await withCheckedContinuation { continuation in
-            alert.beginSheetModal(for: window) { continuation.resume(returning: $0) }
-        }
-    }
-}
-
-@MainActor
-private final class NetworkDialogViewController: NSViewController, NSWindowDelegate {
-    var onClose: (() -> Void)?
-    private let kind: NetworkOperationKind
-    private let initialAction: NetworkDialogInitialAction
-    private var context: RepositoryNetworkContext
-    private let source: (any RepositoryRemoteManagingDataSource)?
-    private let onManageRemotes: (String?) -> Void
-    private let onRepositoryChanged: () -> Void
-    private var didClose = false
-    private var remoteBranchTask: Task<Void, Never>?
-    private var remotePopUp: NSPopUpButton?
-    private var remoteURLField: NSTextField?
-    private var localBranchField: NSTextField?
-    private var branchPopUp: NSPopUpButton?
-    private var reachableTagsButton: NSButton?
-    private var allTagsButton: NSButton?
-    private var pruneButton: NSButton?
-    private var pruneTagsButton: NSButton?
-    private var executeButton: NSButton?
-    private let helpImageView = PullHelpImageView()
-    private let helpNotice = NSTextField(labelWithString: "Hover to see scenario when fast forward is possible.")
-    private let helpToggle = NetworkHelpToggleButton()
-    private var helpWidthConstraint: NSLayoutConstraint?
-    private var isHelpExpanded = true
-    private let mergeMode = NSButton(radioButtonWithTitle: "Merge remote branch into current branch", target: nil, action: nil)
-    private let rebaseMode = NSButton(radioButtonWithTitle: "Rebase current branch on top of remote branch, creates linear history (use with caution)", target: nil, action: nil)
-    private let fetchMode = NSButton(radioButtonWithTitle: "Do not merge, only fetch remote changes", target: nil, action: nil)
-
-    init(
-        kind: NetworkOperationKind,
-        initialAction: NetworkDialogInitialAction,
-        context: RepositoryNetworkContext,
-        source: (any RepositoryRemoteManagingDataSource)?,
-        onManageRemotes: @escaping (String?) -> Void,
-        onRepositoryChanged: @escaping () -> Void
-    ) {
-        self.kind = kind
-        self.initialAction = initialAction
-        self.context = context
-        self.source = source
-        self.onManageRemotes = onManageRemotes
-        self.onRepositoryChanged = onRepositoryChanged
-        super.init(nibName: nil, bundle: nil)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func loadView() {
-        let root = NSView()
-        let help = makeHelpPanel()
-        help.translatesAutoresizingMaskIntoConstraints = false
-
-        let form = kind == .push ? makePushForm() : makePullFetchForm()
-        form.translatesAutoresizingMaskIntoConstraints = false
-        let document = TopAlignedDocumentView()
-        document.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(form)
-        let scroll = NSScrollView()
-        scroll.documentView = document
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-            form.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            form.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            form.topAnchor.constraint(equalTo: document.topAnchor),
-            form.bottomAnchor.constraint(equalTo: document.bottomAnchor)
-        ])
-
-        let separator = NSBox()
-        separator.boxType = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        let footer = makeFooter()
-        footer.translatesAutoresizingMaskIntoConstraints = false
-
-        root.addSubview(help)
-        root.addSubview(scroll)
-        root.addSubview(separator)
-        root.addSubview(footer)
-        let helpWidth = help.widthAnchor.constraint(equalToConstant: kind == .push ? 230 : 307)
-        helpWidthConstraint = helpWidth
-        NSLayoutConstraint.activate([
-            help.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            help.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            help.bottomAnchor.constraint(equalTo: separator.topAnchor, constant: -10),
-            helpWidth,
-            scroll.leadingAnchor.constraint(equalTo: help.trailingAnchor, constant: 14),
-            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            scroll.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            scroll.bottomAnchor.constraint(equalTo: separator.topAnchor, constant: -8),
-            separator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            separator.bottomAnchor.constraint(equalTo: footer.topAnchor),
-            footer.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            footer.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -14),
-            footer.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
-            footer.heightAnchor.constraint(equalToConstant: 42)
-        ])
-        view = root
-        if kind == .push {
-            updateHelpImage()
-            return
-        }
-        let initialButton: NSButton = switch initialAction {
-        case .rebase: rebaseMode
-        case .fetch, .fetchAll, .fetchPruneAll: fetchMode
-        case .merge: remotePopUp?.titleOfSelectedItem == "[ All ]" ? fetchMode : mergeMode
-        }
-        changePullMode(initialButton)
-        if initialAction == .fetchPruneAll { pruneButton?.state = .on }
-        loadAdvertisedRemoteBranches()
-    }
-
-    private func makeHelpPanel() -> NSView {
-        let panel = NSView()
-        helpToggle.isBordered = false
-        helpToggle.target = self
-        helpToggle.action = #selector(toggleHelp)
-        helpToggle.alignment = .left
-        helpToggle.setButtonType(.momentaryPushIn)
-        updateHelpToggleTitle()
-
-        helpNotice.font = AppSettingsStore.shared.applicationFont(size: 12)
-        helpNotice.lineBreakMode = .byTruncatingTail
-        helpImageView.imageScaling = .scaleProportionallyUpOrDown
-        helpImageView.imageAlignment = .alignTopLeft
-        helpImageView.translatesAutoresizingMaskIntoConstraints = false
-        let imageWidth: CGFloat = kind == .push ? 230 : 307
-        NSLayoutConstraint.activate([
-            helpImageView.widthAnchor.constraint(equalToConstant: imageWidth),
-            helpImageView.heightAnchor.constraint(equalToConstant: imageWidth * 375 / 307)
-        ])
-
-        let stack = NSStackView(views: [helpToggle, helpNotice, helpImageView])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 5
-        stack.setCustomSpacing(10, after: helpNotice)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        panel.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 3),
-            stack.trailingAnchor.constraint(lessThanOrEqualTo: panel.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: panel.topAnchor)
-        ])
-        return panel
-    }
-
-    @objc private func toggleHelp() {
-        isHelpExpanded.toggle()
-        helpImageView.isHidden = !isHelpExpanded
-        helpNotice.isHidden = !isHelpExpanded || helpImageView.alternateImage == nil
-        helpWidthConstraint?.constant = isHelpExpanded ? (kind == .push ? 230 : 307) : 85
-        updateHelpToggleTitle()
-    }
-
-    private func updateHelpToggleTitle() {
-        helpToggle.attributedTitle = NSAttributedString(
-            string: isHelpExpanded ? "Hide help" : "Show help",
-            attributes: [
-                .font: AppSettingsStore.shared.applicationFont(size: 12),
-                .foregroundColor: NSColor.linkColor,
-                .underlineStyle: NSUnderlineStyle.single.rawValue
-            ]
-        )
-    }
-
-    private func makePullFetchForm() -> NSView {
-        let remote = NSPopUpButton()
-        remotePopUp = remote
-        remote.target = self
-        remote.action = #selector(remoteChanged(_:))
-        let initialRemote = initialAction == .fetchAll || initialAction == .fetchPruneAll ? "[ All ]" : preferredRemoteName()
-        populateRemotes(selecting: initialRemote)
-        let url = NSTextField(string: context.remotes.first?.fetchURL ?? "")
-        remoteURLField = url
-        url.isEnabled = false
-        let remoteChoice = NSButton(radioButtonWithTitle: "Remote", target: nil, action: nil)
-        remoteChoice.state = .on
-        let urlChoice = NSButton(radioButtonWithTitle: "URL", target: nil, action: nil)
-        let manage = NSButton(title: "Manage remotes", target: self, action: #selector(manageRemotes))
-        manage.image = AppKitFactory.resourceImage("Remotes", accessibilityDescription: "Manage remotes")
-        manage.imagePosition = .imageLeading
-        manage.isEnabled = source != nil
-        let sourceGrid = NSGridView(views: [
-            [remoteChoice, remote, manage],
-            [urlChoice, url, disabledButton("Browse…")]
-        ])
-        sourceGrid.column(at: 0).width = 90
-        sourceGrid.column(at: 2).width = 140
-        sourceGrid.rowSpacing = 6
-        sourceGrid.columnSpacing = 8
-
-        let currentBranch = context.branches.first(where: \.isCurrent)?.name ?? ""
-        let local = NSTextField(string: currentBranch)
-        localBranchField = local
-        let branches = NSPopUpButton()
-        branchPopUp = branches
-        url.stringValue = context.remotes.first(where: { $0.name == remote.titleOfSelectedItem })?.fetchURL ?? ""
-        populateRemoteBranches()
-        let branchGrid = NSGridView(views: [
-            [rightLabel("Local branch"), local],
-            [rightLabel("Remote branch"), branches]
-        ])
-        branchGrid.column(at: 0).width = 130
-        branchGrid.rowSpacing = 7
-        branchGrid.columnSpacing = 8
-
-        [mergeMode, rebaseMode, fetchMode].forEach {
-            $0.target = self
-            $0.action = #selector(changePullMode(_:))
-        }
-        mergeMode.image = AppKitFactory.resourceImage("Merge", accessibilityDescription: "Merge")
-        mergeMode.imagePosition = .imageLeading
-        rebaseMode.image = AppKitFactory.resourceImage("Rebase", accessibilityDescription: "Rebase")
-        rebaseMode.imagePosition = .imageLeading
-        if kind == .fetch { fetchMode.state = .on } else { mergeMode.state = .on }
-        let mergeOptions = vertical([mergeMode, rebaseMode, fetchMode], spacing: 6)
-
-        let reachable = NSButton(radioButtonWithTitle: "Follow tagopt, if not specified, fetch tags reachable from remote HEAD", target: nil, action: nil)
-        reachable.state = .on
-        reachableTagsButton = reachable
-        let noTags = NSButton(radioButtonWithTitle: "Fetch no tag", target: nil, action: nil)
-        let allTags = NSButton(radioButtonWithTitle: "Fetch all tags", target: nil, action: nil)
-        allTagsButton = allTags
-        let tagOptions = vertical([reachable, noTags, allTags], spacing: 6)
-
-        let prune = NSButton(checkboxWithTitle: "Prune remote branches", target: nil, action: nil)
-        let pruneTags = NSButton(checkboxWithTitle: "Prune remote branches and tags", target: nil, action: nil)
-        pruneButton = prune
-        pruneTagsButton = pruneTags
-        let stack = vertical([
-            group("Pull from", sourceGrid),
-            group("Branch", branchGrid),
-            group("Merge options", mergeOptions),
-            group("Tag options", tagOptions),
-            prune,
-            pruneTags
-        ], spacing: 9)
-        stack.edgeInsets = NSEdgeInsets(top: 3, left: 3, bottom: 10, right: 10)
-        stack.widthAnchor.constraint(greaterThanOrEqualToConstant: 540).isActive = true
-        return stack
-    }
-
-    private func makePushForm() -> NSView {
-        let remote = NSPopUpButton()
-        remote.addItems(withTitles: context.remotes.map(\.name).isEmpty ? ["origin"] : context.remotes.map(\.name))
-        let currentBranch = context.branches.first(where: \.isCurrent)?.name ?? ""
-        let local = NSTextField(string: currentBranch)
-        let remoteBranch = NSTextField(string: currentBranch)
-        let grid = NSGridView(views: [
-            [rightLabel("Remote"), remote],
-            [rightLabel("Local branch"), local],
-            [rightLabel("Remote branch"), remoteBranch]
-        ])
-        grid.column(at: 0).width = 120
-        grid.rowSpacing = 8
-        grid.columnSpacing = 8
-        let forceLease = NSButton(checkboxWithTitle: "Force with lease", target: nil, action: nil)
-        let force = NSButton(checkboxWithTitle: "Force", target: nil, action: nil)
-        let tags = NSButton(checkboxWithTitle: "Push tags", target: nil, action: nil)
-        let allBranches = NSButton(checkboxWithTitle: "Push all branches", target: nil, action: nil)
-        let stack = vertical([group("Push to", grid), group("Options", vertical([forceLease, force, tags, allBranches], spacing: 7))], spacing: 10)
-        stack.edgeInsets = NSEdgeInsets(top: 3, left: 3, bottom: 10, right: 10)
-        stack.widthAnchor.constraint(greaterThanOrEqualToConstant: 450).isActive = true
-        return stack
-    }
-
-    private func makeFooter() -> NSView {
-        let conflicts = disabledButton("Solve conflicts")
-        let stash = disabledButton("Stash changes")
-        let autoStash = NSButton(checkboxWithTitle: "Auto stash", target: nil, action: nil)
-        let status = NSTextField(labelWithString: "Network execution is not implemented")
-        status.textColor = .secondaryLabelColor
-        status.font = AppSettingsStore.shared.applicationFont(size: 10.5)
-        status.lineBreakMode = .byTruncatingTail
-        status.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let execute = NSButton(title: kind.rawValue, target: nil, action: nil)
-        executeButton = execute
-        execute.image = AppKitFactory.resourceImage(kind == .push ? "Push" : "Pull", accessibilityDescription: kind.rawValue)
-        execute.imagePosition = .imageLeading
-        execute.isEnabled = false
-        execute.toolTip = "The typed network backend is not implemented"
-        execute.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        let stack = NSStackView(views: [conflicts, stash, autoStash, status, execute])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 8
-        return stack
-    }
-
-    @objc private func changePullMode(_ sender: NSButton) {
-        for button in [mergeMode, rebaseMode, fetchMode] {
-            button.state = button === sender ? .on : .off
-        }
-        localBranchField?.isEnabled = sender === fetchMode
-        if sender !== fetchMode {
-            localBranchField?.stringValue = context.branches.first(where: \.isCurrent)?.name ?? ""
-        }
-        let isFetch = sender === fetchMode
-        allTagsButton?.isEnabled = isFetch
-        pruneButton?.isEnabled = isFetch
-        pruneTagsButton?.isEnabled = isFetch
-        if !isFetch, allTagsButton?.state == .on {
-            allTagsButton?.state = .off
-            reachableTagsButton?.state = .on
-        }
-        let effectiveKind: NetworkOperationKind = isFetch ? .fetch : .pull
-        executeButton?.title = effectiveKind.rawValue
-        executeButton?.image = AppKitFactory.resourceImage("Pull", accessibilityDescription: effectiveKind.rawValue)
-        view.window?.title = "\(effectiveKind.rawValue) (\(context.repository.path))"
-        updateHelpImage()
-    }
-
-    private func updateHelpImage() {
-        let name: String
-        let alternateName: String?
-        if kind == .push {
-            name = "HelpPullFetch"
-            alternateName = nil
-        } else if rebaseMode.state == .on {
-            name = "HelpPullRebase"
-            alternateName = nil
-        } else if fetchMode.state == .on {
-            name = "HelpPullFetch"
-            alternateName = nil
-        } else {
-            name = "HelpPullMerge"
-            alternateName = "HelpPullMergeFastForward"
-        }
-        let primary = AppKitFactory.resourceImage(
-            name,
-            accessibilityDescription: "\(kind.rawValue) scenario",
-            size: NSSize(width: 307, height: 375),
-            adaptLightness: true
-        )
-        let alternate = alternateName.flatMap {
-            AppKitFactory.resourceImage(
-                $0,
-                accessibilityDescription: "Fast-forward merge scenario",
-                size: NSSize(width: 307, height: 375),
-                adaptLightness: true
-            )
-        }
-        helpImageView.setImages(primary: primary, alternate: alternate)
-        helpNotice.isHidden = alternate == nil || !isHelpExpanded
-        helpImageView.toolTip = nil
-    }
-
-    private func preferredRemoteName() -> String? {
-        let current = context.branches.first(where: \.isCurrent)?.name
-        let tracking = context.references.first {
-            ($0.kind == .currentBranch || $0.kind == .localBranch) && $0.name == current
-        }?.trackingRemote
-        return tracking ?? context.remotes.first?.name
-    }
-
-    private func populateRemotes(selecting name: String?) {
-        guard let remotePopUp else { return }
-        remotePopUp.removeAllItems()
-        remotePopUp.addItem(withTitle: "[ All ]")
-        remotePopUp.addItems(withTitles: context.remotes.map(\.name))
-        if remotePopUp.numberOfItems == 0 { remotePopUp.addItem(withTitle: "[ All ]") }
-        if let name { remotePopUp.selectItem(withTitle: name) }
-        updateRemoteURL()
-    }
-
-    private func updateRemoteURL() {
-        let name = remotePopUp?.titleOfSelectedItem
-        remoteURLField?.stringValue = context.remotes.first(where: { $0.name == name })?.fetchURL ?? ""
-        let all = name == "[ All ]"
-        mergeMode.isEnabled = !all
-        rebaseMode.isEnabled = !all
-        if all { changePullMode(fetchMode); fetchMode.state = .on }
-        populateRemoteBranches()
-    }
-
-    private func populateRemoteBranches(advertisedNames: [String]? = nil) {
-        guard let branchPopUp else { return }
-        let remoteName = remotePopUp?.titleOfSelectedItem
-        let currentBranch = context.branches.first(where: \.isCurrent)?.name ?? ""
-        let trackedBranch = context.references.first {
-            ($0.kind == .currentBranch || $0.kind == .localBranch) && $0.name == currentBranch && $0.trackingRemote == remoteName
-        }?.mergeWith
-        branchPopUp.removeAllItems()
-        if remoteName == "[ All ]" {
-            branchPopUp.addItem(withTitle: "*")
-        } else if let remote = context.remotes.first(where: { $0.name == remoteName }) {
-            let prefix = remote.name + "/"
-            let cachedNames = remote.branches.map { branch in
-                branch.name.hasPrefix(prefix) ? String(branch.name.dropFirst(prefix.count)) : branch.name
-            }.filter { $0 != "HEAD" }
-            branchPopUp.addItem(withTitle: "")
-            let names = advertisedNames ?? cachedNames
-            branchPopUp.addItems(withTitles: Array(Set(names)).sorted {
-                $0.localizedStandardCompare($1) == .orderedAscending
-            })
-        }
-        if let trackedBranch,
-           branchPopUp.itemTitles.contains(trackedBranch) {
-            branchPopUp.selectItem(withTitle: trackedBranch)
-        } else if branchPopUp.numberOfItems > 0 {
-            branchPopUp.selectItem(at: 0)
-        }
-    }
-
-    private func loadAdvertisedRemoteBranches() {
-        remoteBranchTask?.cancel()
-        guard let source,
-              let remoteName = remotePopUp?.titleOfSelectedItem,
-              remoteName != "[ All ]",
-              !remoteName.isEmpty else {
-            branchPopUp?.toolTip = nil
-            return
-        }
-
-        branchPopUp?.toolTip = "Loading branches from \(remoteName)…"
-        remoteBranchTask = Task { @MainActor [weak self] in
-            do {
-                let names = try await source.loadRemoteBranchNames(named: remoteName)
-                guard !Task.isCancelled,
-                      let self,
-                      self.remotePopUp?.titleOfSelectedItem == remoteName else { return }
-                self.populateRemoteBranches(advertisedNames: names)
-                self.branchPopUp?.toolTip = nil
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled,
-                      let self,
-                      self.remotePopUp?.titleOfSelectedItem == remoteName else { return }
-                self.branchPopUp?.toolTip = "Could not query \(remoteName): \(error.localizedDescription)"
-            }
-        }
-    }
-
-    @objc private func remoteChanged(_ sender: NSPopUpButton) {
-        updateRemoteURL()
-        loadAdvertisedRemoteBranches()
-    }
-
-    @objc private func manageRemotes() {
-        let selectedName = remotePopUp?.titleOfSelectedItem
-        onManageRemotes(selectedName == "[ All ]" ? nil : selectedName)
-    }
-
-    private func group(_ title: String, _ content: NSView) -> NSBox {
-        let box = NSBox()
-        box.title = title
-        box.titlePosition = .atTop
-        box.boxType = .primary
-        content.translatesAutoresizingMaskIntoConstraints = false
-        box.contentView?.addSubview(content)
-        if let holder = box.contentView {
-            NSLayoutConstraint.activate([
-                content.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 10),
-                content.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -10),
-                content.topAnchor.constraint(equalTo: holder.topAnchor, constant: 8),
-                content.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -10)
-            ])
-        }
-        return box
-    }
-
-    private func vertical(_ views: [NSView], spacing: CGFloat) -> NSStackView {
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = spacing
-        return stack
-    }
-
-    private func rightLabel(_ title: String) -> NSTextField {
-        let label = NSTextField(labelWithString: title)
-        label.alignment = .right
-        return label
-    }
-
-    private func disabledButton(_ title: String) -> NSButton {
-        let button = NSButton(title: title, target: nil, action: nil)
-        button.isEnabled = false
-        return button
-    }
-
-    func windowWillClose(_ notification: Notification) { finish() }
-    private func finish() {
-        guard !didClose else { return }
-        didClose = true
-        remoteBranchTask?.cancel()
-        onClose?()
     }
 }
 
@@ -714,48 +113,6 @@ final class TopAlignedDocumentView: NSView {
     override var isFlipped: Bool { true }
 }
 
-private final class PullFetchHelpView: NSView {
-    override var isFlipped: Bool { true }
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        let scale = min(bounds.width / 260, bounds.height / 500)
-        NSGraphicsContext.current?.saveGraphicsState()
-        let transform = NSAffineTransform()
-        transform.translateX(by: (bounds.width - 260 * scale) / 2, yBy: 28)
-        transform.scale(by: scale)
-        transform.concat()
-        let muted = NSColor.secondaryLabelColor
-        let accent = NSColor.systemPink
-        let branch = NSColor.systemIndigo
-        func line(_ points: [NSPoint], color: NSColor, width: CGFloat = 5, dashed: Bool = false) {
-            let path = NSBezierPath()
-            path.lineWidth = width
-            if dashed { path.setLineDash([10, 8], count: 2, phase: 0) }
-            for (index, point) in points.enumerated() { index == 0 ? path.move(to: point) : path.line(to: point) }
-            color.setStroke(); path.stroke()
-        }
-        line([NSPoint(x: 55, y: 25), NSPoint(x: 55, y: 145)], color: accent)
-        line([NSPoint(x: 55, y: 145), NSPoint(x: 55, y: 250)], color: muted, dashed: true)
-        line([NSPoint(x: 55, y: 250), NSPoint(x: 55, y: 410)], color: branch)
-        line([NSPoint(x: 55, y: 330), NSPoint(x: 120, y: 300), NSPoint(x: 120, y: 205)], color: .systemRed)
-        line([NSPoint(x: 205, y: 25), NSPoint(x: 205, y: 410)], color: muted)
-        line([NSPoint(x: 205, y: 330), NSPoint(x: 145, y: 300), NSPoint(x: 145, y: 205)], color: .systemRed)
-        for x in [55.0, 205.0] {
-            for (index, y) in [25.0, 85.0, 205.0, 265.0, 330.0, 410.0].enumerated() {
-                let rect = NSRect(x: x - 13, y: y - 13, width: 26, height: 26)
-                (index < 2 ? accent : branch).setFill()
-                NSBezierPath(ovalIn: rect).fill()
-                let letter = ["f", "e", "d", "c", "b", "a"][index]
-                (letter as NSString).draw(at: NSPoint(x: x - 4, y: y - 9), withAttributes: [.font: NSFont.boldSystemFont(ofSize: 15), .foregroundColor: NSColor.black])
-            }
-        }
-        let arrow = NSBezierPath()
-        arrow.move(to: NSPoint(x: 92, y: 235)); arrow.line(to: NSPoint(x: 165, y: 235)); arrow.line(to: NSPoint(x: 148, y: 220)); arrow.move(to: NSPoint(x: 165, y: 235)); arrow.line(to: NSPoint(x: 148, y: 250))
-        arrow.lineWidth = 9; muted.setStroke(); arrow.stroke()
-        NSGraphicsContext.current?.restoreGraphicsState()
-    }
-}
-
 @MainActor
 final class SettingsNode: NSObject {
     let id: String
@@ -769,7 +126,7 @@ final class SettingsNode: NSObject {
 }
 
 @MainActor
-final class SettingsViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate, NSWindowDelegate {
+final class SettingsViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate, NSWindowDelegate, NSTextViewDelegate {
     weak var panel: NSPanel?
     var onClose: ((NSApplication.ModalResponse) -> Void)?
     var onOpenManual: (URL) -> Void = { NSWorkspace.shared.open($0) }
@@ -780,6 +137,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
 
     static var lastSelectedPage: String?
     private let initialPage: String?
+    private let scriptsStore: ApplicationScriptsStore
     private var checklistTask: Task<Void, Never>?
     private(set) var checklist: [GitSettingsCheck] = []
     private(set) var searchMatches: [String] = []
@@ -805,14 +163,18 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
     private var fileHistoryDraft: RevisionGridPreferences
     private var showRepoCurrentBranchDraft = AppSettingsStore.shared.recentRepositorySettings.showCurrentBranch
     private var confirmUndoLastCommitDraft = !UserDefaults.standard.bool(forKey: GitUICommands.dontConfirmUndoLastCommitKey)
-    private var configPageScopes: [String: GitSettingsScope] = [:]
+    static var configPageScopes: [String: GitSettingsScope] = [:]
     private var configScope: GitSettingsScope {
-        get { configPageScopes[currentCategoryID] ?? (source == nil ? .global : .effective) }
-        set { configPageScopes[currentCategoryID] = newValue }
+        get {
+            if let scope = Self.configPageScopes[currentCategoryID], source != nil || scope != .local { return scope }
+            return source == nil ? .global : .effective
+        }
+        set { Self.configPageScopes[currentCategoryID] = newValue }
     }
     private var configValues: [GitSettingsScope: [String: [String]]] = [:]
     private var configEdits: [GitSettingsScope: [String: String]] = [:]
     private var loadingConfig = false
+    private var supportsUpdateRefs = true
     private(set) var currentCategoryID = ""
     private var saving = false
     private var draft: AppPreferences
@@ -822,10 +184,10 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
     private var blameDraft: BlamePreferences
     private var mergeDraft: MergePreferences
     private var distributedSettings: DistributedSettings?
-    private var distributedPageScopes: [String: DistributedSettingsScope] = [:]
+    static var distributedPageScopes: [String: DistributedSettingsScope] = [:]
     private var distributedScope: DistributedSettingsScope {
-        get { source == nil ? .global : distributedPageScopes[currentCategoryID] ?? .effective }
-        set { distributedPageScopes[currentCategoryID] = newValue }
+        get { source == nil ? .global : Self.distributedPageScopes[currentCategoryID] ?? .effective }
+        set { Self.distributedPageScopes[currentCategoryID] = newValue }
     }
     private var distributedEdits: [DistributedSettingsScope: [String: String]] = [:]
     private var loadingDistributed = false
@@ -838,7 +200,9 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
     private var hotkeyCommand: String?
     private var colorDraft: ApplicationColorPreferences?
     private var buildServerPage: BuildServerSettingsPageController?
-    private var scriptArgumentsHelp: ScriptArgumentsHelpWindow?
+    private var scriptsDraft: [ScriptDefinition]?
+    private var scriptsChanged = false
+    private var selectedScript = 0
     private let pluginPages: [PluginSettingsPageEntry]
     private var pluginEditors: [String: PluginSettingsViewController] = [:]
     private lazy var roots: [SettingsNode] = [
@@ -874,14 +238,15 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
     private var didSetInitialDivider = false
     private var didClose = false
 
-    init(store: AppSettingsStore, source: (any RepositorySettingsDataSource)?, initialPage: String? = nil, initialScope: DistributedSettingsScope = .effective, pluginPages: [PluginSettingsPageEntry] = [], repositoryChanged: @escaping () -> Void) {
+    init(store: AppSettingsStore, scriptsStore: ApplicationScriptsStore = .shared, source: (any RepositorySettingsDataSource)?, initialPage: String? = nil, initialScope: DistributedSettingsScope? = nil, pluginPages: [PluginSettingsPageEntry] = [], repositoryChanged: @escaping () -> Void) {
         self.store = store
         self.source = source
         self.repositoryChanged = repositoryChanged
         self.initialPage = initialPage
+        self.scriptsStore = scriptsStore
         self.pluginPages = pluginPages
         for page in pluginPages { pageKeywords[page.id] = page.plugin.settings.map(\.caption).joined(separator: " ") }
-        distributedPageScopes = [initialPage ?? "detailed": initialScope]
+        if let initialScope { Self.distributedPageScopes[initialPage ?? "detailed"] = initialScope }
         viewerDraft = store.fileViewerPreferences
         viewerRememberDraft = store.fileViewerRemember
         fontDraft = store.fontPreferences
@@ -917,12 +282,12 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
     override func loadView() {
 
         let requestedPage = initialPage ?? Self.lastSelectedPage ?? "application"
-        let sidebarWidth: CGFloat = 230
+        let sidebarWidth: CGFloat = 260
         let contentMinimumWidth = max(600, SettingsSourceHeader.minimumWidth + 36 + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) + 4)
         let paneHeight: CGFloat = 640
         let root = NSView(frame: NSRect(x: 0, y: 0, width: max(1040, 12 + sidebarWidth + 1 + contentMinimumWidth + 12), height: 720))
         let column = NSTableColumn(identifier: .init("Category"))
-        column.width = 225
+        column.width = sidebarWidth - 5
         outlineView.addTableColumn(column)
         outlineView.outlineTableColumn = column
         outlineView.headerView = nil
@@ -978,7 +343,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         settingsSplit.addArrangedSubview(sidebarHolder)
         settingsSplit.addArrangedSubview(contentScroll)
         settingsSplit.translatesAutoresizingMaskIntoConstraints = false
-        sidebarHolder.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
+        sidebarHolder.widthAnchor.constraint(greaterThanOrEqualToConstant: sidebarWidth).isActive = true
         contentScroll.widthAnchor.constraint(greaterThanOrEqualToConstant: contentMinimumWidth).isActive = true
 
         let ok = NSButton(title: "OK", target: self, action: #selector(saveAndClose))
@@ -1066,8 +431,12 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
             icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16), icon.heightAnchor.constraint(equalToConstant: 16),
             label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 4),
+            label.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor),
             label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
+        label.lineBreakMode = .byTruncatingTail
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        label.toolTip = node.title
         return cell
     }
     func outlineViewSelectionDidChange(_ notification: Notification) {
@@ -1374,23 +743,12 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                 toggle("Show output history as tab (otherwise as panel)", value: draft.showOutputHistoryAsTab) { self.draft.showOutputHistoryAsTab = $0 },
                 stepper("Output history depth (0 to disable):", value: draft.outputHistoryDepth, range: 0...10000) { self.draft.outputHistoryDepth = $0 }
             ]))
-            content.addArrangedSubview(settingsGroup("Revision grid", [
-                toggle("Show tags in revision grid", value: tagDraft.showTagsInRevisionGrid) { self.tagDraft.showTagsInRevisionGrid = $0 }
-            ]))
-            content.addArrangedSubview(settingsGroup("Repository tree", RepositoryTreeRoot.allCases.map { root in
-                toggle("Show \(root.title) in repository tree", value: treeDraft.visibleRoots.contains(root)) { visible in
-                    if visible { self.treeDraft.visibleRoots.insert(root) } else { self.treeDraft.visibleRoots.remove(root) }
-                    if root == .tags { self.tagDraft.showTagsInRepositoryTree = visible }
-                    if root == .stashes { self.stashDraft.showStashesInRepositoryTree = visible }
-                }
-            }))
         case "blame":
             content.addArrangedSubview(settingsGroup("Blame settings", [
                 toggle("Ignore whitespace", value: blameDraft.ignoreWhitespace) { self.blameDraft.ignoreWhitespace = $0 },
-                toggle("Detect moved or copied lines within blamed file", value: blameDraft.detectCopyInFile) { self.blameDraft.detectCopyInFile = $0 },
-                toggle("Detect moved or copied lines from all files in same commit", value: blameDraft.detectCopyInAll) { self.blameDraft.detectCopyInAll = $0 }
+                toggle("Detect moved or copied lines within blamed file", value: blameDraft.detectCopyInFile, toolTip: Self.blameWarning) { self.blameDraft.detectCopyInFile = $0 },
+                toggle("Detect moved or copied lines from all files in same commit", value: blameDraft.detectCopyInAll, toolTip: Self.blameWarning) { self.blameDraft.detectCopyInAll = $0 }
             ]))
-            content.addArrangedSubview(note("Move/copy detection could prevent blame from calculating the accurate line number when blaming previous revisions."))
             content.addArrangedSubview(settingsGroup("Display result settings", [
                 toggle("Display author first", value: blameDraft.displayAuthorFirst) { self.blameDraft.displayAuthorFirst = $0 },
                 toggle("Show author", value: blameDraft.showAuthor) { self.blameDraft.showAuthor = $0 },
@@ -1405,6 +763,12 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         case "diff":
             let saveDefaults = CallbackButton(title: "Save current view settings as default", target: nil, action: #selector(CallbackButton.invoke))
             saveDefaults.target = saveDefaults
+            saveDefaults.toolTip = """
+            Saves all current view settings as the default for future sessions.
+            Note: The checkboxes 'Remember the "xyz" preference' only affect the running instance
+            as long as the default has not been saved. These preference values are held in memory
+            and must be explicitly saved to become persistent defaults.
+            """
             saveDefaults.callback = { [weak self] in
                 guard let self else { return }
                 self.store.saveCurrentViewSettingsAsDefault()
@@ -1416,33 +780,24 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                 toggle("Remember the 'Ignore whitespaces' preference", value: viewerRememberDraft.whitespace) { self.viewerRememberDraft.whitespace = $0 },
                 toggle("Remember the 'Show nonprinting characters' preference", value: viewerRememberDraft.nonPrinting) { self.viewerRememberDraft.nonPrinting = $0 },
                 toggle("Remember the 'Show entire file' preference", value: viewerRememberDraft.entireFile) { self.viewerRememberDraft.entireFile = $0 },
-                toggle("Remember the 'Diff appearance' preference", value: viewerRememberDraft.diffAppearance) { self.viewerRememberDraft.diffAppearance = $0 },
+                toggle("Remember the 'Diff appearance' preference", value: viewerRememberDraft.diffAppearance, toolTip: "Diff appearance: patch (default), Git word-diff or Difftastic.") { self.viewerRememberDraft.diffAppearance = $0 },
                 toggle("Remember the 'Number of context lines' preference", value: viewerRememberDraft.contextLines) { self.viewerRememberDraft.contextLines = $0 },
                 toggle("Remember the 'Show syntax highlighting' preference", value: viewerRememberDraft.syntaxHighlighting) { self.viewerRememberDraft.syntaxHighlighting = $0 },
                 toggle("Omit uninteresting changes from combined diff", value: viewerDraft.omitUninterestingDiff) { self.viewerDraft.omitUninterestingDiff = $0 },
                 toggle("Enable automatic continuous scroll (without Option key)", value: draft.automaticContinuousScroll) { self.draft.automaticContinuousScroll = $0 },
                 toggle("Open Submodule Diff in separate window", value: draft.openSubmoduleDiffInSeparateWindow) { self.draft.openSubmoduleDiffInSeparateWindow = $0 },
-                toggle("Show file differences for all parents in browse dialog", value: showDiffForAllParentsDraft) { self.showDiffForAllParentsDraft = $0 },
-                toggle("Show all available difftools", value: viewerDraft.showAvailableDiffTools) { self.viewerDraft.showAvailableDiffTools = $0 },
-                stepper("Vertical ruler position [chars]", value: viewerDraft.verticalRulerPosition, range: 0...1000) { self.viewerDraft.verticalRulerPosition = $0 }
+                toggle("Show file differences for all parents in browse dialog", value: showDiffForAllParentsDraft, toolTip: ChangedFilesViewController.showDiffForAllParentsToolTip) { self.showDiffForAllParentsDraft = $0 },
+                toggle("Show all available difftools", value: viewerDraft.showAvailableDiffTools,
+                       toolTip: "Show all configured difftools in a dropdown.\nThe primary difftool can still be selected by clicking the main menu entry.") { self.viewerDraft.showAvailableDiffTools = $0 },
+                stepper("Vertical ruler position [chars]", value: viewerDraft.verticalRulerPosition, range: 0...1000) { self.viewerDraft.verticalRulerPosition = $0 },
+                stepper("Max file size for diff view [MB]", value: viewerDraft.maxDiffFileSizeMegabytes, range: FilePreviewLimit.range) { self.viewerDraft.maxDiffFileSizeMegabytes = $0 }
             ]))
-            let reverseColors = toggle("Reverse background color", value: viewerDraft.reverseGitColoring) { self.viewerDraft.reverseGitColoring = $0 }
+            let reverseColors = toggle("Reverse background color", value: viewerDraft.reverseGitColoring, toolTip: "Color the background at changes (invert colors).") { self.viewerDraft.reverseGitColoring = $0 }
             reverseColors.isEnabled = viewerDraft.useGitColoring
             content.addArrangedSubview(settingsGroup("Diff coloring", [
-                toggle("Git coloring", value: viewerDraft.useGitColoring) { self.viewerDraft.useGitColoring = $0; reverseColors.isEnabled = $0 },
+                toggle("Git coloring", value: viewerDraft.useGitColoring, toolTip: "Use Git coloring engine to show moved code etc.") { self.viewerDraft.useGitColoring = $0; reverseColors.isEnabled = $0 },
                 reverseColors
             ]))
-            let encodings = store.viewerEncodings(including: viewerDraft.textEncoding)
-            content.addArrangedSubview(settingsGroup("Current viewer settings", [
-                stepper("Context lines:", value: viewerDraft.contextLines, range: 0...100) { self.viewerDraft.contextLines = $0 },
-                popup("Whitespace:", values: DiffWhitespaceMode.allCases.map(\.rawValue), selected: viewerDraft.whitespace.rawValue) { self.viewerDraft.whitespace = DiffWhitespaceMode(rawValue: $0) ?? .none },
-                toggle("Show entire file", value: viewerDraft.showsEntireFile) { self.viewerDraft.showsEntireFile = $0 },
-                toggle("Treat all files as text", value: viewerDraft.treatsAllFilesAsText) { self.viewerDraft.treatsAllFilesAsText = $0 },
-                toggle("Show non-printing characters", value: viewerDraft.showsNonPrintingCharacters) { self.viewerDraft.showsNonPrintingCharacters = $0 },
-                toggle("Syntax highlighting", value: viewerDraft.showsSyntaxHighlighting) { self.viewerDraft.showsSyntaxHighlighting = $0 },
-                popup("Text encoding:", values: encodings.map(\.title), selected: viewerDraft.textEncoding.title) { title in self.viewerDraft.textEncoding = encodings.first { $0.title == title } ?? .automatic }
-            ]))
-            content.addArrangedSubview(note("Apply changes the current viewer preferences. Runtime choices persist for future sessions only with Save current view settings as default; remembered context lines are persisted automatically."))
         case "commit":
             content.addArrangedSubview(settingsGroup("Behaviour", [
                 toggle("Provide auto-completion in commit dialog", value: draft.provideAutocompletion) { self.draft.provideAutocompletion = $0 },
@@ -1459,15 +814,6 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                     toggle("Reset All Changes", value: commitDraft.showResetAll) { self.commitDraft.showResetAll = $0 }
                 ])
             ]))
-            content.addArrangedSubview(settingsGroup("Commit dialog options", [
-                toggle("Sign-off commit by default", value: draft.defaultSignOff) { self.draft.defaultSignOff = $0 },
-                toggle("Select a staged file when the message receives focus", value: commitDraft.selectStagedOnMessageFocus) { self.commitDraft.selectStagedOnMessageFocus = $0 },
-                toggle("Only show my commit messages in history", value: commitDraft.showOnlyMyMessages) { self.commitDraft.showOnlyMyMessages = $0 },
-                toggle("Close after each successful commit", value: commitDraft.closeAfterCommit) { self.commitDraft.closeAfterCommit = $0 },
-                toggle("Close after the last commit", value: commitDraft.closeAfterLastCommit) { self.commitDraft.closeAfterLastCommit = $0 },
-                toggle("Refresh changes when the Commit window receives focus", value: commitDraft.refreshOnFocus) { self.commitDraft.refreshOnFocus = $0 }
-            ]))
-            content.addArrangedSubview(note("Commit dialog options mirror the upstream Commit dialog Options menu."))
         case "revision_links":
             showRevisionLinks()
         case "build_server":
@@ -1475,24 +821,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         case "plugins":
             content.addArrangedSubview(note("Select one of the subnodes to view or edit the settings of a Git Extensions Plugin."))
         case "scripts":
-            content.addArrangedSubview(note("Scripts are application preferences, shared across repositories. Configure event hooks, prompts, background execution and context-menu actions in the Scripts window. Keyboard assignments are under Hotkeys → Scripts."))
-            let button = CallbackButton(title: "Configure scripts…", target: nil, action: #selector(CallbackButton.invoke))
-            button.target = button
-            button.callback = { [weak self] in
-                if self?.source == nil { ScriptsWindowController.showEditorOnly() } else { BrowserCommandCenter.perform(.scripts) }
-            }
-            let help = CallbackButton(title: "?", target: nil, action: #selector(CallbackButton.invoke))
-            help.target = help
-            help.bezelStyle = .helpButton
-            help.toolTip = "Arguments help"
-            help.setAccessibilityIdentifier("Scripts.ArgumentsHelp")
-            help.callback = { [weak self] in
-                guard let self else { return }
-                if scriptArgumentsHelp?.window?.isVisible != true { scriptArgumentsHelp = ScriptArgumentsHelpWindow(owner: view.window) }
-                scriptArgumentsHelp?.showWindow(nil)
-                scriptArgumentsHelp?.window?.makeKeyAndOrderFront(nil)
-            }
-            content.addArrangedSubview(NSStackView(views: [button, help]))
+            showScripts()
         case "hotkeys":
             showHotkeys()
         case "ssh":
@@ -1598,6 +927,8 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         SettingsFormRow.layOut(in: content)
     }
 
+    private static let blameWarning = "Could prevent blame to calculate the accurate line number when blaming previous revisions."
+
     private static let searchKeywords: [String: String] = [
         "application": "Checklist Git version username email editor merge tool diff tool repair save rescan check settings startup",
         "general": "Performance show number changed files artificial commits submodules status stash count ahead behind uncommitted checkout Behaviour close process dialog succeeds histogram diff algorithm untracked autostash open last working directory startup revision grid quick search timeout milliseconds maximum revisions unlimited default clone destination Pull button action update submodules checkout",
@@ -1607,20 +938,20 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         "fonts": "Code font application font commit font monospace font restart end of line markers glyph",
         "revision_links": "Revision links regex regular expression link caption URL enabled add remove global local distributed effective",
         "build_server": "Build server integration provider project URL credentials enabled status icon text report interval timeout global local distributed effective",
-        "scripts": "Configure scripts event hooks prompts background execution context menu actions keyboard assignments",
+        "scripts": "Name Event Command Enabled Arguments Execute on event Icon or associated file path Ask confirmation Is PowerShell script Run in background Show in RevisionGrid",
         "hotkeys": "Keyboard shortcuts category command modifiers key override reset clear conflicts Scripts",
         "advanced": "Checkout always show checkout dialog use last chosen local changes action default General don't show help images always show advanced options auto normalise branch name symbol Commit push forced with lease amend signing key configured default disable sign",
         "confirmations": "Confirm actions commits amend undo last commit headless rebase selected branches fetch prune push new branch tracking reference delete unmerged checkout left panel stash apply checkout pull drop conflict resolution resolve commit second abort merge submodules update worktrees switch worktree",
         "detailed": "Settings source get remote branches directly from remote add merge log messages count Revision graph merge lanes common parent render diagonals straighten",
-        "browse": "Console shell Show the Console tab Default shell Terminal iTerm2 Find in commit files git-grep Browse repository window refresh status commit info revision grid search selection tags stashes branches artificial working directory index graph toolbar",
+        "browse": "Console shell Show the Console tab Default shell Terminal iTerm2 Find in commit files git-grep Browse repository window tabs revision tooltips file history blame diff viewer GPG information output history depth",
         "blame": "Blame options ignore whitespace detect moved copied lines this file all files display author first date time line numbers original file path avatar",
-        "commit": "Behaviour provide auto-completion autocompletion show errors when staging files compose commit messages requested during commit editor Commit dialog stage unstage untracked ignored files message amend signoff signing key margin line length refresh focus remember close success stash",
-        "diff": "Omit uninteresting changes combined diff all parents available difftools vertical ruler position chars Diff viewer whitespace entire file context lines word moved highlighting syntax line numbers encoding BOM remember defaults reset submodule separate window toolbar font",
+        "commit": "Behaviour provide auto-completion autocompletion show errors when staging files ensure second line empty compose commit messages requested during commit number of previous messages remember amend additional buttons push reset unstaged all changes",
+        "diff": "Omit uninteresting changes combined diff all parents available difftools vertical ruler position chars max file size Diff viewer remember whitespace nonprinting entire file context lines appearance highlighting syntax continuous scroll submodule separate window save current view default Git coloring reverse background color",
         "ssh": "OpenSSH executable credential helpers macOS agent Keychain",
         "git": "Select subnodes view edit Git settings",
         "git_paths": "Git executable path newly opened repositories",
         "git_config": "User name email editor commit template credential helper line endings autocrlf files content encoding configure known diff merge tools guitool path command suggest browse global local system effective",
-        "git_advanced": "pull rebase fetch prune merge autostash rebase autosquash update refs rerere enabled autoupdate",
+        "git_advanced": "pull rebase fetch prune merge autostash rebase autosquash update refs rerere enabled autoupdate fast-forward status showuntrackedfiles untrackedcache cache fsmonitor file system monitor daemon",
         "plugins": "Native plugins trusted application code configuration global repository preferences identifiers"
     ]
 
@@ -1717,20 +1048,12 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                 }
             }
         case .identity, .editor:
-            configPageScopes["git_config"] = .global
+            Self.configPageScopes["git_config"] = .global
             goToCategory("git_config")
         case .mergeTool, .diffTool:
             if check.status == .valid { saveSettings(closeAfter: false) }
-            else { configPageScopes["git_config"] = .global; goToCategory("git_config") }
+            else { Self.configPageScopes["git_config"] = .global; goToCategory("git_config") }
         }
-    }
-
-    private func disabledToggle(_ title: String, _ value: Bool) -> NSButton {
-        let button = NSButton(checkboxWithTitle: title, target: nil, action: nil)
-        button.state = value ? .on : .off
-        button.isEnabled = false
-        button.toolTip = "Not implemented yet"
-        return button
     }
 
     private func showGitConfiguration(advanced: Bool) {
@@ -1750,6 +1073,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
             let scope = configScope
             Task {
                 do {
+                    supportsUpdateRefs = GitVersionFeatures.supportsUpdateRefs(await UserEnvironmentInformation.gitVersion() ?? "")
                     if let source { configValues[scope] = try await source.loadGitSettings(scope) }
                     else { configValues[scope] = try await GitSettingsConfiguration.loadGlobal(scope, executableURL: URL(fileURLWithPath: (draft.gitExecutablePath as NSString).expandingTildeInPath)) }
                     loadingConfig = false
@@ -1768,7 +1092,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         let scope = configScope
         let readOnly = scope == .effective || scope == .system
         func value(_ key: String) -> String { configEdits[scope]?[key] ?? loaded[key]?.last ?? "" }
-        let grid = SettingsGridLayout()
+        let grid = SettingsGridLayout(compact: advanced)
         @discardableResult func field(_ key: String, _ label: String, fill: Bool = true, browse: Bool = false, pickerMessage: String? = nil, allowedExtensions: [String]? = nil) -> CallbackTextField {
             let control = CallbackTextField(string: value(key))
             control.delegate = control
@@ -1779,7 +1103,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
             }
             var button: CallbackButton?
             if browse {
-                let browseButton = CallbackButton(title: "Browse…", target: nil, action: #selector(CallbackButton.invoke))
+                let browseButton = CallbackButton(title: "Browse", target: nil, action: #selector(CallbackButton.invoke))
                 browseButton.target = browseButton
                 browseButton.isEnabled = control.isEnabled
                 browseButton.callback = { [weak self, weak control] in
@@ -1798,40 +1122,40 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                 button = browseButton
             }
             content.addArrangedSubview(grid.row(label, control, fill: fill, button: button))
-            if (loaded[key]?.count ?? 0) > 1 { content.addArrangedSubview(note("\(key) has multiple values; preserved without collapsing them.")) }
+            if !readOnly, (loaded[key]?.count ?? 0) > 1 { content.addArrangedSubview(note("\(key) has multiple values; preserved without collapsing them.")) }
             return control
         }
         content.addArrangedSubview(note(readOnly ? "Effective and System values are read-only. Select Global or Local to edit." : "Blank / Not set removes this scope's override. Other scopes and unrelated keys are preserved."))
-        if advanced {
-            for (key, description) in GitAdvancedSettingsPresentation.settings {
-                let box = CallbackButton(checkboxWithTitle: GitAdvancedSettingsPresentation.title(key: key, description: description), target: nil, action: nil)
-                box.allowsMixedState = true
-                box.state = GitAdvancedSettingsPresentation.state(loaded[key] == nil && configEdits[scope]?[key] == nil ? nil : value(key))
-                box.isEnabled = !readOnly && (loaded[key]?.count ?? 0) <= 1
-                box.callback = { [weak self, weak box] in
-                    guard let self, let box else { return }
-                    self.configEdits[scope, default: [:]][key] = GitAdvancedSettingsPresentation.configValue(box.state)
-                }
-                box.target = box
-                box.action = #selector(CallbackButton.invoke)
-                content.addArrangedSubview(box)
+        func suggestions(_ key: String, _ label: String, _ values: [String], button: CallbackButton? = nil) {
+            let edit = CallbackComboBox()
+            edit.setAccessibilityLabel(label)
+            edit.addItems(withObjectValues: values)
+            edit.stringValue = value(key)
+            edit.completes = true
+            edit.delegate = edit
+            edit.isEnabled = !readOnly && (loaded[key]?.count ?? 0) <= 1
+            edit.callback = { [weak self, weak edit] in
+                guard let self, let edit else { return }
+                self.configEdits[scope, default: [:]][key] = edit.stringValue
             }
+            content.addArrangedSubview(grid.row(label, edit, fill: button == nil, button: button))
+            if !readOnly, (loaded[key]?.count ?? 0) > 1 { content.addArrangedSubview(note("\(key) has multiple values; preserved without collapsing them.")) }
+        }
+        if advanced {
+            for setting in GitAdvancedSettingsPresentation.settings {
+                if setting.key == "rebase.updaterefs", !supportsUpdateRefs { continue }
+                let title = GitAdvancedSettingsPresentation.title(key: setting.key, description: setting.description)
+                let help = CallbackButton(title: "", target: nil, action: #selector(CallbackButton.invoke))
+                help.target = help
+                help.image = AppKitFactory.resourceImage("Information", accessibilityDescription: "Git documentation of \(setting.key)")
+                help.isBordered = false
+                help.toolTip = setting.documentationURL.absoluteString
+                help.callback = { NSWorkspace.shared.open(setting.documentationURL) }
+                suggestions(setting.key, title, [""] + setting.values, button: help)
+            }
+            grid.activate(in: content)
         } else {
             field("user.name", "User name", fill: false); field("user.email", "User email", fill: false)
-            func suggestions(_ key: String, _ label: String, _ values: [String]) {
-                let edit = CallbackComboBox()
-                edit.addItems(withObjectValues: values)
-                edit.stringValue = value(key)
-                edit.completes = true
-                edit.delegate = edit
-                edit.isEnabled = !readOnly && (loaded[key]?.count ?? 0) <= 1
-                edit.callback = { [weak self, weak edit] in
-                    guard let self, let edit else { return }
-                    self.configEdits[scope, default: [:]][key] = edit.stringValue
-                }
-                content.addArrangedSubview(grid.row(label, edit, fill: true))
-                if (loaded[key]?.count ?? 0) > 1 { content.addArrangedSubview(note("\(key) has multiple values; preserved without collapsing them.")) }
-            }
             if scope != .effective { suggestions("credential.helper", "Credential helper", GitSettingsTools.credentialHelpers) }
             suggestions("core.editor", "Editor", GitSettingsTools.editors(configured: draft.editorPath))
             for kind in ["merge", "diff"] {
@@ -1852,7 +1176,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                 for (suffix, control) in [("Tool", toolField as NSControl), ("Path", pathField), ("Command", commandField)] {
                     control.setAccessibilityIdentifier("Settings.\(kind).\(suffix)")
                 }
-                let browse = CallbackButton(title: "Browse…", target: nil, action: #selector(CallbackButton.invoke))
+                let browse = CallbackButton(title: "Browse", target: nil, action: #selector(CallbackButton.invoke))
                 browse.target = browse
                 let suggest = CallbackButton(title: "Suggest", target: nil, action: #selector(CallbackButton.invoke))
                 suggest.target = suggest
@@ -1949,6 +1273,27 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
             grid.activate(in: content)
             content.addArrangedSubview(note("Tool defaults are editable. Apply saves the selection, path and command; unused tool definitions are retained."))
         }
+    }
+
+    private func showScripts() {
+        if scriptsDraft == nil {
+            do { scriptsDraft = try scriptsStore.load() }
+            catch {
+                content.addArrangedSubview(note("Cannot read scripts: \(error.localizedDescription). Existing definitions will not be overwritten."))
+                return
+            }
+        }
+        let editor = ScriptsSettingsEditor(scripts: scriptsDraft!, selected: selectedScript)
+        editor.onChange = { [weak self] scripts in
+            self?.scriptsDraft = scripts
+            self?.scriptsChanged = true
+        }
+        editor.onSelection = { [weak self] index in self?.selectedScript = index }
+        content.addArrangedSubview(editor)
+        editor.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -36).isActive = true
+        let preferredHeight = editor.heightAnchor.constraint(equalTo: view.heightAnchor, constant: -140)
+        preferredHeight.priority = .defaultHigh
+        preferredHeight.isActive = true
     }
 
     private func showHotkeys() {
@@ -2161,6 +1506,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
             }
             if let field = (row as? NSStackView)?.arrangedSubviews.compactMap({ $0 as? CallbackTextField }).first {
                 let changed = field.callback
+                field.placeholderString = "no value set"
                 field.callback = { [weak field] in
                     changed?()
                     guard let field else { return }
@@ -2174,8 +1520,66 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
             windowRows["merge", default: []].append(row)
             content.addArrangedSubview(settingsGroup("Push window", windowRows["push"] ?? []))
             content.addArrangedSubview(settingsGroup("Merge window", windowRows["merge"] ?? []))
+            let prompt = settingsGroup("AI prompt for diff", aiPromptControls(scope: scope, values: values))
+            content.addArrangedSubview(prompt)
+            prompt.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -36).isActive = true
             content.addArrangedSubview(note("Local overrides are private to this repository. Distributed overrides are stored in the working directory's GitExtensions.settings file and may be versioned. Effective settings are read-only."))
         } catch { content.addArrangedSubview(note(error.localizedDescription)) }
+    }
+
+    private func aiPromptControls(scope: DistributedSettingsScope, values: [String: String]) -> [NSView] {
+        var editors: [(key: String, view: NSTextView)] = []
+        let reset = CallbackButton(title: "Overwrite with default prompt", target: nil, action: nil)
+        reset.target = reset
+        reset.action = #selector(CallbackButton.invoke)
+        reset.isEnabled = scope != .effective
+        var views: [NSView] = [reset]
+        for (key, label, height) in [(DistributedSettings.aiDiffPrefix, "Prompt prefix:", CGFloat(80)), (DistributedSettings.aiDiffSuffix, "Prompt suffix:", 120)] {
+            let scroll = NSTextView.scrollableTextView()
+            guard let text = scroll.documentView as? NSTextView else { continue }
+            text.string = distributedEdits[scope]?[key] ?? values[key].map { $0.isEmpty ? GitExtensionPluginSetting.emptyText : $0 } ?? ""
+            text.isRichText = false
+            text.isAutomaticQuoteSubstitutionEnabled = false
+            text.isAutomaticDashSubstitutionEnabled = false
+            text.isAutomaticTextReplacementEnabled = false
+            text.isEditable = scope != .effective
+            text.allowsUndo = true
+            text.font = AppSettingsStore.shared.applicationFont(size: 12)
+            text.identifier = NSUserInterfaceItemIdentifier(key)
+            text.setAccessibilityLabel(label)
+            text.delegate = self
+            scroll.borderType = .bezelBorder
+            scroll.widthAnchor.constraint(greaterThanOrEqualToConstant: 420).isActive = true
+            scroll.heightAnchor.constraint(equalToConstant: height).isActive = true
+            let hint = NSTextField(wrappingLabelWithString: GitExtensionPluginSetting.textPlaceholder)
+            hint.isSelectable = false
+            hint.font = text.font
+            hint.textColor = .placeholderTextColor
+            hint.frame = NSRect(x: 5, y: 0, width: 600, height: hint.sizeThatFits(NSSize(width: 600, height: 80)).height)
+            text.addSubview(hint)
+            updateEmptyHint(text)
+            editors.append((key, text))
+            views += [NSTextField(labelWithString: label), scroll]
+        }
+        reset.callback = { [weak self] in
+            for editor in editors {
+                editor.view.string = DistributedSettings.aiDiffDefaults[editor.key] ?? ""
+                self?.updateEmptyHint(editor.view)
+                self?.distributedEdits[scope, default: [:]][editor.key] = editor.view.string
+            }
+        }
+        return views
+    }
+
+    private func updateEmptyHint(_ text: NSTextView) {
+        text.subviews.compactMap { $0 as? NSTextField }.first?.isHidden = !text.string.isEmpty
+    }
+
+    func textDidChange(_ notification: Notification) {
+        guard let text = notification.object as? NSTextView, let key = text.identifier?.rawValue,
+              DistributedSettings.aiDiffDefaults[key] != nil, distributedScope != .effective else { return }
+        updateEmptyHint(text)
+        distributedEdits[distributedScope, default: [:]][key] = text.string
     }
 
     private func settingsGroup(_ title: String, _ views: [NSView]) -> NSBox {
@@ -2199,9 +1603,10 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
         return box
     }
 
-    private func toggle(_ title: String, value: Bool, changed: @escaping (Bool) -> Void) -> NSButton {
+    private func toggle(_ title: String, value: Bool, toolTip: String? = nil, changed: @escaping (Bool) -> Void) -> NSButton {
         let button = CallbackButton(checkboxWithTitle: title, target: nil, action: nil)
         button.state = value ? .on : .off
+        button.toolTip = toolTip
         button.callback = { changed(button.state == .on) }
         button.target = button
         button.action = #selector(CallbackButton.invoke)
@@ -2506,7 +1911,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                     for (scope, url) in [(DistributedSettingsScope.local, distributedSettings.localURL), (.distributed, distributedSettings.distributedURL)] {
                         let edits = distributedEdits[scope] ?? [:]
                         if !edits.isEmpty {
-                            changed = try DistributedSettings.write(edits.mapValues { $0.isEmpty ? nil : $0 }, to: url) || changed
+                            changed = try DistributedSettings.write(edits.mapValues(GitExtensionPluginSetting.textValue), to: url) || changed
                         }
                     }
                 }
@@ -2524,6 +1929,10 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                 store.saveFileViewerRemember(viewerRememberDraft)
                 if let colorDraft { store.colorPreferences = colorDraft }
                 if let hotkeyDraft { store.hotkeyOverrides = hotkeyDraft }
+                if scriptsChanged, let scriptsDraft {
+                    try scriptsStore.save(scriptsDraft)
+                    scriptsChanged = false
+                }
                 if let encodingDraft { store.includedTextEncodings = encodingDraft }
                 if revisionLinksChanged.contains(.global) {
                     store.revisionLinksXML = RevisionLinkDefinition.encode(revisionLinksDraft[.global] ?? [])
@@ -2538,7 +1947,7 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
                 store.saveRepositoryCreationPreferences(creationDraft)
                 store.saveMergePreferences(mergeDraft)
                 for (key, value) in distributedEdits[.global] ?? [:] {
-                    store.saveDetailedSetting(key, value: value.isEmpty ? nil : value)
+                    store.saveDetailedSetting(key, value: GitExtensionPluginSetting.textValue(value))
                 }
                 store.saveBlamePreferences(blameDraft)
                 store.saveCheckoutBranchPreferences(checkoutDraft)
@@ -2715,35 +2124,34 @@ enum SettingsFilePickers {
 }
 
 enum GitAdvancedSettingsPresentation {
-    static let settings: [(String, String)] = [
-        ("pull.rebase", "Rebase local branch when pulling (instead of merge)"),
-        ("fetch.prune", "Prune remote branches during fetch"),
-        ("merge.autostash", "Automatically stash before doing a merge"),
-        ("rebase.autostash", "Automatically stash before doing a rebase"),
-        ("rebase.autosquash", "Automatically squash commits when doing an interactive rebase"),
-        ("rebase.updaterefs", "Rebase also dependent branches"),
-        ("rerere.enabled", "Reuse recorded resolution of conflicted merges"),
-        ("rerere.autoupdate", "Automatically apply recorded resolution of conflicted merges")
+    struct Setting: Equatable {
+        let key: String
+        let description: String
+        let values: [String]
+
+        var documentationURL: URL {
+            URL(string: "https://git-scm.com/docs/git-config#Documentation/git-config.txt-\(key.replacingOccurrences(of: ".", with: "").lowercased())")!
+        }
+    }
+
+    private static let booleans = ["false", "true"]
+
+    static let settings: [Setting] = [
+        Setting(key: "pull.ff", description: "Fast-forward behavior when pulling", values: booleans + ["only"]),
+        Setting(key: "pull.rebase", description: "Rebase local branch when pulling (instead of merge)", values: booleans + ["merges", "interactive"]),
+        Setting(key: "fetch.prune", description: "Prune remote branches during fetch", values: booleans),
+        Setting(key: "merge.autostash", description: "Automatically stash before doing a merge", values: booleans),
+        Setting(key: "rebase.autostash", description: "Automatically stash before doing a rebase", values: booleans),
+        Setting(key: "rebase.autosquash", description: "Automatically squash commits when doing an interactive rebase", values: booleans),
+        Setting(key: "rebase.updaterefs", description: "Rebase also dependent branches", values: booleans),
+        Setting(key: "rerere.enabled", description: "Reuse recorded resolution of conflicted merges", values: booleans),
+        Setting(key: "rerere.autoupdate", description: "Automatically apply recorded resolution of conflicted merges", values: booleans),
+        Setting(key: "status.showuntrackedfiles", description: "Show untracked files", values: ["no", "normal", "all"]),
+        Setting(key: "core.untrackedcache", description: "Cache the untracked files in the index", values: booleans + ["keep"]),
+        Setting(key: "core.fsmonitor", description: "Run a file system monitor daemon per working directory", values: booleans)
     ]
 
     static func title(key: String, description: String) -> String { "\(description) [\(key)]" }
-
-    static func state(_ value: String?) -> NSControl.StateValue {
-        guard let value else { return .mixed }
-        switch value.lowercased() {
-        case "true", "yes", "on", "1": return .on
-        case "false", "no", "off", "0", "": return .off
-        default: return .mixed
-        }
-    }
-
-    static func configValue(_ state: NSControl.StateValue) -> String {
-        switch state {
-        case .on: "true"
-        case .off: "false"
-        default: ""
-        }
-    }
 }
 
 enum SshSettingsPresentation {
@@ -2861,7 +2269,7 @@ final class FontChooserViewController: NSViewController, NSTableViewDataSource, 
     func numberOfRows(in tableView: NSTableView) -> Int { families.count }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        NSTextField(labelWithString: families[row])
+        TableLabel(labelWithString: families[row])
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -3005,8 +2413,13 @@ final class SettingsGridLayout {
     static let buttonColumnWidth: CGFloat = 123
     static let fixedControlWidth: CGFloat = 241
     static let spacing: CGFloat = 8
+    static let compactControlWidth: CGFloat = 150
+    static let helpIconWidth: CGFloat = 24
+    private let compact: Bool
     private var labels: [NSTextField] = []
     private var rows: [NSView] = []
+
+    init(compact: Bool = false) { self.compact = compact }
 
     func row(_ title: String, _ control: NSView, fill: Bool, button: NSView? = nil) -> NSStackView {
         let label = NSTextField(labelWithString: title)
@@ -3015,19 +2428,20 @@ final class SettingsGridLayout {
         label.setContentHuggingPriority(.required, for: .horizontal)
         labels.append(label)
         var views: [NSView] = [label, control]
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow - 2, for: .horizontal)
         if fill {
             control.setContentHuggingPriority(.defaultLow - 1, for: .horizontal)
             control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         } else {
-            control.widthAnchor.constraint(equalToConstant: Self.fixedControlWidth).isActive = true
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow - 2, for: .horizontal)
-            views.append(spacer)
+            control.widthAnchor.constraint(equalToConstant: compact ? Self.compactControlWidth : Self.fixedControlWidth).isActive = true
+            if !compact { views.append(spacer) }
         }
         let trailing = button ?? NSView()
-        trailing.widthAnchor.constraint(equalToConstant: Self.buttonColumnWidth).isActive = true
+        trailing.widthAnchor.constraint(equalToConstant: compact ? Self.helpIconWidth : Self.buttonColumnWidth).isActive = true
         trailing.setContentHuggingPriority(.required, for: .horizontal)
         views.append(trailing)
+        if compact { views.append(spacer) }
         let row = NSStackView(views: views)
         row.orientation = .horizontal
         row.alignment = .centerY

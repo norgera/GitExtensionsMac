@@ -43,9 +43,12 @@ public struct GitExtensionPluginSetting {
         default: break
         }
     }
+    static let emptyText = "<empty string>"
+    static let textPlaceholder = "no value set; for empty string, enter \"\(emptyText)\" without the double quotes"
+
     static func textValue(_ value: String) -> String? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty ? nil : value == "<empty string>" ? "" : value
+        return value.isEmpty ? nil : value == emptyText ? "" : value
     }
 }
 
@@ -313,9 +316,10 @@ final class PluginSettingsViewController: NSViewController {
     let host: GitExtensionPluginHost
     private let embedded: Bool
     private let additionalContent: NSViewController?
+    static var lastScope = "effective"
     lazy var scope = SettingsSourceHeader(
         options: (host.context["WorkingDir"] == nil ? [DistributedSettingsScope.global] : DistributedSettingsScope.allCases).map { ($0.rawValue, $0.title) },
-        selected: host.context["WorkingDir"] == nil ? "global" : "effective")
+        selected: host.context["WorkingDir"] == nil ? "global" : Self.lastScope)
     var fields: [(GitExtensionPluginSetting, NSControl)] = []
     let rows = NSStackView()
     let apply = NSButton(title: "Apply", target: nil, action: nil)
@@ -337,7 +341,10 @@ final class PluginSettingsViewController: NSViewController {
         view = root
         root.frame = NSRect(x: 0, y: 0, width: 560, height: max(280, settings.count * 36 + 160))
         root.widthAnchor.constraint(greaterThanOrEqualToConstant: embedded ? 480 : 540).isActive = true
-        scope.onChange = { [weak self] _ in self?.reload() }
+        scope.onChange = { [weak self] id in
+            Self.lastScope = id
+            self?.reload()
+        }
         root.addArrangedSubview(scope)
         if let additionalContent {
             addChild(additionalContent)
@@ -400,15 +407,15 @@ final class PluginSettingsViewController: NSViewController {
                     for item in values { choices.addItem(withTitle: item); choices.lastItem?.representedObject = item }
                     if let value, let index = values.firstIndex(of: value) { choices.selectItem(at: index + 1) }
                     control = choices
-                case .password: control = NSSecureTextField(string: value == "" ? "<empty string>" : value ?? "")
+                case .password: control = NSSecureTextField(string: value == "" ? GitExtensionPluginSetting.emptyText : value ?? "")
                 case .number(let minimum, let maximum):
                     let number = PluginIntegerControl(value: value, defaultValue: setting.defaultValue, minimum: minimum, maximum: maximum)
                     number.field.setAccessibilityLabel(setting.caption)
                     number.stepper.setAccessibilityLabel(setting.caption)
                     control = number
-                default: control = NSTextField(string: value == "" ? "<empty string>" : value ?? "")
+                default: control = NSTextField(string: value == "" ? GitExtensionPluginSetting.emptyText : value ?? "")
                 }
-                (control as? NSTextField)?.placeholderString = "Not set; <empty string> stores empty text"
+                (control as? NSTextField)?.placeholderString = GitExtensionPluginSetting.textPlaceholder
                 control.isEnabled = !clearing && currentScope != .effective
                 rows.addArrangedSubview(SettingsFormRow(setting.caption, control))
                 fields.append((setting, control))
@@ -453,7 +460,7 @@ final class PluginSettingsViewController: NSViewController {
 }
 
 final class PluginIntegerControl: NSControl, NSTextFieldDelegate {
-    let field = NSTextField()
+    let field = NSTextField(string: "")
     let stepper = NSStepper()
     private let defaultNumber: Int
     private let minimum: Int
@@ -471,7 +478,7 @@ final class PluginIntegerControl: NSControl, NSTextFieldDelegate {
         formatter.maximum = NSNumber(value: maximum)
         field.formatter = formatter
         field.delegate = self
-        field.placeholderString = "Not set"
+        field.placeholderString = "no value set"
         field.setAccessibilityIdentifier("Plugin.Integer.Value")
         stepper.minValue = Double(minimum)
         stepper.maxValue = Double(maximum)

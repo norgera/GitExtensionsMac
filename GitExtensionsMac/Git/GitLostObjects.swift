@@ -157,9 +157,9 @@ package enum LostObjectsCommands {
         "doc": ["xls", "ppt", "msi"], "md": ["sh", "yml"], "txt": ["csv", "css", "md", "yml"]
     ]
 
-    package static let binaryExtensions = [".avi", ".bmp", ".dat", ".bin", ".dll", ".doc", ".docx", ".ppt", ".pps", ".pptx",
+    package static let binaryExtensions = [".avi", ".avif", ".bmp", ".dat", ".bin", ".dll", ".doc", ".docx", ".ppt", ".pps", ".pptx",
                                            ".ppsx", ".dwg", ".exe", ".gif", ".ico", ".jpg", ".jpeg", ".mpg", ".mpeg", ".msi",
-                                           ".pdf", ".png", ".pdb", ".sc1", ".tif", ".tiff", ".vsd", ".vsdx", ".xls", ".xlsx", ".odt"]
+                                           ".pdf", ".png", ".pdb", ".sc1", ".tif", ".tiff", ".vsd", ".vsdx", ".webp", ".xls", ".xlsx", ".odt"]
 
     package static func convertCrLfToWorktree(_ buffer: Data) -> Data {
         let bytes = [UInt8](buffer)
@@ -283,7 +283,11 @@ extension GitRepositoryModule: RepositoryLostObjectsDataSource {
     }
 
     package func showObject(_ id: ObjectID) async throws -> Data {
-        try await git.run(LostObjectsCommands.show(id), in: try lostObjectsRoot()).standardOutput
+        let result = try await git.run(LostObjectsCommands.show(id), in: try lostObjectsRoot())
+        guard result.succeeded else {
+            throw GitError.commandFailed(arguments: result.arguments, status: result.exitStatus, stderr: result.standardErrorString)
+        }
+        return result.standardOutput
     }
 
     package func lostFoundTagNames() async throws -> [String] {

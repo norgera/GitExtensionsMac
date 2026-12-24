@@ -81,7 +81,7 @@ enum FileStatusListMode {
     case fileTree
 }
 
-private final class FileStatusOutlineView: NSOutlineView {
+final class FileStatusOutlineView: NSOutlineView {
     var onShortcut: ((String) -> Bool)?
     var onMouseSelection: (() -> Void)?
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -102,7 +102,154 @@ private final class FileStatusOutlineView: NSOutlineView {
     }
 }
 
+@MainActor
+enum FileStatusContextMenu {
+    static func applyFileState(to context: inout ChangedFileContextMenuContext, items: [FileStatusListItem], focused: FileStatusListItem?,
+                               repositoryURL: URL?, remembered: RememberedDiffFile?, describe: (RevisionID?) -> String,
+                               parentsOf: (RevisionID) -> [RevisionID]) {
+        let fileManager = FileManager.default
+        var allFiles = !items.isEmpty, allDirectories = !items.isEmpty, allFilesOrUntrackedDirectories = !items.isEmpty
+        var anyExists = false
+        for item in items {
+            guard let url = repositoryURL?.appendingPathComponent(item.file.path) else { allFiles = false; allDirectories = false; allFilesOrUntrackedDirectories = false; break }
+            var isDirectory: ObjCBool = false
+            let exists = fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
+            let fileExists = exists && !isDirectory.boolValue
+            let directoryExists = exists && isDirectory.boolValue
+            allFiles = allFiles && fileExists
+            allDirectories = allDirectories && directoryExists
+            allFilesOrUntrackedDirectories = allFilesOrUntrackedDirectories && (fileExists || (!item.file.isTracked && allDirectories))
+            if exists || fileManager.fileExists(atPath: url.deletingLastPathComponent().path) { anyExists = true }
+        }
+        context.allFilesExist = allFiles
+        context.allDirectoriesExist = allDirectories
+        context.allFilesOrUntrackedDirectoriesExist = allFilesOrUntrackedDirectories
+        context.anyFileOrParentExists = anyExists
+
+        func describeAll(_ revisions: [RevisionID?]) -> String {
+            var seen: [RevisionID?] = []
+            for revision in revisions where !seen.contains(revision) { seen.append(revision) }
+            return seen.count == 1 ? describe(seen[0]) : seen.count > 1 ? "<multiple>" : ""
+        }
+        context.secondDescription = describeAll(items.map { Optional($0.second) })
+        context.firstDescription = describeAll(items.map(\.first))
+        context.resetSecondDescription = items.first.map { describe($0.second) } ?? ""
+        context.resetFirstDescription = items.first.map { describe($0.first) } ?? ""
+
+        let selectedRevision = context.selectedRevision
+        let firstIDs = items.map(\.first)
+        let localExists = items.contains { !$0.file.isTracked }
+            || items.contains { item in repositoryURL.map { fileManager.fileExists(atPath: $0.appendingPathComponent(item.file.path).path) } ?? false }
+        let allAreNew = !items.isEmpty && items.allSatisfy { $0.file.changeType == .added || !$0.file.isTracked }
+        let allAreDeleted = !items.isEmpty && items.allSatisfy { $0.file.changeType == .deleted }
+        let firstIsParent = selectedRevision.map { selected in
+            let parents = parentsOf(selected)
+            return firstIDs.allSatisfy { $0.map(parents.contains) == true }
+        } ?? false
+        context.hideToLocal = (selectedRevision == .workingDirectory && firstIDs.allSatisfy { $0 == .index })
+            || (selectedRevision == .index && firstIDs.allSatisfy { $0 == .workingDirectory })
+        context.firstToSelectedEnabled = selectedRevision != nil
+        context.firstToLocalEnabled = selectedRevision != nil && localExists && (!firstIsParent || !allAreNew) && !firstIDs.contains(.workingDirectory)
+        context.selectedToLocalEnabled = selectedRevision != nil && localExists && !allAreDeleted && selectedRevision != .workingDirectory
+
+        let files = items.map { RememberedDiffFile(item: $0) }
+        if files.count == 2 {
+            let firstIndex = focused == items[0] ? 1 : 0
+            context.diffTwoSelectedEnabled = files[firstIndex].canUseAsFirst && files[1 - firstIndex].canUseAsSecond
+        }
+        if let remembered {
+            context.rememberedName = remembered.path
+            context.diffWithRememberedEnabled = files.count == 1 && files[0] != remembered && files[0].canUseAsSecond
+        }
+        if files.count == 1 {
+            context.rememberSecondEnabled = files[0].canUseAsFirst(secondRevision: true)
+            context.rememberFirstEnabled = files[0].canUseAsFirst(secondRevision: false)
+        }
+    }
+
+    static func attachCopyPaths(to menu: NSMenu, target: AnyObject, action: Selector) {
+        if let copy = menuItem(withIdentifier: "file.copyPaths", in: menu) {
+            let submenu = NSMenu(title: copy.title)
+            submenu.autoenablesItems = false
+            for kind in FileStatusCopyPathKind.allCases {
+                let choice = NSMenuItem(title: kind.title, action: action, keyEquivalent: "")
+                choice.identifier = .init("file.copyPaths." + kind.rawValue)
+                choice.target = target
+                choice.isEnabled = copy.isEnabled
+                if kind == .fullNative {
+                    choice.attributedTitle = NSAttributedString(string: choice.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
+                }
+                submenu.addItem(choice)
+            }
+            copy.submenu = submenu
+            copy.target = target
+            copy.action = action
+        }
+    }
+
+    static func applyImages(to menu: NSMenu) {
+        let images = ["file.submodule.update": "SubmodulesUpdate", "file.submodule.reset": "ResetWorkingDirChanges", "file.submodule.stash": "stash", "file.submodule.commit": "RepoStateDirtySubmodules", "file.stage": "Stage", "file.unstage": "Unstage", "file.reset": "ResetWorkingDirChanges", "file.cherryPick": "CherryPick", "file.difftool.menu": "Diff", "file.open.local": "EditFile", "file.open.localWith": "EditFile", "file.open.revision": "ViewFile", "file.open.revisionWith": "ViewFile", "file.edit.local": "EditFile", "file.save": "SaveAs", "file.delete": "DeleteFile", "file.copyPaths": "CopyPaths", "file.showFinder": "BrowseFileExplorer", "file.showFileTree": "FileTree", "file.filterGrid": "FunnelPencil", "file.history": "FileHistory", "file.blame": "Blame", "file.findCommit": "ViewFile", "file.ignore.gitignore": "AddToGitIgnore", "file.ignore.exclude": "AddToGitIgnore", "file.stopTracking": "StopTrackingFile", "sort.pathTree": "FolderClosed", "sort.extensionTree": "File", "sort.statusTree": "FileStatusModified"]
+        for (id, image) in images {
+            if let item = menuItem(withIdentifier: id, in: menu) { AppKitFactory.setMenuImage(image, for: item) }
+        }
+        if let move = menuItem(withIdentifier: "file.move", in: menu) { AppKitFactory.setMenuImage("FileStatusRenamed", for: move, adaptLightness: true) }
+    }
+
+    static func applyPresentation(to menu: NSMenu, items: [FileStatusListItem], grouping: FileStatusGrouping, isTreeMode: Bool) {
+        menuItem(withIdentifier: "file.skipWorktree", in: menu)?.state = items.contains(where: \.file.isSkipWorktree) ? .on : .off
+        menuItem(withIdentifier: "file.assumeUnchanged", in: menu)?.state = items.contains(where: \.file.isAssumeUnchanged) ? .on : .off
+        menuItem(withIdentifier: "file.skipWorktree", in: menu)?.toolTip = "Hide already tracked files that will change but that you don't want to commit.\nSuitable for some config files modified locally."
+        menuItem(withIdentifier: "file.assumeUnchanged", in: menu)?.toolTip = "Tell git to not check the status of this file for performance benefits.\nUse this feature when a file is big and never change.\nGit will never check if the file has changed that will improve status check performance."
+        for (id, _) in ChangedFileContextMenuBuilder.sortByEntries {
+            let tag: Int = ["sort.pathTree": 0, "sort.pathFlat": 1, "sort.extensionTree": 2, "sort.extensionFlat": 3, "sort.statusTree": 4, "sort.statusFlat": 5][id] ?? 0
+            let itemGrouping: FileStatusGrouping = tag < 2 ? .path : tag < 4 ? .fileExtension : .status
+            menuItem(withIdentifier: id, in: menu)?.state = itemGrouping == grouping && tag.isMultiple(of: 2) == isTreeMode ? .on : .off
+        }
+        for id in ["file.stage", "file.unstage", "file.difftool", "file.reset.first"] {
+            if let item = menuItem(withIdentifier: id, in: menu) {
+                item.attributedTitle = NSAttributedString(string: item.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
+            }
+        }
+        for id in ["file.difftool.captionFirst", "file.difftool.captionSecond"] {
+            if let caption = menuItem(withIdentifier: id, in: menu) {
+                let font = NSFontManager.shared.convert(NSFont.systemFont(ofSize: NSFont.systemFontSize), toHaveTrait: .italicFontMask)
+                caption.attributedTitle = NSAttributedString(string: caption.title, attributes: [.font: font])
+            }
+        }
+        applyShortcutTitles(menu)
+    }
+
+    private static func applyShortcutTitles(_ menu: NSMenu) {
+        for item in menu.items {
+            if let submenu = item.submenu { applyShortcutTitles(submenu) }
+            guard let rawID = item.identifier?.rawValue else { continue }
+            let id = rawID.hasSuffix(".tools") ? String(rawID.dropLast(6)) : rawID
+            let tool = rawID.hasSuffix(".tools") ? item.submenu?.items.first : nil
+            if let tool {
+                tool.attributedTitle = NSAttributedString(string: tool.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
+            }
+            guard let chord = ApplicationHotkeys.shared.chord(for: id),
+                  ApplicationHotkeys.definitions.contains(where: { $0.id == id && $0.category == "File status list" }) else { continue }
+            let shortcutItem = tool ?? (id == "file.copyPaths" ? item.submenu?.items.first { $0.identifier?.rawValue == "file.copyPaths.fullNative" } ?? item : item)
+            shortcutItem.keyEquivalent = chord.key
+            shortcutItem.keyEquivalentModifierMask = NSEvent.ModifierFlags(rawValue: chord.modifiers)
+        }
+    }
+}
+
 final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate, NSOutlineViewDataSource, NSMenuDelegate, NSComboBoxDelegate {
+    static let showDiffForAllParentsToolTip = """
+        Show all differences between the selected commits, not limiting to only one difference.
+
+        - For a single selected commit, show the difference with its parent commit.
+        - For a single selected merge commit, show the difference with all parents.
+        - For two selected commits with a common ancestor (BASE), show the difference
+        between the commits as well as the difference from BASE to the selected commits.
+        See documentation for more details about icons and range diffs.
+        - For multiple selected commits (up to four), show the difference for
+        all the first selected with the last selected commit.
+        """
+
 
     var onSelection: ((ChangedFile) -> Void)?
     var isBareRepository = false
@@ -141,12 +288,12 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     var canAutoRefresh = true { didSet { updateToolbar() } }
     var canUseFindInCommitFilesGitGrep: Bool { supportsFindInCommitFilesGitGrep && mode != .plain }
 
-    private(set) var showsUntrackedFiles = true
+    var showsUntrackedFiles = true
     private(set) var showsSkipWorktreeFiles = false
 
     private(set) var grepText = ""
 
-    private static var remembered: RememberedDiffFile?
+    static var remembered: RememberedDiffFile?
     private var submoduleStatuses: [String: FileStatusSubmodule] = [:]
     static func repositoryChanged() { remembered = nil }
 
@@ -681,17 +828,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         let allParents = NSMenuItem(title: "Show file differences for all parents", action: #selector(toggleShowDiffForAllParents), keyEquivalent: "")
         allParents.target = self
         allParents.state = preferences.showDiffForAllParents ? .on : .off
-        allParents.toolTip = """
-            Show all differences between the selected commits, not limiting to only one difference.
-
-            - For a single selected commit, show the difference with its parent commit.
-            - For a single selected merge commit, show the difference with all parents.
-            - For two selected commits with a common ancestor (BASE), show the difference
-            between the commits as well as the difference from BASE to the selected commits.
-            See documentation for more details about icons and range diffs.
-            - For multiple selected commits (up to four), show the difference for
-            all the first selected with the last selected commit.
-            """
+        allParents.toolTip = Self.showDiffForAllParentsToolTip
         menu.addItem(allParents)
         menu.addItem(.separator())
         let toolbarItem = NSMenuItem(title: "Toolbar", action: nil, keyEquivalent: "")
@@ -966,10 +1103,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
                                        imageName: section.imageName, children: children)
             }
         }
-        var files = plainFiles.filter(isFilterMatch)
-        if selectionScope == .workingTree, !AppSettingsStore.shared.fileStatusListPreferences.showsUntrackedFiles {
-            files.removeAll { $0.changeType == .added }
-        }
+        let files = plainFiles.filter(isFilterMatch)
         let leaves = ChangedFileListTreeBuilder.build(files: files, grouping: grouping, isTreeMode: isTreeMode,
                                                       usesDenseTree: usesDenseTree, showsGroupNodesInFlatList: showsGroupNodesInFlatList)
         guard isTreeMode, !leaves.isEmpty else { return leaves }
@@ -1273,64 +1407,8 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         context.canCherryPick = canCherryPick
         context.canUseGrep = canUseFindInCommitFilesGitGrep
         context.diffTools = diffTools
-        let fileManager = FileManager.default
-        var allFiles = !items.isEmpty, allDirectories = !items.isEmpty, allFilesOrUntrackedDirectories = !items.isEmpty
-        var anyExists = false
-        for item in items {
-            guard let url = repositoryURL?.appendingPathComponent(item.file.path) else { allFiles = false; allDirectories = false; allFilesOrUntrackedDirectories = false; break }
-            var isDirectory: ObjCBool = false
-            let exists = fileManager.fileExists(atPath: url.path, isDirectory: &isDirectory)
-            let fileExists = exists && !isDirectory.boolValue
-            let directoryExists = exists && isDirectory.boolValue
-            allFiles = allFiles && fileExists
-            allDirectories = allDirectories && directoryExists
-            allFilesOrUntrackedDirectories = allFilesOrUntrackedDirectories && (fileExists || (!item.file.isTracked && allDirectories))
-            if exists || fileManager.fileExists(atPath: url.deletingLastPathComponent().path) { anyExists = true }
-        }
-        context.allFilesExist = allFiles
-        context.allDirectoriesExist = allDirectories
-        context.allFilesOrUntrackedDirectoriesExist = allFilesOrUntrackedDirectories
-        context.anyFileOrParentExists = anyExists
-
-        func describeAll(_ revisions: [RevisionID?]) -> String {
-            var seen: [RevisionID?] = []
-            for revision in revisions where !seen.contains(revision) { seen.append(revision) }
-            return seen.count == 1 ? describe(seen[0]) : seen.count > 1 ? "<multiple>" : ""
-        }
-        context.secondDescription = describeAll(items.map { Optional($0.second) })
-        context.firstDescription = describeAll(items.map(\.first))
-        context.resetSecondDescription = items.first.map { describe($0.second) } ?? ""
-        context.resetFirstDescription = items.first.map { describe($0.first) } ?? ""
-
-        let selectedRevision = context.selectedRevision
-        let firstIDs = items.map(\.first)
-        let localExists = items.contains { !$0.file.isTracked }
-            || items.contains { item in repositoryURL.map { fileManager.fileExists(atPath: $0.appendingPathComponent(item.file.path).path) } ?? false }
-        let allAreNew = !items.isEmpty && items.allSatisfy { $0.file.changeType == .added || !$0.file.isTracked }
-        let allAreDeleted = !items.isEmpty && items.allSatisfy { $0.file.changeType == .deleted }
-        let firstIsParent = selectedRevision.map { selected in
-            let parents = parentsOf(selected)
-            return firstIDs.allSatisfy { $0.map(parents.contains) == true }
-        } ?? false
-        context.hideToLocal = (selectedRevision == .workingDirectory && firstIDs.allSatisfy { $0 == .index })
-            || (selectedRevision == .index && firstIDs.allSatisfy { $0 == .workingDirectory })
-        context.firstToSelectedEnabled = selectedRevision != nil
-        context.firstToLocalEnabled = selectedRevision != nil && localExists && (!firstIsParent || !allAreNew) && !firstIDs.contains(.workingDirectory)
-        context.selectedToLocalEnabled = selectedRevision != nil && localExists && !allAreDeleted && selectedRevision != .workingDirectory
-
-        let files = items.map { RememberedDiffFile(item: $0) }
-        if files.count == 2 {
-            let firstIndex = focusedItem == items[0] ? 1 : 0
-            context.diffTwoSelectedEnabled = files[firstIndex].canUseAsFirst && files[1 - firstIndex].canUseAsSecond
-        }
-        if let remembered = Self.remembered {
-            context.rememberedName = remembered.path
-            context.diffWithRememberedEnabled = files.count == 1 && files[0] != remembered && files[0].canUseAsSecond
-        }
-        if files.count == 1 {
-            context.rememberSecondEnabled = files[0].canUseAsFirst(secondRevision: true)
-            context.rememberFirstEnabled = files[0].canUseAsFirst(secondRevision: false)
-        }
+        FileStatusContextMenu.applyFileState(to: &context, items: items, focused: focusedItem, repositoryURL: repositoryURL,
+                                             remembered: Self.remembered, describe: describe, parentsOf: parentsOf)
 
         let selectedNodes = outlineView.selectedRowIndexes.compactMap { outlineView.item(atRow: $0) as? ChangedFileNode }
         context.hasSubnodes = selectedNodes.contains { !$0.children.isEmpty }
@@ -1349,23 +1427,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         }
         let context = menuContext()
         populatePlaceholderMenu(menu, with: ChangedFileContextMenuBuilder.build(context))
-        if let copy = menuItem(withIdentifier: "file.copyPaths", in: menu) {
-            let submenu = NSMenu(title: copy.title)
-            submenu.autoenablesItems = false
-            for kind in FileStatusCopyPathKind.allCases {
-                let choice = NSMenuItem(title: kind.title, action: #selector(performMenuItem(_:)), keyEquivalent: "")
-                choice.identifier = .init("file.copyPaths." + kind.rawValue)
-                choice.target = self
-                choice.isEnabled = copy.isEnabled
-                if kind == .fullNative {
-                    choice.attributedTitle = NSAttributedString(string: choice.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
-                }
-                submenu.addItem(choice)
-            }
-            copy.submenu = submenu
-            copy.target = self
-            copy.action = #selector(performMenuItem(_:))
-        }
+        FileStatusContextMenu.attachCopyPaths(to: menu, target: self, action: #selector(performMenuItem(_:)))
         func bind(_ menu: NSMenu) {
             for item in menu.items {
                 if let submenu = item.submenu { bind(submenu); continue }
@@ -1385,39 +1447,15 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
             }
         }
         bind(menu)
-        let images = ["file.submodule.update": "SubmodulesUpdate", "file.submodule.reset": "ResetWorkingDirChanges", "file.submodule.stash": "stash", "file.submodule.commit": "RepoStateDirtySubmodules", "file.stage": "Stage", "file.unstage": "Unstage", "file.reset": "ResetWorkingDirChanges", "file.cherryPick": "CherryPick", "file.difftool.menu": "Diff", "file.open.local": "EditFile", "file.open.localWith": "EditFile", "file.open.revision": "ViewFile", "file.open.revisionWith": "ViewFile", "file.edit.local": "EditFile", "file.save": "SaveAs", "file.delete": "DeleteFile", "file.copyPaths": "CopyPaths", "file.showFinder": "BrowseFileExplorer", "file.showFileTree": "FileTree", "file.filterGrid": "FunnelPencil", "file.history": "FileHistory", "file.blame": "Blame", "file.findCommit": "ViewFile", "file.ignore.gitignore": "AddToGitIgnore", "file.ignore.exclude": "AddToGitIgnore", "file.stopTracking": "StopTrackingFile", "sort.pathTree": "FolderClosed", "sort.extensionTree": "File", "sort.statusTree": "FileStatusModified"]
-        for (id, image) in images {
-            if let item = menuItem(withIdentifier: id, in: menu) { AppKitFactory.setMenuImage(image, for: item) }
-        }
-        if let move = menuItem(withIdentifier: "file.move", in: menu) { AppKitFactory.setMenuImage("FileStatusRenamed", for: move, adaptLightness: true) }
+        FileStatusContextMenu.applyImages(to: menu)
         if mode != .plain {
-            menuItem(withIdentifier: "file.skipWorktree", in: menu)?.state = items.contains(where: \.file.isSkipWorktree) ? .on : .off
-            menuItem(withIdentifier: "file.assumeUnchanged", in: menu)?.state = items.contains(where: \.file.isAssumeUnchanged) ? .on : .off
             menuItem(withIdentifier: "file.showFindCommit", in: menu)?.state = grepBox.isHidden ? .off : .on
             menuItem(withIdentifier: "file.blame", in: menu)?.state = isBlameShown ? .on : .off
-            menuItem(withIdentifier: "file.skipWorktree", in: menu)?.toolTip = "Hide already tracked files that will change but that you don't want to commit.\nTo see these files, use the \"Show skip-worktree files\" option."
-            menuItem(withIdentifier: "file.assumeUnchanged", in: menu)?.toolTip = "Tell git to not check the status of this file for performance benefits.\nUse this feature when a file is big and never change.\nGit will never check if the file has changed that will improve status check performance."
-            for (id, _) in ChangedFileContextMenuBuilder.sortByEntries {
-                let tag: Int = ["sort.pathTree": 0, "sort.pathFlat": 1, "sort.extensionTree": 2, "sort.extensionFlat": 3, "sort.statusTree": 4, "sort.statusFlat": 5][id] ?? 0
-                let itemGrouping: FileStatusGrouping = tag < 2 ? .path : tag < 4 ? .fileExtension : .status
-                menuItem(withIdentifier: id, in: menu)?.state = itemGrouping == grouping && tag.isMultiple(of: 2) == isTreeMode ? .on : .off
-            }
-            for id in ["file.stage", "file.unstage", "file.difftool", "file.reset.first"] {
-                if let item = menuItem(withIdentifier: id, in: menu) {
-                    item.attributedTitle = NSAttributedString(string: item.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
-                }
-            }
             if let history = menuItem(withIdentifier: "file.history", in: menu), hasFileTreeBlameHandoff,
                !(items.first?.file.isSubmodule == true && AppSettingsStore.shared.preferences.openSubmoduleDiffInSeparateWindow) {
                 history.attributedTitle = NSAttributedString(string: history.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
             }
-            for id in ["file.difftool.captionFirst", "file.difftool.captionSecond"] {
-                if let caption = menuItem(withIdentifier: id, in: menu) {
-                    let font = NSFontManager.shared.convert(NSFont.systemFont(ofSize: NSFont.systemFontSize), toHaveTrait: .italicFontMask)
-                    caption.attributedTitle = NSAttributedString(string: caption.title, attributes: [.font: font])
-                }
-            }
-            applyShortcutTitles(menu)
+            FileStatusContextMenu.applyPresentation(to: menu, items: items, grouping: grouping, isTreeMode: isTreeMode)
         }
         if onScript != nil, mode != .plain {
             let scriptItems = Self.userScriptItems(((try? ApplicationScriptsStore.shared.load()) ?? []).filter(\.enabled), target: self, action: #selector(runFileScript(_:)))
@@ -1442,8 +1480,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
             let item = NSMenuItem(title: script.displayName, action: action, keyEquivalent: "")
             item.target = target
             item.representedObject = script
-            if let path = script.iconFilePath { item.image = NSImage(contentsOfFile: path) }
-            if item.image == nil, let icon = script.icon { item.image = AppKitFactory.resourceImage(icon) }
+            if let image = script.menuImage { AppKitFactory.setMenuImage(image, for: item) }
             if script.onEvent == .showInFileList { direct.append(item) } else { hostMenu.addItem(item) }
         }
         host.submenu = hostMenu
@@ -1452,23 +1489,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
 
     @objc private func runFileScript(_ item: NSMenuItem) {
         if let script = item.representedObject as? ScriptDefinition { onScript?(script) }
-    }
-
-    private func applyShortcutTitles(_ menu: NSMenu) {
-        for item in menu.items {
-            if let submenu = item.submenu { applyShortcutTitles(submenu) }
-            guard let rawID = item.identifier?.rawValue else { continue }
-            let id = rawID.hasSuffix(".tools") ? String(rawID.dropLast(6)) : rawID
-            let tool = rawID.hasSuffix(".tools") ? item.submenu?.items.first : nil
-            if let tool {
-                tool.attributedTitle = NSAttributedString(string: tool.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
-            }
-            guard let chord = ApplicationHotkeys.shared.chord(for: id),
-                  ApplicationHotkeys.definitions.contains(where: { $0.id == id && $0.category == "File status list" }) else { continue }
-            let shortcutItem = tool ?? (id == "file.copyPaths" ? item.submenu?.items.first { $0.identifier?.rawValue == "file.copyPaths.fullNative" } ?? item : item)
-            shortcutItem.keyEquivalent = chord.key
-            shortcutItem.keyEquivalentModifierMask = NSEvent.ModifierFlags(rawValue: chord.modifiers)
-        }
     }
 
     @objc private func performMenuItem(_ sender: NSMenuItem) {
@@ -1662,7 +1682,7 @@ enum FileSearchWindow {
         var didClose = false
         weak var panel: NSWindow?
         var standalonePanel: NSWindow?
-        private let field = NSTextField()
+        private let field = NSTextField(string: "")
         private let table = NSTableView()
         private let scroll = NSScrollView()
         private var results: [ChangedFile] = []
@@ -1741,7 +1761,7 @@ enum FileSearchWindow {
 
         func numberOfRows(in tableView: NSTableView) -> Int { results.count }
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            let label = NSTextField(labelWithString: results[row].path)
+            let label = TableLabel(labelWithString: results[row].path)
             label.lineBreakMode = .byTruncatingMiddle
             return label
         }
@@ -1768,7 +1788,7 @@ final class FindInCommitFilesGitGrepWindowController: NSWindowController, NSWind
     private let toggle: (Bool) -> Void
     private let closed: () -> Void
     private let findBox = NSComboBox()
-    private let optionsField = NSTextField()
+    private let optionsField = NSTextField(string: "")
     private let matchCase = NSButton(checkboxWithTitle: "Match case", target: nil, action: nil)
     private let wholeWord = NSButton(checkboxWithTitle: "Match whole word", target: nil, action: nil)
     private let showSearchBox = NSButton(checkboxWithTitle: "Show 'Find in commit files using git-grep'", target: nil, action: nil)
@@ -1813,6 +1833,7 @@ final class FindInCommitFilesGitGrepWindowController: NSWindowController, NSWind
         help.setAccessibilityIdentifier("GitGrepHelp")
         let footer = NSStackView(views: [showSearchBox, NSView(), find])
         let grid = NSGridView(views: [[findLabel, findBox], [optionsLabel, optionsField], [NSGridCell.emptyContentView, matchCase], [NSGridCell.emptyContentView, wholeWord], [help, footer]])
+        grid.yPlacement = .center
         grid.column(at: 0).xPlacement = .trailing
         grid.column(at: 1).xPlacement = .fill
         grid.rowSpacing = 6

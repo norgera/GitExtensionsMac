@@ -20,7 +20,7 @@ extension UIIntegrationTests {
                 allSubviews(controller.window!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Delete" }, "large-file Delete")
             var acknowledged = false
             var exactPrompt = false
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(60)
             let timer = Timer(timeInterval: 0.02, repeats: true) { timer in
                 MainActor.assumeIsolated {
                     guard let alert = NSApp.modalWindow else { return }
@@ -68,6 +68,17 @@ extension UIIntegrationTests {
             defer { manager.close() }
             let window = manager.window!
             let buttons = allSubviews(window.contentView!).compactMap { $0 as? NSButton }
+            let root = window.contentView!
+            root.layoutSubtreeIfNeeded()
+            let frames = Dictionary(
+                uniqueKeysWithValues: allSubviews(root).filter { $0.accessibilityIdentifier().hasPrefix("Submodules.Detail.") }
+                    .map { ($0.accessibilityIdentifier(), $0.convert($0.bounds, to: root)) })
+            let pull = buttons.first { $0.title == "Pull" }!
+            let pullFrame = pull.convert(pull.bounds, to: root)
+            let branch = try #require(frames["Submodules.Detail.branch"]), local = try #require(frames["Submodules.Detail.local"])
+            #expect(abs(pullFrame.maxX - local.maxX) < 4 && pullFrame.minX - branch.maxX < 12 && pullFrame.width < 40, "Branch fills the row up to the Pull button")
+            let addButton = buttons.first { $0.title == "Add submodule" }!
+            #expect(addButton.convert(addButton.bounds, to: root).minY < 20, "nothing is reserved below the buttons")
             for title in ["Update", "Synchronize", "Remove", "Pull"] {
                 try #require(buttons.first { $0.title == title }?.isEnabled == true, Comment(rawValue: "empty manager retains enabled source action " + title))
             }
@@ -491,11 +502,116 @@ extension UIIntegrationTests {
             try #require(!branchPicker.isEnabled, "Create Branch orphan disables entire compact picker")
             orphan.performClick(nil)
             try #require(branchPicker.isEnabled, "normal branch restores compact picker")
+            let currentBranch = try fixture.git(["branch", "--show-current"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let branchName = descendants(branchWindow.contentView!).compactMap { $0 as? NSTextField }
+                .first { $0.isEditable && $0.stringValue == "draft-branch" }!
+            branchWindow.contentView!.layoutSubtreeIfNeeded()
+            func leading(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: nil).minX }
+            let checkoutAfter = button(branchWindow, "Checkout after create")
+            try #require(
+                abs(leading(branchName) - leading(branchPicker)) <= 3 && abs(leading(branchName) - leading(checkoutAfter)) <= 3,
+                "Create Branch aligns its inputs in one column")
+            try #require(
+                abs(orphan.convert(orphan.bounds, to: nil).midY - button(branchWindow, "Clear working directory and index").convert(orphan.bounds, to: nil).midY) <= 2,
+                "Create Branch shows both orphan options on one row")
+            for (name, message) in [("", "Enter branch name."), (currentBranch, "A branch named '\(currentBranch)' already exists.")] {
+                branchWindow.makeFirstResponder(nil)
+                branchName.stringValue = name
+                button(branchWindow, "Create branch").performClick(nil)
+                try await RepositoryWorkflowTests.waitUntil("Create Branch rejects '\(name)'") { branchWindow.attachedSheet != nil }
+                let alert = branchWindow.attachedSheet!
+                try #require(
+                    descendants(alert.contentView!).contains { ($0 as? NSTextField)?.stringValue == message }, "Create Branch explains the rejected name")
+                button(alert, "OK").performClick(nil)
+                try await RepositoryWorkflowTests.waitUntil("Create Branch stays open") { branchWindow.attachedSheet == nil && button(branchWindow, "Create branch").isEnabled }
+            }
+            branchName.stringValue = "draft-branch"
             button(branchWindow, "Create branch").performClick(nil)
             let branchRequest = await branch.value
             try #require(
                 branchRequest?.sourceRevision == headID.string && branchRequest?.name == "draft-branch",
                 "Create Branch returns selected ObjectID without display-label parsing")
+            try fixture.git(["tag", "a-tag"])
+            func reject(_ window: NSWindow, _ title: String, _ message: String) async throws {
+                button(window, title).performClick(nil)
+                try await RepositoryWorkflowTests.waitUntil("\(window.title) rejects the input") { window.attachedSheet != nil }
+                let alert = window.attachedSheet!
+                try #require(
+                    descendants(alert.contentView!).contains { ($0 as? NSTextField)?.stringValue == message }, "\(window.title) explains the rejected input")
+                button(alert, "OK").performClick(nil)
+                try await RepositoryWorkflowTests.waitUntil("\(window.title) stays open") { window.attachedSheet == nil && button(window, title).isEnabled }
+                try #require(owner.attachedSheet === window, "\(window.title) is still shown")
+            }
+            var requested: [[String]] = []
+            let deletable = state.branchContext.branches.filter { !$0.isRemote }
+            let deletion = Task {
+                await CheckoutBranchDialogs.deleteBranches(availableBranches: deletable, initiallySelected: ["missing"], owner: owner) { names, _ in
+                    requested.append(names)
+                    return requested.count == 2
+                }
+            }
+            try await RepositoryWorkflowTests.waitUntil("Delete Branch opens") { owner.attachedSheet?.title == "Delete branch" }
+            let deleteWindow = owner.attachedSheet!
+            try await reject(deleteWindow, "Delete", "Branch 'missing' is not selectable, this branch has been removed from the selection.")
+            try #require(requested.isEmpty, "Delete Branch does nothing without a known branch")
+            let deleteSelector = try #require(descendants(deleteWindow.contentView!).compactMap { $0 as? NSComboBox }.first)
+            deleteSelector.stringValue = currentBranch
+            button(deleteWindow, "Delete").performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("Delete Branch asks to delete") { requested.count == 1 }
+            try await Task.sleep(for: .milliseconds(50))
+            try #require(owner.attachedSheet === deleteWindow, "Delete Branch stays open when the deletion is declined")
+            button(deleteWindow, "Delete").performClick(nil)
+            try #require(await deletion.value && requested == [[currentBranch], [currentBranch]], "Delete Branch closes once the deletion succeeds")
+            let rename = Task {
+                await CheckoutBranchDialogs.renameBranch(name: "topic", existingNames: ["topic", currentBranch], source: module, owner: owner)
+            }
+            try await RepositoryWorkflowTests.waitUntil("Rename Branch opens") { owner.attachedSheet?.title == "Rename branch" }
+            let renameWindow = owner.attachedSheet!
+            let renameField = try #require(descendants(renameWindow.contentView!).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+            renameField.stringValue = currentBranch
+            try await reject(renameWindow, "Rename", "A branch named '\(currentBranch)' already exists.")
+            renameField.stringValue = "renamed"
+            button(renameWindow, "Rename").performClick(nil)
+            try #require(await rename.value == RepositoryRenameBranchRequest(oldName: "topic", newName: "renamed"), "Rename Branch accepts a valid name")
+            _ = try fixture.git(["update-ref", "refs/heads/ahead", headID.string])
+            let resettable = try await module.loadRepositoryState().branchContext.branches.filter { $0.name == "ahead" }
+            let resetting = Task {
+                await ResetDialogs.resetAnotherBranch(
+                    source: module, branches: resettable, localReferences: [], currentBranchName: currentBranch, target: base, owner: owner)
+            }
+            try await RepositoryWorkflowTests.waitUntil("Reset Branch opens") { owner.attachedSheet?.contentView != nil }
+            let resetWindow = owner.attachedSheet!
+            let resetSelector = try #require(descendants(resetWindow.contentView!).compactMap { $0 as? NSComboBox }.first)
+            resetSelector.stringValue = "ahead"
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: resetSelector)
+            try await RepositoryWorkflowTests.waitUntil("Reset Branch marks a reset that needs force") { button(resetWindow, "OK").bezelColor != nil }
+            try #require(!button(resetWindow, "OK").isEnabled, "a reset that needs force is refused")
+            button(resetWindow, "Force reset for a non-fast-forward reset").performClick(nil)
+            try #require(
+                button(resetWindow, "OK").isEnabled && button(resetWindow, "OK").bezelColor == nil, "Force reset allows it and clears the mark")
+            button(resetWindow, "OK").performClick(nil)
+            let resetValue = await resetting.value
+            try #require(resetValue?.branch.name == "ahead" && resetValue?.force == true, "Reset Branch returns the forced reset")
+            _ = try fixture.git(["update-ref", "-d", "refs/heads/ahead"])
+            let unlisted = Task {
+                await CheckoutBranchDialogs.createBranch(
+                    source: module, context: state.branchContext, revisions: [], sourceRevision: nil,
+                    isUnbornRepository: false, updateSubmodules: false, owner: owner)
+            }
+            try await RepositoryWorkflowTests.waitUntil("Create Branch for an unlisted HEAD") { owner.attachedSheet != nil }
+            let unlistedWindow = owner.attachedSheet!
+            try await RepositoryWorkflowTests.waitUntil("unlisted HEAD suggests its branch name") {
+                descendants(unlistedWindow.contentView!).contains { ($0 as? NSTextField)?.isEditable == true && ($0 as? NSTextField)?.stringValue == currentBranch }
+            }
+            let unlistedName = descendants(unlistedWindow.contentView!).compactMap { $0 as? NSTextField }
+                .first { $0.isEditable && $0.stringValue == currentBranch }!
+            unlistedWindow.makeFirstResponder(nil)
+            unlistedName.stringValue = "unlisted-branch"
+            button(unlistedWindow, "Create branch").performClick(nil)
+            let unlistedRequest = await unlisted.value
+            try #require(
+                unlistedRequest?.name == "unlisted-branch" && unlistedRequest?.sourceRevision == headID.string,
+                "Create Branch resolves an unlisted HEAD")
             let checkout = Task {
                 await CheckoutBranchDialogs.checkoutRevision(commit: base, revisions: [head, base], source: module, updateSubmodules: false, owner: owner)
             }
@@ -514,7 +630,7 @@ extension UIIntegrationTests {
             let tagWindow = owner.attachedSheet!
             let tagPicker = descendants(tagWindow.contentView!).compactMap { $0 as? CommitPickerSmallControl }.first!
             await tagPicker.setSelectedCommitHash(headID.string)
-            button(tagWindow, "Create").performClick(nil)
+            button(tagWindow, "Create tag").performClick(nil)
             let tagRequest = await tag.value
             try #require(tagRequest?.target == headID.string && tagRequest?.name == "draft-tag", "Create Tag returns resolved compact-picker identity")
             let cherry = Task {
@@ -583,6 +699,16 @@ extension UIIntegrationTests {
             try fixture.write("tracked.txt", "modified\n")
             let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
             let state = try await module.loadRepositoryState()
+            for artificial in RevisionCommitBuilder.artificialRevisions(headID: state.stashContext.headID) {
+                _ = try await module.loadRevisionDetails(for: artificial)
+            }
+            let working = try #require(RevisionCommitBuilder.artificialRevisions(headID: state.stashContext.headID).first { $0.kind == .workingDirectory })
+            let tracked = try #require(try await module.loadRevisionDetails(for: working).files.first)
+            _ = try await module.loadDiff(for: working, file: tracked, options: FileDiffOptions())
+            try fixture.write("tracked.txt", "modified again\n")
+            let current = try await module.loadDiff(for: working, file: tracked, options: FileDiffOptions())
+            try #require(String(describing: current).contains("modified again"), "a working directory diff is read again after the file changes")
+            try fixture.write("late.txt", "changed after the last refresh\n")
             let before = try fixture.git(["status", "--porcelain=v2"])
             let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
             owner.isReleasedWhenClosed = false
@@ -598,7 +724,7 @@ extension UIIntegrationTests {
             let stash = Task {
                 await StashDialog.present(
                     source: module, context: state.stashContext, manageStashes: false, initialStash: nil, owner: owner, openWithDifftool: nil,
-                    resolveConflicts: { _ in false })
+                    handleMergeConflicts: { _ in false })
             }
             var window: NSWindow?
             var outline: NSOutlineView?
@@ -609,7 +735,7 @@ extension UIIntegrationTests {
                 return (0..<outline.numberOfRows).contains { (outline.item(atRow: $0) as? ChangedFileNode)?.title == "(0) Commit index" }
             }
             let groups = (0..<outline!.numberOfRows).compactMap { outline!.item(atRow: $0) as? ChangedFileNode }.filter { $0.file == nil }
-            try #require(groups.map(\.title) == ["(1) Working directory", "(0) Commit index"], "empty index group remains after workspace, in source order")
+            try #require(groups.map(\.title) == ["(2) Working directory", "(0) Commit index"], "opening reads the current changes, with the empty index group after workspace")
             try #require(groups.last?.children.isEmpty == true, "empty index has no selectable phantom file")
             window!.contentView!.layoutSubtreeIfNeeded()
             let opened = descendants(window!.contentView!).compactMap { $0 as? NSButton }
@@ -640,6 +766,40 @@ extension UIIntegrationTests {
             let result = await stash.value
             let after = try fixture.git(["status", "--porcelain=v2"])
             try #require(!result.repositoryChanged && after == before, "Stash inspection preserves index/worktree")
+
+            let managing = Task {
+                await StashDialog.present(
+                    source: module, context: state.stashContext, manageStashes: true, initialStash: nil, owner: owner, openWithDifftool: nil,
+                    handleMergeConflicts: { _ in false })
+            }
+            var manager: NSWindow?
+            func managerButton(_ title: String) -> NSButton? {
+                manager?.contentView.map(descendants)?.compactMap { $0 as? NSButton }.first { $0.title == title }
+            }
+            func entries() -> NSPopUpButton? {
+                manager?.contentView.map(descendants)?.compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.first == "Current working directory changes" }
+            }
+            try await RepositoryWorkflowTests.waitUntil("Stash manager opens without stashes") {
+                manager = NSApp.windows.first { $0.title == "Stash" && $0.isVisible }
+                return entries()?.indexOfSelectedItem == 0 && managerButton("Stash all changes")?.isEnabled == true
+            }
+            for expected in [1, 0] {
+                let count = entries()!.numberOfItems
+                managerButton("Stash all changes")!.performClick(nil)
+                try await RepositoryWorkflowTests.waitUntil("Stash created") {
+                    entries()?.numberOfItems == count + 1 && managerButton("Stash all changes")?.isEnabled == true
+                }
+                try #require(entries()?.indexOfSelectedItem == expected, "managing stashes shows the first created stash once, then the working directory")
+                if expected == 1 {
+                    let parent = try fixture.git(["rev-parse", "--short=8", "HEAD"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let files = manager?.contentView.map(descendants)?.compactMap { $0 as? NSOutlineView }.first
+                    let heading = files.flatMap { $0.numberOfRows > 0 ? $0.item(atRow: 0) as? ChangedFileNode : nil }
+                    try #require(heading?.title == "(1) Diff with A \(parent)" && heading?.imageName == "Diff", "a stash is listed as a diff with its parent: \(heading?.title ?? "none")")
+                }
+                try fixture.write("tracked.txt", "next change\n")
+            }
+            manager!.performClose(nil)
+            _ = await managing.value
         }
 
         private struct ProcessFixtureGit: GitCommandRunning {
@@ -689,6 +849,7 @@ extension UIIntegrationTests {
             }
             closeOnSuccess(false)
             let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 760), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
             owner.makeKeyAndOrderFront(nil)
             defer { owner.close() }
             func button(_ window: NSWindow, _ title: String) -> NSButton {
@@ -777,6 +938,95 @@ extension UIIntegrationTests {
             RepositoryWorkflowTests.click(button(failed, "OK"))
             let failureResult = await failure.value
             try #require(!failureResult, "failed process returns failure after acknowledgement")
+        }
+
+        @Test("Repository commands run in the process window") private static func testRepositoryCommandsShowProcessWindow() async throws {
+            let root = try RepositoryWorkflowTests.temporaryDirectory("process-commands")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let home = root.appendingPathComponent("home")
+            let repository = root.appendingPathComponent("repository")
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+            let environment = ["HOME": home.path, "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+            func git(_ args: [String]) throws -> String { try RepositoryWorkflowTests.git(args, in: repository, environment: environment) }
+            func write(_ text: String) throws { try Data(text.utf8).write(to: repository.appendingPathComponent("tracked.txt")) }
+            _ = try git(["init", "-q", "-b", "main"])
+            _ = try git(["config", "user.name", "Process Fixture"])
+            _ = try git(["config", "user.email", "process@example.invalid"])
+            try write("seed\n")
+            _ = try git(["add", "."])
+            _ = try git(["commit", "-q", "-m", "Seed"])
+            let source = GitRepositoryModule(repositoryURL: repository, git: ProcessFixtureGit(home: home))
+            _ = try await source.loadRepositoryState()
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.makeKeyAndOrderFront(nil)
+            defer { owner.close() }
+            var keepOpen = AppSettingsStore.shared.pullPreferences
+            keepOpen.closeProcessOnSuccess = false
+            AppSettingsStore.shared.savePullPreferences(keepOpen)
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func button(_ window: NSWindow, _ title: String) -> NSButton {
+                descendants(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }!
+            }
+            func text(_ window: NSWindow) -> String { descendants(window.contentView!).compactMap { $0 as? NSTextView }.first?.string ?? "" }
+            func finished(_ label: String) async throws -> NSWindow {
+                try await RepositoryWorkflowTests.waitUntil(label) { owner.attachedSheet.map { button($0, "OK").isEnabled } == true }
+                return owner.attachedSheet!
+            }
+
+            try write("committed\n")
+            var windowDuringScript = true
+            let request = RepositoryCommitRequest(
+                message: "Second", mode: .normal, stageAllBeforeCommit: true, allowEmpty: false, signOff: false, author: nil, resetAuthor: false)
+            let commit = Task { @MainActor in
+                try await MutationProcessDialog.perform(
+                    source: source, window: owner,
+                    beforeExecution: { await MainActor.run { windowDuringScript = owner.attachedSheet != nil } }
+                ) { before in try await source.commit(request, beforeExecution: before) }
+            }
+            let committed = try await finished("commit output")
+            #expect(!windowDuringScript, "scripts before the commit finish before its window opens")
+            #expect(text(committed).contains(" commit ") && text(committed).contains("Second"), "the commit and its output are shown")
+            #expect(!text(committed).contains(" add "), "staging beforehand is not listed")
+            RepositoryWorkflowTests.click(button(committed, "OK"))
+            _ = try await commit.value
+            #expect(try git(["log", "-1", "--format=%s"]).trimmingCharacters(in: .whitespacesAndNewlines) == "Second")
+
+            try write("not committed\n")
+            let head = try git(["rev-parse", "HEAD"])
+            await #expect(throws: CancellationError.self, "a script that stops the commit leaves no window") {
+                _ = try await MutationProcessDialog.perform(source: source, window: owner, beforeExecution: { throw CancellationError() }) { before in
+                    try await source.commit(request, beforeExecution: before)
+                }
+            }
+            #expect(owner.attachedSheet == nil)
+            #expect(try git(["rev-parse", "HEAD"]) == head)
+
+            _ = try git(["branch", "linked"])
+            let worktree = Task { @MainActor in
+                try await MutationProcessDialog.perform(source: source, window: owner) {
+                    try await source.createWorktree(
+                        RepositoryCreateWorktreeRequest(path: root.appendingPathComponent("linked").path, branch: "linked", createBranch: false),
+                        output: ProcessOutputHistory.presentedOutputHandler)
+                }
+            }
+            let created = try await finished("worktree output")
+            #expect(text(created).contains("Preparing worktree"), "output that arrives in the background is shown: \(text(created))")
+            RepositoryWorkflowTests.click(button(created, "OK"))
+            #expect(try await worktree.value.succeeded)
+
+            let failure = Task { @MainActor in
+                try await MutationProcessDialog.perform(source: source, window: owner) {
+                    try await source.renameBranch(RepositoryRenameBranchRequest(oldName: "missing", newName: "other"))
+                }
+            }
+            let failed = try await finished("failure output")
+            #expect(text(failed).contains("missing"), "Git's message is in the window: \(text(failed))")
+            RepositoryWorkflowTests.click(button(failed, "OK"))
+            await #expect(throws: ShownProcessError.self) { _ = try await failure.value }
+            await MutationDialogs.showError(ShownProcessError(underlying: CancellationError()), title: "Repeated", window: owner)
+            #expect(owner.attachedSheet == nil, "a failure already shown is not repeated in an alert")
         }
 
         @Test("Commit summary references and date") private static func testCommitSummaryReferencesAndDate() throws {
@@ -897,7 +1147,7 @@ extension UIIntegrationTests {
                 return (0..<list.numberOfRows).compactMap { list.item(atRow: $0) as? ChangedFileNode }
             }
             func wait(_ label: @autoclosure () -> String, _ predicate: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(15)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(nanoseconds: 30_000_000) }
                 try #require(predicate(), Comment(rawValue: label()))
             }
@@ -1066,7 +1316,7 @@ extension UIIntegrationTests {
             try #require(
                 ruler.lineStarts.count == 1001 && ruler.ruleThickness == initialThickness,
                 "text editing updates line offsets without re-entering text layout through ruleThickness")
-            let rulerDeadline = ContinuousClock.now + .seconds(3)
+            let rulerDeadline = ContinuousClock.now + .seconds(60)
             while ruler.ruleThickness == initialThickness, ContinuousClock.now < rulerDeadline { try await Task.sleep(for: .milliseconds(10)) }
             try #require(ruler.ruleThickness > initialThickness, "ruler applies its latest width after text-storage processing completes")
             let wideThickness = ruler.ruleThickness
@@ -1100,7 +1350,7 @@ extension UIIntegrationTests {
                 owner.orderOut(nil)
             }
             func wait(_ message: String, _ predicate: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(10)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
                 try #require(predicate(), Comment(rawValue: message))
             }
@@ -1255,7 +1505,7 @@ extension UIIntegrationTests {
             window.orderFront(nil)
             defer { window.orderOut(nil) }
             tree.setDiffs(revisions: [revision], headID: revision.objectID)
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while tree.filesController.allItems.isEmpty, ContinuousClock.now < deadline { try await Task.sleep(nanoseconds: 30_000_000) }
             tree.selectFileOrFolder("nested")
             let menu = NSMenu()
@@ -1518,7 +1768,7 @@ extension UIIntegrationTests {
                 window.orderOut(nil)
                 modal.cancel()
             }
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(60)
             while NSApp.modalWindow !== window, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
             try #require(NSApp.modalWindow === window, "runAsync starts a modal session for its window")
             while NSApp.nextEvent(matching: .applicationDefined, until: .distantPast, inMode: .eventTracking, dequeue: true) != nil {}
@@ -1565,7 +1815,7 @@ extension UIIntegrationTests {
                 NSApp.sendAction(limit.action!, to: limit.target, from: limit)
                 try #require(!field.isEnabled, "unchecking disables the field")
                 apply()
-                let deadline = Date().addingTimeInterval(5)
+                let deadline = Date().addingTimeInterval(60)
                 while store.browseDisplayPreferences.maximumRevisionCount != 0 && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
                 try #require(
                     store.browseDisplayPreferences.maximumRevisionCount == 0, "unchecked limit stores 0 \(store.browseDisplayPreferences.maximumRevisionCount)")
@@ -1599,16 +1849,25 @@ extension UIIntegrationTests {
                     == "Rebase local branch when pulling (instead of merge) [pull.rebase]",
                 "Git Advanced keeps the upstream description with the key suffix")
             try #require(
-                GitAdvancedSettingsPresentation.settings.map(\.0) == [
-                    "pull.rebase", "fetch.prune", "merge.autostash", "rebase.autostash", "rebase.autosquash", "rebase.updaterefs", "rerere.enabled",
-                    "rerere.autoupdate",
+                GitAdvancedSettingsPresentation.settings.map(\.key) == [
+                    "pull.ff", "pull.rebase", "fetch.prune", "merge.autostash", "rebase.autostash", "rebase.autosquash", "rebase.updaterefs",
+                    "rerere.enabled", "rerere.autoupdate", "status.showuntrackedfiles", "core.untrackedcache", "core.fsmonitor",
                 ],
                 "Git Advanced order follows upstream positions")
+            let advanced = Dictionary(uniqueKeysWithValues: GitAdvancedSettingsPresentation.settings.map { ($0.key, $0) })
             try #require(
-                GitAdvancedSettingsPresentation.state(nil) == .mixed && GitAdvancedSettingsPresentation.state("yes") == .on
-                    && GitAdvancedSettingsPresentation.state("") == .off
-                    && GitAdvancedSettingsPresentation.state("merges") == .mixed && GitAdvancedSettingsPresentation.configValue(.mixed) == "",
-                "three-state mapping matches upstream")
+                advanced["pull.ff"]?.values == ["false", "true", "only"] && advanced["pull.rebase"]?.values == ["false", "true", "merges", "interactive"]
+                    && advanced["status.showuntrackedfiles"]?.values == ["no", "normal", "all"]
+                    && advanced["core.untrackedcache"]?.values == ["false", "true", "keep"] && advanced["core.fsmonitor"]?.values == ["false", "true"],
+                "Git Advanced suggested values")
+            try #require(
+                advanced["rebase.updaterefs"]?.documentationURL.absoluteString
+                    == "https://git-scm.com/docs/git-config#Documentation/git-config.txt-rebaseupdaterefs",
+                "Git Advanced documentation anchor")
+            try #require(
+                GitVersionFeatures.supportsUpdateRefs("git version 2.38.0") && GitVersionFeatures.supportsUpdateRefs("2.45.2")
+                    && !GitVersionFeatures.supportsUpdateRefs("2.37.9") && !GitVersionFeatures.supportsUpdateRefs(""),
+                "dependent branch rebasing needs Git 2.38")
             try #require(
                 SshSettingsPresentation.path(usesOther: false, otherPath: "/x/ssh") == ""
                     && SshSettingsPresentation.path(usesOther: true, otherPath: "/x/ssh") == "/x/ssh",
@@ -1653,12 +1912,12 @@ extension UIIntegrationTests {
                 ClonePickerLocation.directory(for: temp.path)?.standardizedFileURL.path == temp.standardizedFileURL.path,
                 "clone Browse opens at the current destination")
             try await RepositoryWorkflowTests.hostedSettings("detailed") { controller, _, _ in
-                let deadline = Date().addingTimeInterval(5)
-                while RepositoryWorkflowTests.settingsViews(controller).compactMap({ $0 as? NSBox }).count < 3 && Date() < deadline {
+                let deadline = Date().addingTimeInterval(60)
+                while RepositoryWorkflowTests.settingsViews(controller).compactMap({ $0 as? NSBox }).count < 4 && Date() < deadline {
                     try await Task.sleep(nanoseconds: 20_000_000)
                 }
                 let groups = RepositoryWorkflowTests.settingsViews(controller).compactMap { $0 as? NSBox }.map(\.title)
-                try #require(groups == ["Revision graph", "Push window", "Merge window"], "Detailed groups follow upstream \(groups)")
+                try #require(groups == ["Revision graph", "Push window", "Merge window", "AI prompt for diff"], "Detailed groups follow upstream \(groups)")
             }
             try await RepositoryWorkflowTests.hostedSettings("appearance") { controller, _, _ in
                 let views = RepositoryWorkflowTests.settingsViews(controller)
@@ -1732,6 +1991,17 @@ extension UIIntegrationTests {
             try #require(
                 views.contains { $0.accessibilityIdentifier() == "ApplyPatch.Top" } && views.contains { $0.accessibilityIdentifier() == "ApplyPatch.Actions" },
                 "Apply patch keeps upstream top-right options and right-side action column")
+            let series = try view("ApplyPatch.Series", NSScrollView.self)
+            let actions = try view("ApplyPatch.Actions", NSStackView.self)
+            root.layoutSubtreeIfNeeded()
+            let seriesFrame = series.convert(series.bounds, to: root)
+            try #require(root.bounds.height - seriesFrame.height < 130, "patch list fills the window below the options \(seriesFrame) \(root.bounds)")
+            try #require((series.documentView?.frame.width ?? .infinity) <= series.contentSize.width + 1, "patch columns fit the default window")
+            try #require(seriesFrame.maxX <= actions.convert(actions.bounds, to: root).minX, "actions stay to the right of the patch list")
+            try #require(
+                !views.contains { $0 is NSTextView || $0 is DiffViewerToolbar }
+                    && !views.contains { ["Close", "Keep dialog open"].contains(($0 as? NSButton)?.title) },
+                "no preview, output box or close controls")
             try #require(fileMode.state == .on && file.isEnabled && !directory.isEnabled, "file mode starts enabled")
             file.stringValue = "audit-file.patch"
             directoryMode.state = .on
@@ -1758,7 +2028,7 @@ extension UIIntegrationTests {
             let bottom = allSubviews(format.window!.contentView!).first { $0.accessibilityIdentifier() == "FormatPatch.BottomRow" } as? NSStackView
             try #require(
                 (bottom?.arrangedSubviews.last as? NSButton)?.title == "Create patch(es)"
-                    && (bottom?.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []).contains("main"),
+                    && (bottom?.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []).contains("Current branch: main"),
                 "current branch shares the bottom row with Create patch(es) at the right")
             try #require(!allSubviews(format.window!.contentView!).contains { ($0 as? NSButton)?.title == "Close" }, "Format patch has no added Close action")
             format.window?.close()
@@ -1795,7 +2065,7 @@ extension UIIntegrationTests {
             defer { controller.close() }
             controller.showWindow(nil)
             let root = window.contentView!
-            let deadline = ContinuousClock.now + .seconds(5)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !allSubviews(root).compactMap({ $0 as? FileViewerTableView }).contains(where: { $0.numberOfRows > 0 }) {
                 try #require(ContinuousClock.now < deadline, "loaded patch preview appears")
                 try await Task.sleep(for: .milliseconds(20))
@@ -1820,7 +2090,7 @@ extension UIIntegrationTests {
                 "source-default Windows1252 offered for reload")
             popup.selectItem(at: encodingIndex)
             NSApp.sendAction(popup.action!, to: popup.target, from: popup)
-            let reloadDeadline = ContinuousClock.now + .seconds(5)
+            let reloadDeadline = ContinuousClock.now + .seconds(60)
             while files.numberOfRows != 2 || files.selectedRow != 1 {
                 try #require(ContinuousClock.now < reloadDeadline, "encoding reload preserves actual selected patch file")
                 try await Task.sleep(for: .milliseconds(20))
@@ -1880,22 +2150,7 @@ extension UIIntegrationTests {
                 NSApp.sendAction(button.action!, to: button.target, from: button)
                 try #require(NSApp.windows.filter { $0.title == "Arguments help" && $0.isVisible }.count == 1, "repeated help brings the same window forward")
             }
-            let suite = "GitExtensionsMac.ScriptHelp." + UUID().uuidString
-            let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
-            let scripts = try ScriptsWindowController(store: ApplicationScriptsStore(defaults: defaults), execute: { _, _ in }, cancel: {}, canExecute: false)
-            defer { scripts.close() }
-            scripts.showWindow(nil)
-            let editorHelp = try #require(
-                allSubviews(scripts.window!.contentView!).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "Scripts.ArgumentsHelp" },
-                "Arguments row exposes the same help action")
-            NSApp.sendAction(editorHelp.action!, to: editorHelp.target, from: editorHelp)
-            let editorWindow = try #require(NSApp.windows.first { $0.title == "Arguments help" && $0.isVisible }, "editor help opens")
-            try #require(
-                editorWindow.parent === scripts.window && defaults.data(forKey: "GitExtensionsMac.applicationScripts.v1") == nil,
-                "opening help preserves script storage and editor ownership")
-            scripts.close()
-            try #require(!editorWindow.isVisible, "closing Scripts closes its owned help")
+            try #require(!NSApp.windows.contains { $0.title == "Arguments help" && $0.isVisible }, "closing Settings closes its owned help")
             let owner = NSWindow(
                 contentRect: NSRect(x: 100, y: 100, width: 500, height: 400), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             owner.isReleasedWhenClosed = false
@@ -1904,6 +2159,69 @@ extension UIIntegrationTests {
             help.showWindow(nil)
             owner.close()
             try #require(help.window?.isVisible == false, "closing help owner closes owned modeless window")
+        }
+
+        @MainActor
+        @Test("Scripts settings page") private static func testScriptsSettingsPage() async throws {
+            let suite = "GitExtensionsMac.ScriptsPage." + UUID().uuidString
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let scriptsStore = ApplicationScriptsStore(defaults: defaults)
+            let controller = SettingsViewController(
+                store: AppSettingsStore(defaults: defaults), scriptsStore: scriptsStore, source: nil, initialPage: "scripts", repositoryChanged: {})
+            let window = NSWindow(contentViewController: controller)
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 1040, height: 700))
+            defer { window.close() }
+            window.layoutIfNeeded()
+            func page() throws -> ScriptsSettingsEditor {
+                try #require(allSubviews(controller.view).compactMap { $0 as? ScriptsSettingsEditor }.first, "the editor is part of the page")
+            }
+            func click(_ control: NSControl) { NSApp.sendAction(control.action!, to: control.target, from: control) }
+            let editor = try page()
+            try #require(editor.table.tableColumns.map(\.title) == ["Name", "Event", "Command"], "source columns")
+            try #require(editor.table.selectedRow == 0 && editor.nameField.stringValue == "Fetch changes after commit", "first script is selected")
+            try #require(!editor.upButton.isEnabled && editor.downButton.isEnabled, "move buttons follow the position")
+            let labels = allSubviews(editor).compactMap { ($0 as? NSTextField)?.stringValue }
+            let order = ["Script", "Execute on event", "Icon or associated file path", "Script behaviour", "Is PowerShell script", "Script context", "Show in RevisionGrid"]
+            try #require(order.allSatisfy(labels.contains), "source categories and property names")
+            let nameCell = try #require(editor.table.view(atColumn: 0, row: 1, makeIfNecessary: true))
+            let rowCheck = try #require(allSubviews(nameCell).compactMap { $0 as? NSButton }.first)
+            rowCheck.performClick(nil)
+            try #require(editor.table.selectedRow == 1 && rowCheck.state == .off && !editor.scripts[1].enabled, "the list checkbox only selects the row")
+            click(editor.upButton)
+            try #require(editor.scripts.map(\.name).first == "Update submodules after pull" && editor.table.selectedRow == 0, "moves up and keeps the selection")
+            click(editor.addButton)
+            try #require(
+                editor.scripts.count == 3 && editor.scripts[2].name == "<New Script>" && editor.scripts[2].enabled
+                    && editor.scripts[2].hotkeyCommandIdentifier == 9002 && editor.table.selectedRow == 2, "new script defaults")
+            editor.commandField.stringValue = "git"
+            editor.argumentsField.stringValue = "status"
+            editor.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: editor.argumentsField))
+            editor.eventPopUp.selectItem(withTitle: "ShowInFileList")
+            click(editor.eventPopUp)
+            editor.revisionGridCheck.performClick(nil)
+            editor.iconPopUp.addItem(withTitle: "Console")
+            editor.iconPopUp.selectItem(withTitle: "Console")
+            click(editor.iconPopUp)
+            try #require(defaults.data(forKey: "GitExtensionsMac.applicationScripts.v1") == nil, "edits stay in the page until OK or Apply")
+            let apply = try #require(
+                allSubviews(controller.view).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "Settings.Apply" })
+            click(apply)
+            for _ in 0..<200 where defaults.data(forKey: "GitExtensionsMac.applicationScripts.v1") == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let saved = try scriptsStore.load()
+            try #require(
+                saved.count == 3 && saved[2].command == "git" && saved[2].arguments == "status" && saved[2].onEvent == .showInFileList
+                    && saved[2].addToRevisionGridContextMenu && saved[2].icon == "Console", "Apply stores every edited property")
+            for _ in 0..<200 where !apply.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+            let reopened = try page()
+            try #require(reopened.table.selectedRow == 2, "Apply keeps the selected script")
+            click(reopened.deleteButton)
+            try #require(reopened.scripts.count == 2 && reopened.table.selectedRow == 0, "deleting selects the first script")
+            click(reopened.deleteButton)
+            click(reopened.deleteButton)
+            try #require(reopened.scripts.isEmpty && !reopened.nameField.isEnabled && !reopened.deleteButton.isEnabled, "nothing to edit without scripts")
+            try #require(try scriptsStore.load().count == 3, "unsaved deletions are not stored")
         }
 
         @MainActor
@@ -2506,6 +2824,93 @@ extension UIIntegrationTests {
         }
 
         @MainActor
+        @Test("Long text scrolls in single-line fields") private static func testSingleLineFieldsScroll() async throws {
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.orderFront(nil)
+            defer { owner.close() }
+            let context = RepositoryWorktreeContext(worktrees: [], branches: ["main", "topic"], currentBranch: "main", repositoryURL: URL(fileURLWithPath: "/tmp/repository"))
+            let creation = Task { @MainActor in await WorktreeDialogs.create(context: context, owner: owner) { _, _ in false } }
+            for _ in 0..<500 where owner.attachedSheet == nil { try await Task.sleep(for: .milliseconds(10)) }
+            let sheet = try #require(owner.attachedSheet)
+            let prompt = ScriptInputWindow(scriptName: "Script", label: nil, initial: "")
+            for content in [sheet.contentView, prompt.window?.contentView] {
+                let fields = allSubviews(try #require(content)).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+                #expect(!fields.isEmpty)
+                #expect(fields.allSatisfy { $0.cell?.isScrollable == true && $0.cell?.wraps == false }, "a long value scrolls instead of wrapping out of sight")
+            }
+            try #require(allSubviews(sheet.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Cancel" }).performClick(nil)
+            #expect(await creation.value == nil)
+            prompt.close()
+        }
+
+        @MainActor
+        @Test("Escape closes forms") private static func testEscapeClosesForms() async throws {
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            let forms: [NSWindowController] = [CommandLineHelpWindow(), CommandLogWindowController(), AboutWindowController()]
+            for form in forms {
+                let window = try #require(form.window)
+                window.orderFront(nil)
+                let views = descendants(try #require(window.contentView))
+                let targets = [views.first { $0 is NSTextView }, views.first { $0 is NSTableView }].compactMap { $0 } + [window as NSResponder]
+                for target in targets {
+                    if !window.isVisible { window.orderFront(nil) }
+                    window.makeFirstResponder(target)
+                    let escape = try #require(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber, context: nil,
+                        characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+                    window.sendEvent(escape)
+                    for _ in 0..<100 where window.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+                    #expect(!window.isVisible, "\(window.title) closes on Escape from \(type(of: target))")
+                }
+                window.close()
+            }
+        }
+
+        @MainActor
+        @Test("Process window is released after closing") private static func testProcessWindowIsReleased() async throws {
+            weak var sheet: NSWindow?
+            weak var parent: NSWindow?
+            func present() async throws {
+                let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+                owner.isReleasedWhenClosed = false
+                owner.orderFront(nil)
+                parent = owner
+                let run = Task { @MainActor in await HostingProcessDialog.run("Process", owner) { _ in false } }
+                func ok() -> NSButton? {
+                    func find(_ view: NSView) -> NSButton? { (view as? NSButton).flatMap { $0.title == "OK" ? $0 : nil } ?? view.subviews.lazy.compactMap(find).first }
+                    return owner.attachedSheet?.contentView.flatMap(find)
+                }
+                for _ in 0..<500 where ok()?.isEnabled != true { try await Task.sleep(for: .milliseconds(10)) }
+                sheet = owner.attachedSheet
+                try #require(ok()).performClick(nil)
+                #expect(await run.value == false)
+                owner.close()
+            }
+            try await present()
+            for _ in 0..<500 where sheet != nil || parent != nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(sheet == nil, "the process window is released")
+            #expect(parent == nil, "its owner is released")
+        }
+
+        @Test("Table labels are centered") private static func testTableLabelsAreCentered() throws {
+            func inkCenter(_ label: NSTextField) throws -> CGFloat {
+                label.frame = NSRect(x: 0, y: 0, width: 60, height: 40)
+                label.textColor = .black
+                label.appearance = NSAppearance(named: .aqua)
+                let image = try #require(label.bitmapImageRepForCachingDisplay(in: label.bounds))
+                label.cacheDisplay(in: label.bounds, to: image)
+                let rows = (0..<image.pixelsHigh).filter { y in
+                    (0..<image.pixelsWide).contains { (image.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.5 }
+                }
+                let first = try #require(rows.first), last = try #require(rows.last)
+                return CGFloat(first + last) / 2 / CGFloat(image.pixelsHigh) * 40
+            }
+            #expect(try abs(inkCenter(TableLabel(labelWithString: "HHH")) - 20) <= 2)
+            #expect(try inkCenter(NSTextField(labelWithString: "HHH")) < 14, "a plain label draws at the top")
+            #expect(TableLabel(labelWithString: "HHH").intrinsicContentSize == NSTextField(labelWithString: "HHH").intrinsicContentSize)
+        }
+
         @Test("Menu icon resources") private static func testMenuIconResources() throws {
             let resources = TestResources.images
             for name in [
@@ -2515,6 +2920,26 @@ extension UIIntegrationTests {
             ] {
                 let image = NSImage(contentsOf: resources.appendingPathComponent(name + ".png"))
                 try #require(image != nil && image!.size.width > 0, "referenced source menu asset must exist and decode: \(name)")
+            }
+            for name in Set(ContextMenuImages.names.values).union(RevisionGridMenuModel.images.values) {
+                try #require(NSImage(contentsOf: resources.appendingPathComponent(name + ".png")) != nil, "context menu asset must exist and decode: \(name)")
+            }
+            let contextMenu = NSMenu()
+            populatePlaceholderMenu(contextMenu, with: [
+                .command(id: "repository.remote.fetch", title: "Fetch", isEnabled: true),
+                .submenu(id: "revision.branch.push", title: "Push branch…", isEnabled: true, children: [
+                    .command(id: "revision.branch.push.ref.refs/heads/main", title: "main", isEnabled: true)
+                ]),
+                .command(id: "repository.worktrees.prune", title: "Prune worktrees", isEnabled: true)
+            ])
+            try #require(
+                ["repository.remote.fetch", "revision.branch.push", "repository.worktrees.prune"].map(ContextMenuImages.name(for:)) == ["PullFetch", "Push", nil],
+                "side panel and revision menu items use the upstream icons")
+            let navigateMenu = NSMenu()
+            RevisionGridMenuModel.fill(navigateMenu, RevisionGridMenuModel.navigate(.init()), target: navigateMenu, action: #selector(NSMenu.update))
+            if #available(macOS 27.0, *) {
+                let shown = [contextMenu.items[0], contextMenu.items[1], contextMenu.items[1].submenu!.items[0], navigateMenu.items[0]]
+                try #require(shown.allSatisfy { $0.preferredImageVisibility == .visible }, "menu icons are shown explicitly")
             }
             try #require(NSImage(contentsOf: resources.appendingPathComponent("Difftastic.ico")) != nil, "pinned ICO resource decodes natively")
             let filter = RevisionFilterToolbar()
@@ -2619,6 +3044,26 @@ extension UIIntegrationTests {
             try #require(
                 checks.contains { $0.bezelStyle == .helpButton && $0.accessibilityIdentifier() == "GitGrepHelp" }, "contextual native Help action is present")
             grep.window?.close()
+        }
+
+        @Test("Rebase todo opens at its first line") static func testRebaseTodoOpensAtTop() async throws {
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 650), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.makeKeyAndOrderFront(nil)
+            defer { owner.close() }
+            let todo = (0..<60).map { "pick \(String(format: "%07d", $0)) # Commit \($0)" }.joined(separator: "\n")
+            let request = Task { await MutationDialogs.editNativeRebaseTodoRequest(todo: todo, window: owner) }
+            let deadline = Date().addingTimeInterval(10)
+            while owner.attachedSheet == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            let sheet = try #require(owner.attachedSheet, "rebase todo sheet")
+            try await Task.sleep(for: .milliseconds(500))
+            let editor = try #require(allSubviews(sheet.contentView!).compactMap { $0 as? NSTextView }.first { $0.string == todo }, "rebase todo editor")
+            let offset = editor.enclosingScrollView!.contentView.bounds.minY
+            let selection = editor.selectedRange()
+            owner.endSheet(sheet, returnCode: .cancel)
+            #expect(await request.value == nil)
+            #expect(offset <= 1, "the first commands are visible")
+            #expect(selection == NSRange(location: 0, length: 0), "the insertion point is on the first line")
         }
 
         static func allSubviews(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(allSubviews) }

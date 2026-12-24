@@ -492,7 +492,7 @@ extension GitIntegrationTests {
                         prefix: nil
                     ))
                 throw MutationFixtureError("remotes: duplicate name was accepted")
-            } catch RepositoryRemoteManagementError.duplicateName(let name) {
+            } catch RepositoryRemoteManagementError.duplicateName(let name, _) {
                 try #require(name == "origin", "remotes: duplicate error retains its name")
             }
             do {
@@ -884,6 +884,15 @@ extension GitIntegrationTests {
                 FileManager.default.fileExists(atPath: stashRepository.appendingPathComponent("untracked checkout.txt").path),
                 "checkout stash: included untracked file is reapplied")
             try #require(try fixture.git(["stash", "list"], in: stashRepository).trimmed.isEmpty, "checkout stash: successful automatic pop removes stash")
+
+            try fixture.write("older work\n", to: stashRepository.appendingPathComponent("main.txt"))
+            try fixture.git(["stash", "push", "--message", "Older stash"], in: stashRepository)
+            let onlyUntracked = try await stashSource.checkout(
+                RepositoryCheckoutRequest(target: .localBranch("main"), localChanges: .stash(includeUntracked: false, reapply: true)))
+            try #require(
+                try fixture.git(["stash", "list"], in: stashRepository).contains("Older stash"),
+                "checkout stash: an unrelated stash is left alone when nothing was stashed")
+            try #require(!onlyUntracked.createdStash, "checkout stash: nothing was stashed")
         }
 
         private static func testStagedAndUntrackedCheckoutFailures(_ fixture: MutationGitFixture) async throws {

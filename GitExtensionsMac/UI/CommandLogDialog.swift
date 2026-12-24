@@ -52,7 +52,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
     var onClose: (() -> Void)?
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 659, height: 470), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 659, height: 470), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = "Git Command Log"
         window.isReleasedWhenClosed = false
@@ -60,11 +60,7 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         window.setFrameAutosaveName("GitCommandLog")
         if !window.setFrameUsingName("GitCommandLog") { window.center() }
         window.delegate = self
-        let root = NSStackView()
-        root.orientation = .vertical
-        root.distribution = .fill
-        root.spacing = 6
-        root.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        let root = NSView()
         window.contentView = root
         let split = NSSplitView()
         split.setContentHuggingPriority(.defaultLow, for: .vertical)
@@ -126,20 +122,29 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
         cacheSplit.addArrangedSubview(cacheList); cacheSplit.addArrangedSubview(cacheOutput)
         let cacheTab = NSTabViewItem(identifier: "cache"); cacheTab.label = "Command cache"; cacheTab.view = cacheSplit
         tabs.addTabViewItem(logTab); tabs.addTabViewItem(cacheTab); tabs.delegate = self
-        tabs.setContentHuggingPriority(.defaultLow, for: .vertical)
-        tabs.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        root.addArrangedSubview(tabs)
-        tabs.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -16).isActive = true
-        tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
         let controls = NSStackView()
+        controls.setHuggingPriority(.defaultHigh - 1, for: .vertical)
         for (title, action) in [("Always on top", #selector(top(_:))), ("Word wrap", #selector(wrap(_:))), ("Capture call stacks", #selector(capture(_:)))] {
             let button = NSButton(checkboxWithTitle: title, target: self, action: action)
             button.state = title == "Word wrap" || (title == "Capture call stacks" && CommandLog.shared.capturesCallStacks) ? .on : .off
             controls.addArrangedSubview(button)
         }
-        root.addArrangedSubview(controls)
+        for view in [tabs, controls] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            tabs.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            tabs.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
+            tabs.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
+            tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: 150),
+            controls.topAnchor.constraint(equalTo: tabs.bottomAnchor, constant: 6),
+            controls.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
+            controls.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -8),
+            controls.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8),
+        ])
         let menu = NSMenu()
-        for (title, selector, key) in [("Save to file…", #selector(exportLog), "s"), ("Copy full command line", #selector(copyCommand), "c"), ("Clear", #selector(clearLog), "l")] {
+        for (title, selector, key) in [("Save to file", #selector(exportLog), "s"), ("Copy full command line", #selector(copyCommand), "c"), ("Clear", #selector(clearLog), "l")] {
             let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
             item.target = self; item.keyEquivalentModifierMask = .command
             menu.addItem(item)
@@ -164,14 +169,14 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
     func numberOfRows(in tableView: NSTableView) -> Int { tableView === cacheTable ? cachedEntries.count : entries.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         if tableView === cacheTable {
-            let field = NSTextField(labelWithString: cachedEntries[row].displayString)
+            let field = TableLabel(labelWithString: cachedEntries[row].displayString)
             field.font = AppSettingsStore.shared.monospaceFont
             return field
         }
         let entry = entries[row]
         let duration = entry.duration.map { String(format: "%.0f ms", $0 * 1000) } ?? "running"
         let state = entry.cancelled ? "cancelled" : entry.exitStatus.map(String.init) ?? (entry.failedToExecute ? "error" : "")
-        let field = NSTextField(labelWithString: "\(Self.time.string(from: entry.startedAt))  \(duration)  \(entry.processID.map(String.init) ?? "")  \(entry.isOnMainThread ? "UI" : "")  \(state)  \(entry.displayCommand)")
+        let field = TableLabel(labelWithString: "\(Self.time.string(from: entry.startedAt))  \(duration)  \(entry.processID.map(String.init) ?? "")  \(entry.isOnMainThread ? "UI" : "")  \(state)  \(entry.displayCommand)")
         field.font = AppSettingsStore.shared.monospaceFont
         return field
     }

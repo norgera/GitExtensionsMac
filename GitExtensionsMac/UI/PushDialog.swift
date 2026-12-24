@@ -51,6 +51,7 @@ enum PushDialog {
             controller.hiddenOwner = owner
             window.center()
         } else {
+            OwnedModalWindow.center(window, over: owner ?? OwnedModalWindow.defaultOwner)
             windowController.showWindow(nil)
             window.makeKeyAndOrderFront(nil)
         }
@@ -126,7 +127,7 @@ private final class PushDialogViewController: NSViewController,
     private let remoteCombo = NSComboBox()
     private let destinationCombo = NSComboBox()
     private let manageRemotesButton = LeadingImageButton(title: "Manage remotes", target: nil, action: nil)
-    private let browseButton = NSButton(title: "Browse…", target: nil, action: nil)
+    private let browseButton = AppKitFactory.folderBrowseButton()
     private let tabs = NSTabView()
     private let localBranchCombo = NSComboBox()
     private let remoteBranchCombo = NSComboBox()
@@ -229,6 +230,7 @@ private final class PushDialogViewController: NSViewController,
             [remoteChoice, remoteCombo, manageRemotesButton],
             [urlChoice, destinationCombo, browseButton]
         ])
+        grid.yPlacement = .center
         grid.column(at: 0).width = 106
         for combo in [remoteCombo, destinationCombo] {
             combo.widthAnchor.constraint(greaterThanOrEqualToConstant: 262).isActive = true
@@ -255,6 +257,10 @@ private final class PushDialogViewController: NSViewController,
             item.view = content
             tabs.addTabViewItem(item)
         }
+        tabs.tabViewItem(at: 0).toolTip = "Push branches and commits to remote repository."
+        tabs.tabViewItem(at: 1).toolTip = "Push tags to remote repository"
+        urlChoice.toolTip = "Url to push to"
+        remoteChoice.toolTip = "Remote repository to push to"
         tabs.setAccessibilityLabel("Push operation")
         return tabs
     }
@@ -272,6 +278,7 @@ private final class PushDialogViewController: NSViewController,
         branchLabel.alignment = .left
         let toLabel = NSTextField(labelWithString: "to")
         let branchRow = NSGridView(views: [[branchLabel, localBranchCombo, toLabel, remoteBranchCombo]])
+        branchRow.yPlacement = .center
         branchRowView = branchRow
         branchRow.column(at: 0).width = 110
         branchRow.column(at: 2).width = 20
@@ -316,7 +323,7 @@ private final class PushDialogViewController: NSViewController,
         recursiveSubmodules.addItems(withTitles: RepositoryPushSubmoduleMode.allCases.map(\.title))
         recursiveSubmodules.selectItem(at: settings.pushPreferences.recursiveSubmodules.rawValue)
         recursiveSubmodules.setAccessibilityLabel("Recursive submodules")
-        forceWithLease.toolTip = "Force with lease only overwrites remote work that is present in your local remote-tracking refs."
+        forceWithLease.toolTip = "Force with lease is a safer way to force push. It ensures you only overwrite work that you have seen in your local repository"
         let forceRow = NSStackView(views: [forceWithLease, forceBranches])
         forceRow.orientation = .horizontal
         forceRow.spacing = 10
@@ -351,6 +358,7 @@ private final class PushDialogViewController: NSViewController,
         let label = NSTextField(labelWithString: "Tag to push")
         label.alignment = .left
         let grid = NSGridView(views: [[label, tagCombo]])
+        grid.yPlacement = .center
         grid.column(at: 0).width = 110
         grid.translatesAutoresizingMaskIntoConstraints = false
         forceTags.translatesAutoresizingMaskIntoConstraints = false
@@ -413,6 +421,7 @@ private final class PushDialogViewController: NSViewController,
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.font = AppSettingsStore.shared.applicationFont(size: 10.5)
         statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.usesSingleLineMode = true
         statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -633,7 +642,7 @@ private final class PushDialogViewController: NSViewController,
             if identifier == "local", model.localBranch == nil { field.isEditable = false }
             return field
         case "ahead":
-            let value = NSTextField(labelWithString: model.aheadBehind)
+            let value = TableLabel(labelWithString: model.aheadBehind)
             value.alignment = .center
             return value
         case "push", "force", "delete":
@@ -807,19 +816,21 @@ private final class PushDialogViewController: NSViewController,
             var completed = false
             defer { if !completed { revealIfHidden() } }
             do {
-                guard var request = try await makeValidatedRequest(state: state, window: window) else {
+                guard let request = try await makeValidatedRequest(state: state, window: window) else {
                     operationTask = nil
                     return
                 }
                 persistExecutionPreferences(request)
                 scriptHooks?.begin()
                 defer { scriptHooks?.end() }
-                while true {
-                    guard await scriptHooks?.run(.beforePush) != false else { operationTask = nil; return }
-                    guard let processResult = await PushProcessDialog.run(request: request, source: source, parent: window) else {
-                        statusLabel.stringValue = "Push cancelled"
-                        break
-                    }
+                guard await scriptHooks?.run(.beforePush) != false else { operationTask = nil; return }
+                let processResult = await PushProcessDialog.run(request: request, source: source, parent: window) { [weak self] result, panel in
+                    guard let self else { return nil }
+                    onRepositoryChanged(result.selectedCommitID)
+                    return await recoveryForRejectedPush(
+                        request: request, state: state, rejectionText: result.rejectionText ?? "", window: panel)
+                }
+                if let processResult {
                     switch processResult {
                     case .failure(let error):
                         if error is CancellationError { statusLabel.stringValue = "Push aborted" }
@@ -829,7 +840,11 @@ private final class PushDialogViewController: NSViewController,
                         return
                     case .success(let result):
                         onRepositoryChanged(result.selectedCommitID)
-                        statusLabel.stringValue = result.message
+                        statusLabel.stringValue = switch result.outcome {
+                        case .completed: "Push completed"
+                        case .rejected: "Push rejected"
+                        case .failed: "Push failed (exit \(result.command.exitStatus))"
+                        }
                         if result.outcome == .completed {
                             let operation = try? await source.loadMutationState()
                             if operation.map({ !$0.mergeInProgress && !$0.cherryPickInProgress && !$0.revertInProgress && !$0.rebaseInProgress }) ?? true {
@@ -843,24 +858,14 @@ private final class PushDialogViewController: NSViewController,
                             operationTask = nil
                             return
                         }
-                        guard result.outcome == .rejected,
-                              let recovered = await recoveryForRejectedPush(
-                                  request: request,
-                                  state: state,
-                                  rejectionText: result.rejectionText ?? "",
-                                  window: window
-                              )
-                        else {
-                            operationTask = nil
-                            return
-                        }
-                        request = recovered
                     }
+                } else {
+                    statusLabel.stringValue = "Push cancelled"
                 }
             } catch is CancellationError {
                 statusLabel.stringValue = "Push cancelled"
             } catch {
-                await showError(error, title: "Push failed", window: window)
+                await showError(error, title: error is RepositoryPushError ? "Error" : "Push failed", window: window)
                 statusLabel.stringValue = error.localizedDescription
             }
             operationTask = nil
@@ -869,11 +874,7 @@ private final class PushDialogViewController: NSViewController,
 
     private func makeValidatedRequest(state: RepositoryPushState, window: NSWindow) async throws -> RepositoryPushRequest? {
         guard !state.remotes.filter({ !$0.isDisabled }).isEmpty else {
-            let alert = NSAlert()
-            alert.messageText = "Push to remote"
-            alert.informativeText = "Please configure a remote repository first.\nWould you like to do it now?"
-            alert.addButton(withTitle: "Yes")
-            alert.addButton(withTitle: "No")
+            let alert = MutationDialogs.question("Push to remote", "Please configure a remote repository first.\nWould you like to do it now?")
             if await begin(alert, window: window) == .alertFirstButtonReturn { manageRemotes() }
             return nil
         }
@@ -919,14 +920,18 @@ private final class PushDialogViewController: NSViewController,
                 if case .remote(let remoteName) = destination,
                    !state.isBare,
                    remoteBranch != state.defaultRemoteBranch(localBranch: local, remoteName: remoteName),
-                   !state.isBranchKnown(remote: remoteName, branch: remoteBranch),
-                   settings.pushPreferences.confirmNewBranch {
-                    let alert = NSAlert()
-                    alert.messageText = "Push"
-                    alert.informativeText = "The branch you are about to push seems to be a new branch for the remote.\nAre you sure you want to push this branch?"
-                    alert.addButton(withTitle: "Yes")
-                    alert.addButton(withTitle: "No")
-                    guard await begin(alert, window: window) == .alertFirstButtonReturn else { return nil }
+                   !state.isBranchKnown(remote: remoteName, branch: remoteBranch) {
+                    let confirmed = await MutationDialogs.confirmSuppressible(
+                        MutationDialogs.question(
+                            "Push",
+                            "The branch you are about to push seems to be a new branch for the remote.\nAre you sure you want to push this branch?"),
+                        window: window, isSuppressed: !settings.pushPreferences.confirmNewBranch
+                    ) {
+                        var preferences = settings.pushPreferences
+                        preferences.confirmNewBranch = false
+                        settings.savePushPreferences(preferences)
+                    }
+                    guard confirmed else { return nil }
                 }
                 if !track,
                    state.shouldOfferTrackingReference(for: local) {
@@ -1005,38 +1010,38 @@ private final class PushDialogViewController: NSViewController,
             alert.messageText = allOptions ? "Pull latest changes from remote repository" : "Push rejected"
             alert.informativeText = allOptions
                 ? "The push was rejected because the tip of your current branch is behind its remote counterpart. Merge the remote changes before pushing again."
-                : "The push was rejected because the tip of the selected destination is behind its remote counterpart."
+                : "The push was rejected because the tip of your current branch is behind its remote counterpart"
+            alert.addButton(withTitle: "Cancel")
             if allOptions {
-                alert.addButton(withTitle: "Pull with default action")
+                let defaultAction = switch settings.pullPreferences.defaultAction {
+                case .fetch, .fetchAll, .fetchPruneAll: "fetch"
+                case .merge: "merge"
+                case .rebase: "rebase"
+                default: "none"
+                }
+                alert.addButton(withTitle: "Pull with the default pull action (\(defaultAction))")
                 alert.addButton(withTitle: "Pull with rebase")
                 alert.addButton(withTitle: "Pull with merge")
             }
             alert.addButton(withTitle: "Force push with lease")
-            alert.addButton(withTitle: "Cancel")
             alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = MutationDialogs.dontShowAgain
             let response = await begin(alert, window: window)
-            if !allOptions {
-                guard response == .alertFirstButtonReturn else { return nil }
-                return request.force == .doNotForce
-                    ? requestReplacingForce(request, with: .forceWithLease)
-                    : request
-            }
-            action = switch response {
-            case .alertFirstButtonReturn: .defaultPull
-            case .alertSecondButtonReturn: .rebase
-            case .alertThirdButtonReturn: .merge
-            default: .none
-            }
-            if response.rawValue == NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1 {
-                return request.force == .doNotForce
-                    ? requestReplacingForce(request, with: .forceWithLease)
-                    : request
-            }
-            if alert.suppressionButton?.state == .on, action != .none {
+            func remember(_ action: PushRejectedActionPreference) {
+                guard alert.suppressionButton?.state == .on else { return }
                 var preferences = settings.pushPreferences
                 preferences.rejectedAction = action
                 settings.savePushPreferences(preferences)
             }
+            let choices: [PushRejectedActionPreference?] = allOptions ? [PushRejectedActionPreference.none, .defaultPull, .rebase, .merge, nil] : [PushRejectedActionPreference.none, nil]
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard let choice = choices.indices.contains(index) ? choices[index] : PushRejectedActionPreference.none else {
+                return request.force == .doNotForce
+                    ? requestReplacingForce(request, with: .forceWithLease)
+                    : request
+            }
+            action = choice
+            remember(action)
         }
         if action == .none { return nil }
         var pullAction = action
@@ -1051,12 +1056,12 @@ private final class PushDialogViewController: NSViewController,
               case .remote(let remote) = request.destination,
               case .branch(_, let destination) = request.operation
         else {
-            await showMessage("Automatic pull can only be performed when the pull action is Merge or Rebase.", title: "Push was rejected", window: window)
+            await showMessage("Automatical pull can only be performed, when the default pull action is either set to Merge or Rebase.", title: "Error", window: window)
             return nil
         }
         if pullAction == .rebase,
            (try? await source.hasUnpushedMergeCommit(remote: remote, branch: destination)) == true {
-            await showMessage("Cannot perform automatic pull with Rebase because one of the commits to rebase is a merge commit.", title: "Push was rejected", window: window)
+            await showMessage("Can not perform automatical pull, when the pull action is set to Rebase and one of the commits that are about to be rebased is a merge commit.", title: "Error", window: window)
             return nil
         }
         let pullPreferences = settings.pullPreferences
@@ -1066,13 +1071,16 @@ private final class PushDialogViewController: NSViewController,
             localBranch: state.currentBranch,
             remoteBranch: destination,
             autoStash: pullPreferences.autoStash,
-            includeUntrackedInAutoStash: pullPreferences.includeUntrackedInAutoStash,
-            updateSubmodulesAfterPull: pullPreferences.updateSubmodulesAfterPull == true
+            includeUntrackedInAutoStash: pullPreferences.includeUntrackedInAutoStash
         )
         guard let pullResult = await PullProcessDialog.run(request: pullRequest, source: source, parent: window, scriptHooks: scriptHooks) else { return nil }
         switch pullResult {
         case .success(let value) where value.outcome == .completed:
             onRepositoryChanged(value.selectedCommitID)
+            await MutationDialogs.offerSubmoduleUpdate(source: source, window: window, asksToInitialize: true, onRepositoryChanged: onRepositoryChanged)
+            if value.automaticStashCreated {
+                await MutationDialogs.reapplyPullStash(source: source, window: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged)
+            }
             return request
         default:
             return nil
@@ -1515,13 +1523,10 @@ final class RemoteBranchDeleteViewController: NSViewController, NSWindowDelegate
             }
             let unmerged = selectedBranches.filter { !self.mergedRemoteBranches.contains($0) }
             if !unmerged.isEmpty {
-                let alert = NSAlert()
-                alert.messageText = "Delete remote branches"
-                alert.informativeText = "At least one remote branch is unmerged. Are you sure you want to delete it?\nDeleting a branch can cause commits to be deleted too!"
-                alert.addButton(withTitle: "Yes")
-                alert.addButton(withTitle: "No")
-                alert.buttons[0].keyEquivalent = ""
-                alert.buttons[1].keyEquivalent = "\r"
+                let alert = MutationDialogs.question(
+                    "Delete remote branches",
+                    "At least one remote branch is unmerged. Are you sure you want to delete it?\nDeleting a branch can cause commits to be deleted too!",
+                    defaultNo: true)
                 guard await begin(alert, window: window) == .alertFirstButtonReturn else {
                     task = nil
                     deleteOptionsChanged()
@@ -1531,6 +1536,8 @@ final class RemoteBranchDeleteViewController: NSViewController, NSWindowDelegate
 
             scriptHooks?.begin()
             defer { scriptHooks?.end() }
+            let trackingBranches = deleteTracking.state == .on ? localTrackingCandidates() : []
+            var deletedAny = false
             let grouped = Dictionary(grouping: selectedBranches.compactMap(splitRemoteBranch), by: \.remote)
             for remote in grouped.keys.sorted() {
                 let actions = (grouped[remote] ?? []).map {
@@ -1546,48 +1553,16 @@ final class RemoteBranchDeleteViewController: NSViewController, NSWindowDelegate
                     deleteOptionsChanged()
                     return
                 }
-                switch processResult {
-                case .success(let result) where result.outcome == .completed:
+                if case .success(let result) = processResult, result.outcome == .completed {
                     onRepositoryChanged(result.selectedCommitID)
-                case .success(let result):
-                    let alert = NSAlert()
-                    alert.messageText = "Delete remote branches"
-                    alert.informativeText = result.message
-                    _ = await begin(alert, window: window)
-                    task = nil
-                    deleteOptionsChanged()
-                    return
-                case .failure(let error):
-                    await showError(error, window: window)
-                    task = nil
-                    deleteOptionsChanged()
-                    return
+                    deletedAny = true
                 }
             }
 
-            if deleteTracking.state == .on {
-                let candidates = localTrackingCandidates()
-                do {
-                    try await source.deleteLocalTrackingBranches(candidates, force: false)
-                    onRepositoryChanged(state?.headID.map(RevisionID.object))
-                } catch {
-                    let alert = NSAlert()
-                    alert.alertStyle = .critical
-                    alert.messageText = "Delete local tracking branches failed"
-                    alert.informativeText = "\(error.localizedDescription)\n\nDo you want to force-delete these local branches?"
-                    alert.addButton(withTitle: "Force delete")
-                    alert.addButton(withTitle: "Cancel")
-                    guard await begin(alert, window: window) == .alertFirstButtonReturn else {
-                        self.window?.close()
-                        return
-                    }
-                    do {
-                        try await source.deleteLocalTrackingBranches(candidates, force: true)
-                        onRepositoryChanged(state?.headID.map(RevisionID.object))
-                    } catch {
-                        await showError(error, window: window)
-                    }
-                }
+            if deletedAny, !trackingBranches.isEmpty, let source = source as? any RepositoryCommitWorkflowDataSource {
+                _ = await CheckoutBranchWorkflowCoordinator.perform(
+                    source: source, owner: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged, onStatus: { _ in }
+                ) { $0.deleteBranches(initiallySelected: trackingBranches, onFinished: $2) }
             }
             self.window?.close()
         }
@@ -1632,14 +1607,16 @@ enum PushProcessDialog {
         request: RepositoryPushRequest,
         source: any RepositoryPushingDataSource,
         parent: NSWindow,
-        scriptHooks: ApplicationScriptHooks? = nil
+        scriptHooks: ApplicationScriptHooks? = nil,
+        recover: ((RepositoryPushResult, NSWindow) async -> RepositoryPushRequest?)? = nil
     ) async -> Result<RepositoryPushResult, Error>? {
         scriptHooks?.begin()
         defer { scriptHooks?.end() }
         guard await scriptHooks?.run(.beforePush) != false else { return nil }
-        let controller = PushProcessViewController(initialStatus: "Pushing…") { output in
+        let controller = PushProcessViewController(initialStatus: "Pushing…", request: request) { request, output in
             try await source.performPush(request, output: output)
         }
+        controller.recover = recover
         let panel = NSPanel(contentViewController: controller)
         panel.title = "Push to \(request.destination.commandValue)"
         panel.styleMask = [.titled, .closable, .resizable]
@@ -1649,6 +1626,7 @@ enum PushProcessDialog {
         panel.delegate = controller
         let result: Result<RepositoryPushResult, Error>? = await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 if parent.attachedSheet === panel { parent.endSheet(panel) }
                 continuation.resume(returning: result)
             }
@@ -1664,14 +1642,17 @@ enum PushProcessDialog {
 
 @MainActor
 private final class PushProcessViewController: NSViewController, NSWindowDelegate {
-    typealias Operation = @Sendable (@escaping GitOutputHandler) async throws -> RepositoryPushResult
+    typealias Operation = @Sendable (RepositoryPushRequest, @escaping GitOutputHandler) async throws -> RepositoryPushResult
     weak var panel: NSPanel?
     var onClose: ((Result<RepositoryPushResult, Error>?) -> Void)?
+    var recover: ((RepositoryPushResult, NSWindow) async -> RepositoryPushRequest?)?
     private let initialStatus: String
+    private var request: RepositoryPushRequest
     private let operation: Operation
     private let progress = NSProgressIndicator()
     private let status = NSTextField(labelWithString: "Waiting…")
     private let outputView = NSTextView()
+    private lazy var output = ProcessOutputWriter(textView: outputView)
     private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
     private let abortButton = NSButton(title: "Abort", target: nil, action: nil)
     private let closeButton = NSButton(title: "OK", target: nil, action: nil)
@@ -1680,8 +1661,9 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
     private var result: Result<RepositoryPushResult, Error>?
     private var didClose = false
 
-    init(initialStatus: String, operation: @escaping Operation) {
+    init(initialStatus: String, request: RepositoryPushRequest, operation: @escaping Operation) {
         self.initialStatus = initialStatus
+        self.request = request
         self.operation = operation
         super.init(nibName: nil, bundle: nil)
     }
@@ -1724,7 +1706,7 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let header = NSStackView(views: [progress, status])
         header.orientation = .horizontal; header.alignment = .centerY; header.spacing = 8
-        let footer = NSStackView(views: [keepOpen, processInput.toggle, spacer, abortButton, closeButton])
+        let footer = NSStackView(views: [processInput.toggle, keepOpen, spacer, closeButton, abortButton])
         footer.orientation = .horizontal; footer.alignment = .centerY; footer.spacing = 8
         let bottom = processInput.bottomStack(footer: footer)
         for child in [header, scroll, bottom] { child.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(child) }
@@ -1745,17 +1727,21 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
 
     func start() {
         guard task == nil else { return }
+        progress.isHidden = false
         progress.startAnimation(nil)
         status.stringValue = initialStatus
         processInput.window = panel
+        abortButton.isEnabled = true
+        closeButton.isEnabled = false
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 let processInput = processInput
                 let operation = operation
+                let request = request
                 let value = try await OutputHistoryRecording.perform {
                     try await processInput.perform {
-                        try await operation { [weak self] event in
+                        try await operation(request) { [weak self] event in
                             Task { @MainActor in self?.append(event) }
                         }
                     }
@@ -1775,9 +1761,18 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
                 result = .failure(error)
                 appendText("\n\(error.localizedDescription)\n", color: .systemRed)
             }
-            processInput.finish()
             progress.stopAnimation(nil)
+            progress.isHidden = true
             abortButton.isEnabled = false
+            if case .success(let value) = result, value.outcome == .rejected, !Task.isCancelled, let recover, let panel,
+               let retry = await recover(value, panel), !didClose {
+                self.request = retry
+                outputView.string = ""
+                task = nil
+                start()
+                return
+            }
+            processInput.finish()
             closeButton.isEnabled = true
             task = nil
             if case .success(let value) = result, value.outcome == .completed, keepOpen.state == .off { finish() }
@@ -1786,7 +1781,7 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
 
     private func append(_ event: GitOutputEvent) {
         processInput.observeOutput(event.text)
-        appendText(event.text, color: event.stream == .standardError ? .systemRed : .textColor)
+        appendText(event.text, color: .textColor)
         let lines = event.text.split(whereSeparator: { $0 == "\r" || $0 == "\n" })
         if let last = lines.last, !last.isEmpty {
             let message = String(last)
@@ -1801,13 +1796,7 @@ private final class PushProcessViewController: NSViewController, NSWindowDelegat
         }
     }
 
-    private func appendText(_ value: String, color: NSColor) {
-        outputView.textStorage?.append(NSAttributedString(
-            string: value,
-            attributes: [.font: AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular)), .foregroundColor: color]
-        ))
-        outputView.scrollToEndOfDocument(nil)
-    }
+    private func appendText(_ value: String, color: NSColor) { output.write(value, color: color) }
 
     override func cancelOperation(_ sender: Any?) { task != nil ? abort() : close() }
 

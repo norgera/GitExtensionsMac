@@ -14,7 +14,10 @@ final class RevisionDiffViewController: RetainingSplitViewController {
     var onCommand: ((FileStatusListCommand) -> Void)?
 
     var onRefreshArtificial: (() -> Void)?
-    var fileStatusSource: (any RepositoryFileStatusDataSource)?
+    var fileStatusSource: (any RepositoryFileStatusDataSource)? {
+        didSet { if fileStatusSource.map({ $0 as AnyObject }) !== oldValue.map({ $0 as AnyObject }) { needsUntrackedConfiguration = true } }
+    }
+    private var needsUntrackedConfiguration = true
     var blameSource: (any RepositoryBlameDataSource)? { didSet { blameController.source = blameSource; filesController.canBlame = blameSource != nil } }
     var blameContext: BlameViewController.Context? { didSet { blameController.context = blameContext } }
     var onBlameInFileTree: ((String, Int?) -> Void)? {
@@ -259,6 +262,13 @@ final class RevisionDiffViewController: RetainingSplitViewController {
         filesController.isLoading = true
         setDiffsTask = Task { @MainActor [weak self] in
             do {
+                if self?.needsUntrackedConfiguration == true {
+                    let shows = await source.showsUntrackedFiles()
+                    guard let self, !Task.isCancelled else { return }
+                    needsUntrackedConfiguration = false
+                    filesController.showsUntrackedFiles = shows
+                    request.showUntrackedFiles = shows
+                }
                 let groups = revisionIDs.isEmpty ? [] : try await source.calculateFileStatus(request, describe: describe)
                 guard let self, !Task.isCancelled else { return }
                 isImplicitSelection = true
@@ -293,6 +303,8 @@ final class RevisionDiffViewController: RetainingSplitViewController {
         if !filesController.selectFileOrFolder(path) { return }
         filesController.focusList()
     }
+
+    func settingsSaved() { needsUntrackedConfiguration = true }
 
     func focusFileList() { filesController.focusList() }
 
@@ -444,7 +456,7 @@ final class RevisionDiffViewController: RetainingSplitViewController {
     static func viewsAsFileContent(_ item: FileStatusListItem) -> Bool {
         let file = item.file
         guard !file.isSubmodule, !file.isStatusOnly, !file.isRangeDiff, !item.group.isGrep else { return false }
-        let isImage = [".bmp", ".gif", ".ico", ".jpg", ".jpeg", ".png", ".tif", ".tiff"].contains { file.path.lowercased().hasSuffix($0) }
+        let isImage = FileContentDecoder.hasImageExtension(file.path)
         return file.changeType == .added || !file.isTracked || item.group.first == nil || (file.changeType != .deleted && isImage)
     }
 
@@ -868,10 +880,9 @@ final class DiffContentViewController: NSViewController, NSTableViewDataSource, 
         tableView.doubleAction = #selector(selectWordOccurrences)
         tableView.onScrollBoundary = onScrollBoundary
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("DiffLine"))
-        column.width = 900
-        column.minWidth = 500
         tableView.addTableColumn(column)
         tableView.headerView = nil
+        tableView.style = .plain
         tableView.rowHeight = AppSettingsStore.shared.diffLineHeight
         tableView.intercellSpacing = .zero
         tableView.backgroundColor = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor)
@@ -955,8 +966,9 @@ final class DiffContentViewController: NSViewController, NSTableViewDataSource, 
         emptyStateLabel.isHidden = !presentations.isEmpty
         gutterMetrics = DiffGutterMetrics(lines: lines, font: AppSettingsStore.shared.diffGutterFont)
         caretRow = -1
+        fitColumn()
         tableView.reloadData()
-        if !presentations.isEmpty { tableView.scrollRowToVisible(0) }
+        if !presentations.isEmpty { tableView.scroll(.zero) }
     }
 
     func apply(error: Error, file: ChangedFile) {
@@ -965,6 +977,7 @@ final class DiffContentViewController: NSViewController, NSTableViewDataSource, 
         currentDiff = nil
         presentations = []
         gutterMetrics = .empty
+        fitColumn()
         emptyStateLabel.stringValue = "Unable to load diff: \(error.localizedDescription)"
         emptyStateLabel.isHidden = false
         tableView.reloadData()
@@ -1056,9 +1069,14 @@ final class DiffContentViewController: NSViewController, NSTableViewDataSource, 
         tableView.scrollRowToVisible(destination)
     }
 
+    private func fitColumn() {
+        tableView.fitColumn(to: presentations.map(\.line), gutterMetrics: gutterMetrics, showsNonPrintingCharacters: preferences.showsNonPrintingCharacters)
+    }
+
     private func reloadRenderedLines() {
         tableView.backgroundColor = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor)
         gutterMetrics = DiffGutterMetrics(lines: currentDiff?.lines ?? [], font: AppSettingsStore.shared.diffGutterFont)
+        fitColumn()
         let selectedRows = tableView.selectedRowIndexes
         tableView.reloadData()
         tableView.selectRowIndexes(selectedRows, byExtendingSelection: false)
@@ -1292,9 +1310,13 @@ final class DiffContentViewController: NSViewController, NSTableViewDataSource, 
         if let match = searchState.currentMatch, let row = searchOffsets.lastIndex(where: { $0 <= match.location }) {
             caretRow = row
             tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            tableView.scrollRowToVisible(row)
+            reveal(NSRange(location: match.location - searchOffsets[row], length: match.length), row: row)
         }
         tableView.reloadData()
+    }
+
+    private func reveal(_ range: NSRange, row: Int) {
+        tableView.reveal(range, of: presentations[row].line, row: row, gutterMetrics: gutterMetrics, showsNonPrintingCharacters: preferences.showsNonPrintingCharacters)
     }
 
     private func searchRanges(row: Int, active: Bool) -> [NSRange] {
@@ -1435,7 +1457,7 @@ final class DiffContentViewController: NSViewController, NSTableViewDataSource, 
         guard occurrences.next(in: presentations.map(\.line.text), forward: forward) else { return }
         caretRow = occurrences.row
         tableView.selectRowIndexes(IndexSet(integer: occurrences.row), byExtendingSelection: false)
-        tableView.scrollRowToVisible(occurrences.row)
+        reveal(NSRange(location: occurrences.column, length: occurrences.term.utf16.count), row: occurrences.row)
     }
 
     var highlightedOccurrenceTerm: String { occurrences.term }
@@ -1668,7 +1690,33 @@ final class DiffLineCellView: NSTableCellView {
     private var presentation: DiffLinePresentation?
     private var gutterMetrics = DiffGutterMetrics.empty
     private var diffAppearance: DiffDisplayAppearance = .patch
-    private let prefixWidth: CGFloat = 8
+    private static let prefixWidth: CGFloat = 8
+    private var prefixWidth: CGFloat { Self.prefixWidth }
+
+    static func width(of lines: [DiffLine], gutterMetrics: DiffGutterMetrics, showsNonPrintingCharacters: Bool) -> CGFloat {
+        let attributes = AppSettingsStore.shared.codeTextAttributes
+        let glyph = AppSettingsStore.shared.fontPreferences.showEolMarkerAsGlyph
+        let candidates = lines.map { line in
+            (line: line, weight: line.text.utf8.count + line.text.utf8.reduce(0) { $1 == 9 ? $0 + 3 : $0 })
+        }.sorted { $0.weight > $1.weight }.prefix(32)
+        let widest = candidates.reduce(CGFloat(0)) { result, candidate in
+            let text = showsNonPrintingCharacters ? FileViewerWhitespace.patchLine(candidate.line.text, glyph: glyph) : candidate.line.text
+            return max(result, NSAttributedString(string: text, attributes: attributes).size().width)
+        }
+        return gutterMetrics.totalWidth + prefixWidth + ceil(widest) + 8
+    }
+
+    static func horizontalSpan(of range: NSRange, in line: DiffLine, gutterMetrics: DiffGutterMetrics, showsNonPrintingCharacters: Bool) -> ClosedRange<CGFloat> {
+        let glyph = AppSettingsStore.shared.fontPreferences.showEolMarkerAsGlyph
+        let text = (showsNonPrintingCharacters ? FileViewerWhitespace.patchLine(line.text, glyph: glyph) : line.text) as NSString
+        let attributes = AppSettingsStore.shared.codeTextAttributes
+        let origin = gutterMetrics.totalWidth + prefixWidth
+        func offset(_ index: Int) -> CGFloat {
+            origin + (text.substring(to: min(max(0, index), text.length)) as NSString).size(withAttributes: attributes).width
+        }
+        let start = offset(range.location)
+        return start...max(start, offset(NSMaxRange(range)))
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1731,8 +1779,7 @@ final class DiffLineCellView: NSTableCellView {
             NSRect(x: 0, y: 0, width: min(gutterWidth, bounds.width), height: bounds.height).fill()
 
             if diffAppearance == .patch, presentation.line.styles.isEmpty, presentation.line.kind == .addition || presentation.line.kind == .deletion {
-                let font = AppSettingsStore.shared.codeFont
-                let textWidth = ceil((presentation.line.text as NSString).size(withAttributes: [.font: font]).width)
+                let textWidth = ceil((presentation.line.text as NSString).size(withAttributes: AppSettingsStore.shared.codeTextAttributes).width)
                 let width = min(prefixWidth + textWidth + 1, max(0, bounds.width - gutterWidth))
                 NSRect(x: gutterWidth, y: 0, width: width, height: bounds.height).fill()
             }
@@ -1742,11 +1789,11 @@ final class DiffLineCellView: NSTableCellView {
             let string = presentation.line.text as NSString
             let safeLocation = min(max(0, change.location), string.length)
             let safeLength = min(max(0, change.length), string.length - safeLocation)
-            let font = AppSettingsStore.shared.codeFont
+            let attributes = AppSettingsStore.shared.codeTextAttributes
             let leadingText = string.substring(with: NSRange(location: 0, length: safeLocation))
-            let changedText = string.substring(with: NSRange(location: safeLocation, length: safeLength))
-            let leadingWidth = ceil((leadingText as NSString).size(withAttributes: [.font: font]).width)
-            let changedWidth = max(2, ceil((changedText as NSString).size(withAttributes: [.font: font]).width))
+            let changedText = string.substring(with: NSRange(location: 0, length: safeLocation + safeLength))
+            let leadingWidth = ceil((leadingText as NSString).size(withAttributes: attributes).width)
+            let changedWidth = max(2, ceil((changedText as NSString).size(withAttributes: attributes).width) - leadingWidth)
             let background = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor)
             let emphasis = safeLength == 0 ? (presentation.line.kind == .addition ? NSColor.systemRed : NSColor.systemGreen)
                 : (baseColor.map { ApplicationColors.blended($0, fraction: 0.75, of: background) } ?? background)
@@ -1807,9 +1854,7 @@ final class DiffLineCellView: NSTableCellView {
             let location = min(max(0, change.location), attributed.length)
             let length = min(max(0, change.length), attributed.length - location)
             let reverse = AppSettingsStore.shared.fileViewerPreferences.reverseGitColoring
-            let color = line.kind == .addition
-                ? ApplicationColors.color(reverse ? "AnsiTerminalGreenBackNormal" : "AnsiTerminalGreenForeNormal", fallback: .systemGreen)
-                : ApplicationColors.color(reverse ? "AnsiTerminalRedBackNormal" : "AnsiTerminalRedForeNormal", fallback: .systemRed)
+            let color = DiffTextColors.color(.palette(line.kind == .addition ? 2 : 1, dim: false), foreground: !reverse)
             let dimmed = ApplicationColors.blended(color, fraction: reverse ? 0.75 : 0.5, of: ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor))
             attributed.addAttribute(reverse ? .backgroundColor : .foregroundColor, value: dimmed, range: NSRange(location: location, length: length))
         }
@@ -1881,8 +1926,6 @@ enum FileViewerWhitespace {
 }
 
 @MainActor enum DiffSyntaxHighlighter {
-    private static var font: NSFont { AppSettingsStore.shared.codeFont }
-
     static func color(for kind: FileViewerSyntaxTokenKind) -> NSColor {
         switch kind {
         case .comment: .systemGreen
@@ -1911,7 +1954,7 @@ enum FileViewerWhitespace {
 
         let result = NSMutableAttributedString(
             string: displayText,
-            attributes: [.font: font, .foregroundColor: baseColor]
+            attributes: AppSettingsStore.shared.codeTextAttributes.merging([.foregroundColor: baseColor]) { $1 }
         )
         guard enabled, let mode = FileViewerSyntaxRegistry.mode(for: filePath),
               line.kind == .context || line.kind == .addition || line.kind == .deletion else {
@@ -2201,8 +2244,6 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
     var exporter: ((URL) async throws -> Void)?
     var onFileHistory: (() -> Void)?
     var canBlame = false
-    private let pathLabel = NSTextField(labelWithString: "Select a file")
-    private let metadataLabel = NSTextField(labelWithString: "")
     let textView = FileViewerTextView()
     let searchState = FileViewerSearchState()
     var loadNextSearchFile: ((FileViewerSearchState.Direction) async -> String?)? { didSet { findPanel.loadNext = loadNextSearchFile } }
@@ -2210,7 +2251,7 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         self.map { NSMaxRange($0.textView.selectedRange()) } ?? 0
     }, changed: { [weak self] in self?.applySearch() })
     private let imageView = NSImageView()
-    private let encodingButton = NSPopUpButton()
+    private let hoverToolbar = DiffViewerToolbar(preferences: AppSettingsStore.shared.fileViewerPreferences)
     private var revisionName = ""
     private var content: RepositoryFileContent?
     let previewPresentation = FilePreviewPresentation<RepositoryFileContent>()
@@ -2221,30 +2262,17 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
     }
 
     override func loadView() {
-        let root = NSView()
-        let toolbar = AppKitFactory.toolbarBackground()
-        toolbar.translatesAutoresizingMaskIntoConstraints = false
+        let root = DiffTrackingView()
+        root.onPointerPresenceChanged = { [weak self] isPresent in
+            guard let self else { return }
+            hoverToolbar.isHidden = !isPresent || textView.enclosingScrollView?.isHidden != false
+        }
+        hoverToolbar.configure(for: .text)
+        hoverToolbar.onAction = { [weak self] action, _ in self?.performToolbarAction(action) }
 
-        reloadEncodingChoices()
         appliedEncoding = selectedEncoding
+        reloadToolbar()
         NotificationCenter.default.addObserver(self, selector: #selector(settingsApplied), name: .fileViewerSettingsApplied, object: AppSettingsStore.shared)
-        encodingButton.controlSize = .small
-        encodingButton.target = self
-        encodingButton.action = #selector(changeEncoding(_:))
-        let header = NSStackView(views: [pathLabel, metadataLabel, encodingButton])
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 6
-        header.translatesAutoresizingMaskIntoConstraints = false
-        pathLabel.font = AppSettingsStore.shared.applicationFont(size: 11, weight: .semibold)
-        pathLabel.lineBreakMode = .byTruncatingMiddle
-        pathLabel.setContentCompressionResistancePriority(.init(200), for: .horizontal)
-        metadataLabel.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedDigitSystemFont(ofSize: 10, weight: .regular))
-        metadataLabel.textColor = .secondaryLabelColor
-        metadataLabel.lineBreakMode = .byTruncatingTail
-        metadataLabel.setContentCompressionResistancePriority(.init(199), for: .horizontal)
-        encodingButton.setContentCompressionResistancePriority(.init(198), for: .horizontal)
-        toolbar.addSubview(header)
 
         textView.onReadOnlyFind = { [weak self] shortcut in
             guard let self, content != nil, content?.kind != .image else { return }
@@ -2261,6 +2289,7 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         textView.isSelectable = true
         textView.isRichText = false
         textView.font = AppSettingsStore.shared.codeFont
+        textView.defaultParagraphStyle = AppSettingsStore.shared.codeParagraphStyle
         textView.textColor = .labelColor
         textView.backgroundColor = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor)
         textView.textContainerInset = NSSize(width: 8, height: 7)
@@ -2291,27 +2320,20 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         imageView.translatesAutoresizingMaskIntoConstraints = false
         imageView.isHidden = true
 
-        root.addSubview(toolbar)
         root.addSubview(scroll)
         root.addSubview(imageView)
         NSLayoutConstraint.activate([
-            toolbar.topAnchor.constraint(equalTo: root.topAnchor),
-            toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            toolbar.heightAnchor.constraint(equalToConstant: 25),
-            header.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor, constant: 5),
-            header.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor, constant: -5),
-            header.centerYAnchor.constraint(equalTo: toolbar.centerYAnchor),
-            scroll.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
+            scroll.topAnchor.constraint(equalTo: root.topAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            imageView.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: 8),
+            imageView.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
             imageView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 8),
             imageView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
             imageView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -8)
         ])
         previewPresentation.install(in: root)
+        hoverToolbar.install(in: root)
         view = root
     }
 
@@ -2328,13 +2350,9 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         imageView.isHidden = true
         textView.enclosingScrollView?.isHidden = false
         guard let file else {
-            pathLabel.stringValue = selectedPath ?? "Select a file"
-            metadataLabel.stringValue = selectedPath == nil ? "" : "Folder at \(revisionName)"
             textView.string = selectedPath == nil ? "Select a file to view its contents." : "Folder \(selectedPath ?? "")"
             return
         }
-        pathLabel.stringValue = file.path
-        metadataLabel.stringValue = "\(file.byteCount) bytes   \(revisionName)"
         textView.string = file.content.isEmpty && (file.gitObjectID != nil || file.gitObjectType == "working-tree")
             ? "Loading file…"
             : file.content
@@ -2362,8 +2380,6 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
             imageView.image = nil
             imageView.isHidden = true
             textView.enclosingScrollView?.isHidden = false
-            pathLabel.stringValue = content.path
-            metadataLabel.stringValue = "\(content.byteCount) bytes   \(revisionLabel)"
             textView.string = ""
             searchState.setText("")
             self.content = nil
@@ -2378,12 +2394,10 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         searchState.setText("")
         textView.normalizesCopyLineEndings = content.normalizesCopyLineEndings
         appliedEncoding = selectedEncoding
-        reloadEncodingChoices()
-        pathLabel.stringValue = content.path
-        let encoding = content.encoding?.title ?? (content.kind == .image ? "Image" : "Binary")
-        metadataLabel.stringValue = "\(content.byteCount) bytes   \(encoding)   \(revisionName)"
+        reloadToolbar()
         switch content.kind {
         case .image:
+            hoverToolbar.isHidden = true
             imageView.image = NSImage(data: content.data)
             imageView.isHidden = false
             textView.enclosingScrollView?.isHidden = true
@@ -2432,8 +2446,6 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         previewPresentation.cancel()
         searchState.setText("")
         content = nil
-        pathLabel.stringValue = selectedPath
-        metadataLabel.stringValue = "Unable to load"
         textView.string = error.localizedDescription
         imageView.isHidden = true
         textView.enclosingScrollView?.isHidden = false
@@ -2481,6 +2493,7 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         AppSettingsStore.shared.updateFileViewerPreferences(preferences)
         textView.layoutManager?.showsInvisibleCharacters = preferences.showsNonPrintingCharacters
         textView.needsDisplay = true
+        reloadToolbar()
     }
 
     @objc private func goToTextLine() {
@@ -2491,21 +2504,25 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         textView.scrollRangeToVisible(range)
     }
 
-    private func reloadEncodingChoices() {
-        encodingButton.removeAllItems()
-        AppSettingsStore.shared.viewerEncodings(including: selectedEncoding).forEach { encoding in
-            encodingButton.addItem(withTitle: encoding.title)
-            encodingButton.lastItem?.representedObject = encoding.rawValue
+    private func reloadToolbar() {
+        hoverToolbar.apply(preferences: AppSettingsStore.shared.fileViewerPreferences, resolvedEncoding: content?.encoding?.foundationEncoding)
+    }
+
+    private func performToolbarAction(_ action: String) {
+        switch action {
+        case "Show nonprinting characters": toggleNonPrinting()
+        case "Settings": BrowserCommandCenter.perform(.settings)
+        case let value where value.hasPrefix("Encoding:"):
+            changeEncoding(RepositoryTextEncoding(rawValue: String(value.dropFirst("Encoding:".count))) ?? .automatic)
+        default: break
         }
-        encodingButton.selectItem(at: encodingButton.itemArray.firstIndex { ($0.representedObject as? String) == selectedEncoding.rawValue } ?? 0)
-        if selectedEncoding == .automatic, let effective = content?.encoding { encodingButton.selectedItem?.title = effective.title }
     }
 
     @objc private func showBlame() { onBlame?() }
     @objc private func showFileHistory() { onFileHistory?() }
 
     @objc private func settingsApplied() {
-        reloadEncodingChoices()
+        reloadToolbar()
         textView.backgroundColor = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor)
         guard appliedEncoding == selectedEncoding else {
             appliedEncoding = selectedEncoding
@@ -2526,9 +2543,7 @@ final class RevisionFileContentViewController: NSViewController, NSMenuDelegate 
         }
     }
 
-    @objc private func changeEncoding(_ sender: NSPopUpButton) {
-        guard let raw = sender.selectedItem?.representedObject as? String,
-              let encoding = RepositoryTextEncoding(rawValue: raw) else { return }
+    private func changeEncoding(_ encoding: RepositoryTextEncoding) {
         var preferences = AppSettingsStore.shared.fileViewerPreferences
         preferences.textEncoding = encoding
         AppSettingsStore.shared.updateFileViewerPreferences(preferences)

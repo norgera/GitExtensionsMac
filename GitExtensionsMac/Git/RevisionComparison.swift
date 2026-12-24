@@ -2,12 +2,14 @@ import Foundation
 import GitExtensionsCore
 
 package enum RevisionComparisonError: LocalizedError {
-    case invalidTarget(String), noCurrentBranch, noBase
+    case invalidTarget(String), noCurrentBranch, noBase, workingDirectoryToItself, needsTwoCommits
     package var errorDescription: String? {
         switch self {
-        case .invalidTarget(let expression): "The revision '\(expression)' cannot be resolved for comparison."
-        case .noCurrentBranch: "No branch is currently selected."
-        case .noBase: "Select a revision as BASE before comparing to BASE."
+        case .invalidTarget: "No revision found."
+        case .noCurrentBranch: "No branch is currently selected"
+        case .noBase: "Base commit for compare is not selected."
+        case .workingDirectoryToItself: "Cannot diff working directory to itself"
+        case .needsTwoCommits: "You must have two commits selected to compare"
         }
     }
 }
@@ -59,7 +61,7 @@ extension GitRepositoryModule: RepositoryRevisionComparingDataSource {
 
     package func comparisonTarget(_ expression: String) async throws -> Commit {
         guard let id = await resolveRevision(expression) else { throw RevisionComparisonError.invalidTarget(expression) }
-        return try await comparisonRevision(.object(id), headID: nil)
+        return try await loadRevision(id, references: references(pointingAt: id))
     }
 
     package func comparisonMergeBase(first: RevisionID, second: RevisionID, headID: ObjectID?) async throws -> ObjectID? {

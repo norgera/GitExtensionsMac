@@ -13,6 +13,53 @@ struct ProcessDialogPreferences: Codable, Equatable, Sendable {
 }
 
 @MainActor
+final class ProcessOutputWriter {
+    private let textView: NSTextView
+    private var lineStart = 0
+    private var endsWithCarriageReturn = false
+
+    init(textView: NSTextView) {
+        self.textView = textView
+    }
+
+    func write(_ text: String, color: NSColor = .textColor) {
+        guard let storage = textView.textStorage else { return }
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular)),
+            .foregroundColor: color
+        ]
+        var pending = String.UnicodeScalarView()
+        func flush() {
+            storage.append(NSAttributedString(string: String(pending), attributes: attributes))
+            pending.removeAll()
+        }
+        storage.beginEditing()
+        for scalar in text.replacingOccurrences(of: "\u{1b}[K", with: "").unicodeScalars {
+            if scalar == "\r" {
+                endsWithCarriageReturn = true
+                continue
+            }
+            if endsWithCarriageReturn {
+                endsWithCarriageReturn = false
+                if scalar != "\n" {
+                    flush()
+                    let start = min(lineStart, storage.length)
+                    storage.deleteCharacters(in: NSRange(location: start, length: storage.length - start))
+                }
+            }
+            pending.append(scalar)
+            if scalar == "\n" {
+                flush()
+                lineStart = storage.length
+            }
+        }
+        flush()
+        storage.endEditing()
+        textView.scrollToEndOfDocument(nil)
+    }
+}
+
+@MainActor
 final class ProcessInputController: NSObject, NSTextFieldDelegate {
     static let toggleTitle = "Show password input"
     static let sendTitle = "Send input"
@@ -20,8 +67,8 @@ final class ProcessInputController: NSObject, NSTextFieldDelegate {
 
     let toggle = NSButton(checkboxWithTitle: ProcessInputController.toggleTitle, target: nil, action: nil)
     let inputRow = NSStackView()
-    let secureField = NSSecureTextField()
-    let plainField = NSTextField()
+    let secureField = NSSecureTextField(string: "")
+    let plainField = NSTextField(string: "")
     let revealButton = NSButton()
     let sendButton = NSButton(title: ProcessInputController.sendTitle, target: nil, action: nil)
     weak var window: NSWindow?
@@ -83,7 +130,9 @@ final class ProcessInputController: NSObject, NSTextFieldDelegate {
     }
 
     func perform<T>(_ operation: () async throws -> T) async rethrows -> T {
-        try await session.bind(operation)
+        try await ProcessOutputHistory.presentsCommands.withValue(true) {
+            try await session.bind(operation)
+        }
     }
 
     func observeOutput(_ text: String) {
@@ -145,7 +194,7 @@ final class ProcessInputController: NSObject, NSTextFieldDelegate {
         alert.informativeText = "The running Git operation is waiting for this input."
         alert.addButton(withTitle: "OK")
         alert.addButton(withTitle: "Cancel")
-        let field: NSTextField = prompt.isSecret ? NSSecureTextField() : NSTextField()
+        let field: NSTextField = prompt.isSecret ? NSSecureTextField(string: "") : NSTextField(string: "")
         field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
         field.setAccessibilityIdentifier("ProcessInput.prompt")
         alert.accessoryView = field

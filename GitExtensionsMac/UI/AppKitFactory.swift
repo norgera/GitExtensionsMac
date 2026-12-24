@@ -78,6 +78,11 @@ final class ToolStripHighlightView: NSView {
         return control is NSButton || control is NSSegmentedControl ? [control] : []
     }
 
+    static func popUpWidth(_ button: NSPopUpButton, title: String, minimum: CGFloat, includesLeadingImage: Bool) -> CGFloat {
+        let textWidth = ceil((title as NSString).size(withAttributes: [.font: button.font ?? NSFont.systemFont(ofSize: 11)]).width)
+        return max(minimum, textWidth + (includesLeadingImage ? 20 : 0) + 10 + dropDownWidth)
+    }
+
     static func flatten(_ stack: NSStackView) {
         for item in items(in: stack) {
             if let popUp = item as? NSPopUpButton {
@@ -364,6 +369,13 @@ enum AppKitFactory {
         guard let chord = ApplicationHotkeys.shared.chord(for: id) else { return }
         item.keyEquivalent = chord.key
         item.keyEquivalentModifierMask = NSEvent.ModifierFlags(rawValue: chord.modifiers)
+    }
+
+    static func folderBrowseButton(target: AnyObject? = nil, action: Selector? = nil) -> NSButton {
+        let button = LeadingImageButton(title: "Browse…", target: target, action: action)
+        button.image = resourceImage("BrowseFileExplorer", accessibilityDescription: "Browse")
+        button.imagePosition = .imageLeft
+        return button
     }
 
     static func resourceButton(
@@ -728,5 +740,46 @@ final class LeadingImageButtonCell: NSButtonCell {
     private func fitted(_ size: NSSize) -> NSSize {
         guard let image else { return size }
         return NSSize(width: max(size.width, ceil(attributedTitle.size().width) + 2 * (Self.imageInset + image.size.width + Self.imageSpacing)), height: size.height)
+    }
+}
+
+extension NSEvent {
+    var isPlainEscape: Bool {
+        type == .keyDown && keyCode == 53 && modifierFlags.isDisjoint(with: [.command, .control, .option, .shift])
+    }
+}
+
+final class FormWindow: NSWindow {
+    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+
+    override func keyDown(with event: NSEvent) {
+        if event.isPlainEscape { cancelOperation(nil) } else { super.keyDown(with: event) }
+    }
+}
+
+final class MessageLabel: NSTextField {
+    static func make() -> MessageLabel {
+        let label = MessageLabel(wrappingLabelWithString: "")
+        label.isHidden = true
+        return label
+    }
+
+    override var stringValue: String {
+        didSet { isHidden = stringValue.isEmpty }
+    }
+}
+
+final class TableLabel: NSTextField {
+    override class var cellClass: AnyClass? {
+        get { CenteredTextCell.self }
+        set {}
+    }
+}
+
+private final class CenteredTextCell: NSTextFieldCell {
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        let content = super.drawingRect(forBounds: rect)
+        let height = min(content.height, cellSize(forBounds: rect).height)
+        return NSRect(x: content.minX, y: content.minY + ((content.height - height) / 2).rounded(.down), width: content.width, height: height)
     }
 }

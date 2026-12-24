@@ -238,15 +238,15 @@ package enum RepositoryPushError: LocalizedError, Equatable, Sendable {
         case .unavailable:
             "Push is unavailable because no repository is open."
         case .missingDestination:
-            "Please select a remote or destination URL."
+            "Please select a destination directory"
         case .missingRemote(let remote):
             "The remote ‘\(remote)’ does not exist."
         case .missingBranch:
             "No branch is selected, cannot push."
         case .missingRemoteBranch:
-            "Please enter the destination branch."
+            "No branch is selected, cannot push."
         case .missingTag:
-            "You need to select a tag to push or select ‘Push all tags’."
+            "You need to select a tag to push or select \"Push all tags\"."
         case .invalidRemoteBranch(let branch):
             "‘\(branch)’ is not a valid remote branch name."
         }
@@ -261,7 +261,6 @@ package protocol RepositoryPushingDataSource: RepositoryPullingDataSource {
         _ request: RepositoryPushRequest,
         output: @escaping GitOutputHandler
     ) async throws -> RepositoryPushResult
-    func deleteLocalTrackingBranches(_ branches: [String], force: Bool) async throws
 }
 
 enum GitPushCommandBuilder {
@@ -472,26 +471,6 @@ extension GitRepositoryModule: RepositoryPushingDataSource {
             .split(whereSeparator: \.isNewline)
             .map(String.init)
             .filter { !$0.hasSuffix("/HEAD") })
-    }
-
-    package func deleteLocalTrackingBranches(_ branches: [String], force: Bool) async throws {
-        guard let repository = resolvedRepository else { throw RepositoryPushError.unavailable }
-        let names = branches
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        guard !names.isEmpty else { return }
-        for name in names {
-            let check = try await git.run(GitCommand(arguments: ["check-ref-format", "--branch", name], accessesRemote: false, changesRepositoryState: false), in: repository.rootURL)
-            guard check.succeeded else { throw RepositoryPushError.invalidRemoteBranch(name) }
-        }
-        let result = try await git.run(GitCommand(arguments: ["branch", force ? "-D" : "-d", "--"] + names, accessesRemote: false, changesRepositoryState: true), in: repository.rootURL)
-        guard result.succeeded else {
-            throw GitError.commandFailed(
-                arguments: result.arguments,
-                status: result.exitStatus,
-                stderr: result.standardErrorString.isEmpty ? result.standardOutputString : result.standardErrorString
-            )
-        }
     }
 
     private func validateRemoteBranches(

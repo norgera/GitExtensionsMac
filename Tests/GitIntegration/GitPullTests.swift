@@ -163,6 +163,7 @@ extension GitIntegrationTests {
             let fixture = try PullGitFixture.make()
             defer { fixture.remove() }
             let repository = try fixture.clone(named: "Merge client")
+            try fixture.git(["config", "--unset", "pull.rebase"], in: repository)
             let peer = try fixture.clone(named: "Merge peer")
             try fixture.commit("local\n", path: "local-divergence.txt", message: "Local divergence", in: repository)
             try fixture.commit("remote\n", path: "remote-divergence.txt", message: "Remote divergence", in: peer)

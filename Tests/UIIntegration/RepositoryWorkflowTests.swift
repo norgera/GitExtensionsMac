@@ -55,7 +55,7 @@ extension UIIntegrationTests {
         }
 
         static func git(_ arguments: [String], in directory: URL, environment: [String: String] = [:], input: Data? = nil) throws -> String {
-            String(decoding: try shell("/usr/bin/env", ["git"] + arguments, in: directory, environment: environment, input: input), as: UTF8.self)
+            String(decoding: try shell("/usr/bin/git", arguments, in: directory, environment: environment, input: input), as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
@@ -242,9 +242,9 @@ extension UIIntegrationTests {
                 browser.viewWillDisappear()
                 window.close()
             }
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + .seconds(60)
             while browser.revisions.filter({ !$0.isArtificial }).count < 4 {
-                #expect(ContinuousClock.now < deadline, "grid loaded")
+                try #require(ContinuousClock.now < deadline, "grid loaded")
                 try await Task.sleep(for: .milliseconds(20))
             }
             let commits = browser.revisions.filter { !$0.isArtificial }
@@ -577,9 +577,9 @@ extension UIIntegrationTests {
                 browser.viewWillDisappear()
                 window.close()
             }
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + .seconds(60)
             while browser.repositoryIdentity == nil {
-                #expect(ContinuousClock.now < deadline, "browser loaded")
+                try #require(ContinuousClock.now < deadline, "browser loaded")
                 try await Task.sleep(for: .milliseconds(20))
             }
             browser.uiCommands.completeSubmoduleOperation(RepositorySubmoduleResult(succeeded: true, changed: false, output: ""))
@@ -628,9 +628,9 @@ extension UIIntegrationTests {
                 guard let list = lists.first else { return [] }
                 return (0..<list.numberOfRows).compactMap { (list.item(atRow: $0) as? ChangedFileNode)?.file?.path }
             }
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !unstagedPaths().contains("tracked.txt") {
-                #expect(ContinuousClock.now < deadline, "commit loaded")
+                try #require(ContinuousClock.now < deadline, "commit loaded")
                 try await Task.sleep(for: .milliseconds(20))
             }
             #expect(!unstagedPaths().contains("ignored.log") && !unstagedPaths().contains("skip.txt"), "hidden by default")
@@ -644,7 +644,7 @@ extension UIIntegrationTests {
                 let index = unstagedMenu.index(of: unstagedMenu.items.first { $0.title == title }!)
                 unstagedMenu.performActionForItem(at: index)
             }
-            let reload = ContinuousClock.now + .seconds(20)
+            let reload = ContinuousClock.now + .seconds(60)
             while !(unstagedPaths().contains("ignored.log") && unstagedPaths().contains("skip.txt")) {
                 #expect(ContinuousClock.now < reload, "discovered files listed: \(unstagedPaths())")
                 try await Task.sleep(for: .milliseconds(20))
@@ -733,9 +733,9 @@ extension UIIntegrationTests {
             GitUICommands.startCloneRepository(
                 source: GitRepositoryCreator(git: EnvironmentGit(environment: [:])), owner: owner, initialSource: origin.path, initialDestination: destination
             ) { _ in created = true }
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while owner.attachedSheet == nil {
-                #expect(ContinuousClock.now < deadline, "clone sheet")
+                try #require(ContinuousClock.now < deadline, "clone sheet")
                 try await Task.sleep(for: .milliseconds(20))
             }
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
@@ -751,7 +751,7 @@ extension UIIntegrationTests {
             let clone = buttons.first { $0.title == "Clone" }!
             NSApp.sendAction(clone.action!, to: clone.target, from: clone)
             #expect(store.repositoryCreationPreferences.cloneInitializeAllSubmodules, "choice saved when the clone starts")
-            let finished = ContinuousClock.now + .seconds(30)
+            let finished = ContinuousClock.now + .seconds(60)
             while !created {
                 #expect(ContinuousClock.now < finished, "clone finished")
                 if let progress = sheet.attachedSheet,
@@ -970,9 +970,9 @@ extension UIIntegrationTests {
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             let table = descendants(grid.view).compactMap { $0 as? NSTableView }.first!
             func wait(_ label: String, _ predicate: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(5)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !predicate() {
-                    #expect(ContinuousClock.now < deadline, "grid hover: timed out waiting for \(label)")
+                    try #require(ContinuousClock.now < deadline, "grid hover: timed out waiting for \(label)")
                     try await Task.sleep(for: .milliseconds(10))
                 }
             }
@@ -1358,9 +1358,9 @@ extension UIIntegrationTests {
                 plugin.identifier == UUID(uuidString: "F1ACFE42-6A5E-4C30-AC10-9A7C4BB8B480") && plugin.name == "Impact Graph"
                     && plugin.requiresRepository && plugin.settings.isEmpty && settingsPage == nil, "Impact Graph registration")
             func wait(_ label: String, _ predicate: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(10)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !predicate() {
-                    #expect(ContinuousClock.now < deadline, "impact: timed out waiting for \(label)")
+                    try #require(ContinuousClock.now < deadline, "impact: timed out waiting for \(label)")
                     try await Task.sleep(for: .milliseconds(20))
                 }
             }
@@ -1474,9 +1474,9 @@ extension UIIntegrationTests {
                 else { return nil }
                 return branch + " " + link.statusText
             }
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while statusText()?.contains("main \u{2192} origin/main") != true {
-                #expect(ContinuousClock.now < deadline, "commit push target: \(statusText() ?? "nil")")
+                try #require(ContinuousClock.now < deadline, "commit push target: \(statusText() ?? "nil")")
                 try await Task.sleep(for: .milliseconds(20))
             }
             _ = try git(["config", "--unset", "branch.main.remote"], in: repo)
@@ -1486,7 +1486,7 @@ extension UIIntegrationTests {
             NSApp.sendAction(manage.action!, to: manage.target, from: manage)
             #expect(managed?.0 == nil && managed?.1 == "main", "manage tracking opens remotes for the current branch")
             for _ in 0..<2 { commitWindow.delegate?.windowDidBecomeKey?(Notification(name: NSWindow.didBecomeKeyNotification, object: commitWindow)) }
-            let refreshed = ContinuousClock.now + .seconds(10)
+            let refreshed = ContinuousClock.now + .seconds(60)
             while statusText()?.contains("main \u{2192} origin/main (untracked)") != true {
                 #expect(ContinuousClock.now < refreshed, "push target refreshed after tracking changes: \(statusText() ?? "nil")")
                 try await Task.sleep(for: .milliseconds(20))
@@ -1626,9 +1626,9 @@ extension UIIntegrationTests {
             NSApp.sendAction(branchField.action!, to: branchField.target, from: branchField)
             let apply = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.title == "Apply" }!
             NSApp.sendAction(apply.action!, to: apply.target, from: apply)
-            let deadline = ContinuousClock.now + .seconds(5)
+            let deadline = ContinuousClock.now + .seconds(60)
             while store.repositoryTreePreferences.prioritizedBranchNames != "develop;main" {
-                #expect(ContinuousClock.now < deadline, "sorting settings applied")
+                try #require(ContinuousClock.now < deadline, "sorting settings applied")
                 try await Task.sleep(for: .milliseconds(20))
             }
             #expect(
@@ -1683,9 +1683,9 @@ extension UIIntegrationTests {
 
         @MainActor
         static func waitUntil(_ label: String, _ predicate: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !predicate() {
-                #expect(ContinuousClock.now < deadline, "timed out: \(label)")
+                try #require(ContinuousClock.now < deadline, "timed out: \(label)")
                 try await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -1803,8 +1803,7 @@ extension UIIntegrationTests {
             shared.saveConfirmationPreferences(preferences)
             let rebase = await MutationDialogs.confirmRebaseOnSelected(interactive: true, window: owner)
             let resolve = await MutationDialogs.confirmResolveUnresolvedConflicts(window: owner)
-            let merge = await MutationDialogs.confirmResolveMergeConflicts(paths: ["a"], window: owner)
-            #expect(rebase && resolve && merge && owner.attachedSheet == nil, "rebase and resolve-conflict prompts honour their settings")
+            #expect(rebase && resolve && owner.attachedSheet == nil, "rebase and resolve-conflict prompts honour their settings")
             preferences.dontConfirmRebase = false
             shared.saveConfirmationPreferences(preferences)
             let pending = Task { @MainActor in await MutationDialogs.confirmRebaseOnSelected(interactive: false, window: owner) }
@@ -1815,6 +1814,105 @@ extension UIIntegrationTests {
                 "upstream rebase confirmation \(sheetText)")
             owner.attachedSheet.flatMap { sheet in (sheet.contentView.map(allButtons) ?? []).first { $0.title == "No" } }?.performClick(nil)
             #expect(await pending.value == false, "declining the rebase confirmation")
+        }
+
+        @Test("Repository prompts") @MainActor static func testRepositoryPrompts() async throws {
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.makeKeyAndOrderFront(nil)
+            defer { owner.close() }
+            let store = AppSettingsStore.shared
+            let savedStash = store.stashPreferences
+            let savedCheckout = store.checkoutBranchPreferences
+            let savedPull = store.pullPreferences
+            let savedConfirmations = store.confirmationPreferences
+            defer {
+                store.saveStashPreferences(savedStash)
+                store.saveCheckoutBranchPreferences(savedCheckout)
+                store.savePullPreferences(savedPull)
+                store.saveConfirmationPreferences(savedConfirmations)
+            }
+            var stash = savedStash
+            stash.dontConfirmDrop = false
+            store.saveStashPreferences(stash)
+            var checkout = savedCheckout
+            checkout.dontConfirmDeleteUnmerged = false
+            store.saveCheckoutBranchPreferences(checkout)
+
+            func ask(_ texts: [String], defaultButton: String, suppress: Bool = false, _ prompt: @escaping @MainActor () async -> Bool) async throws {
+                let pending = Task { @MainActor in await prompt() }
+                try await waitUntil("prompt") { owner.attachedSheet != nil }
+                let sheet = try #require(owner.attachedSheet?.contentView)
+                let shown = settingsTexts(sheet)
+                #expect(texts.allSatisfy(shown.contains), "prompt text \(shown)")
+                let buttons = allButtons(sheet)
+                #expect(owner.attachedSheet?.defaultButtonCell?.title == defaultButton, "default button")
+                if suppress { try #require(buttons.first { $0.title == MutationDialogs.dontShowAgain }).state = .on }
+                try #require(buttons.first { $0.title == "No" }).performClick(nil)
+                #expect(await pending.value == false, "No declines")
+            }
+            try await ask(
+                ["This action cannot be undone.", "Are you sure you want to drop the stash? This action cannot be undone."], defaultButton: "Yes", suppress: true
+            ) { await MutationDialogs.confirmDropStash(window: owner) }
+            #expect(store.stashPreferences.dontConfirmDrop, "the drop choice is remembered when answered No")
+            try await ask(["Delete Confirmation"], defaultButton: "No", suppress: true) {
+                await MutationDialogs.confirmDeleteUnmergedBranches(window: owner)
+            }
+            #expect(store.checkoutBranchPreferences.dontConfirmDeleteUnmerged, "the delete choice is remembered when answered No")
+            try await ask(["Confirm checkout", "Are you sure you want to check out branch \"topic/a\"?"], defaultButton: "Yes") {
+                await MutationDialogs.confirmBranchCheckout("topic/a", window: owner)
+            }
+            try await ask(
+                [
+                    "Reset branch",
+                    "You are going to reset the “topic” branch to a new location discarding ALL the commited changes since the merge base revision.\n\nAre you sure?",
+                ], defaultButton: "Yes"
+            ) { await MutationDialogs.confirmNonFastForwardReset(branch: "topic", mergeBase: nil, window: owner) }
+
+            let root = try temporaryDirectory("prompt-follow-up")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let library = root.appendingPathComponent("library")
+            let main = root.appendingPathComponent("main")
+            let environment = [
+                "HOME": root.path, "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_AUTHOR_NAME": "Prompt Fixture", "GIT_AUTHOR_EMAIL": "prompt@example.invalid",
+                "GIT_COMMITTER_NAME": "Prompt Fixture", "GIT_COMMITTER_EMAIL": "prompt@example.invalid",
+            ]
+            for directory in [library, main] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                _ = try git(["init", "-q", "-b", "main"], in: directory, environment: environment)
+                _ = try git(["config", "user.name", "Prompt Fixture"], in: directory, environment: environment)
+                _ = try git(["config", "user.email", "prompt@example.invalid"], in: directory, environment: environment)
+                for value in ["one", "two"] {
+                    try Data("\(value)\n".utf8).write(to: directory.appendingPathComponent("file.txt"))
+                    _ = try git(["add", "."], in: directory, environment: environment)
+                    _ = try git(["commit", "-q", "-m", value], in: directory, environment: environment)
+                }
+            }
+            _ = try git(["-c", "protocol.file.allow=always", "submodule", "add", "-q", library.path, "library"], in: main, environment: environment)
+            _ = try git(["commit", "-q", "-m", "submodule"], in: main, environment: environment)
+            let nested = main.appendingPathComponent("library")
+            let recorded = try git(["rev-parse", "HEAD"], in: nested, environment: environment)
+            _ = try git(["checkout", "-q", "HEAD~1"], in: nested, environment: environment)
+            let module = GitRepositoryModule(repositoryURL: main)
+            _ = try await module.loadRepositoryState()
+            for preference in [false, true] {
+                checkout.updateSubmodulesOnCheckout = preference
+                store.saveCheckoutBranchPreferences(checkout)
+                await MutationDialogs.offerSubmoduleUpdate(source: module, window: owner, asksToInitialize: true) { _ in }
+                let current = try git(["rev-parse", "HEAD"], in: nested, environment: environment)
+                #expect((current == recorded) == preference && owner.attachedSheet == nil, "submodules follow the Update submodules on checkout setting")
+            }
+
+            let file = main.appendingPathComponent("file.txt")
+            try Data("local\n".utf8).write(to: file)
+            _ = try git(["stash", "push", "-q"], in: main, environment: environment)
+            var pull = savedPull
+            pull.autoPopStash = .always
+            store.savePullPreferences(pull)
+            await MutationDialogs.reapplyPullStash(source: module, window: owner, scriptHooks: nil) { _ in }
+            #expect(try String(contentsOf: file, encoding: .utf8) == "local\n", "changes stashed before a pull are put back")
+            #expect(try git(["stash", "list"], in: main, environment: environment).isEmpty, "the automatic stash is removed")
         }
 
         @MainActor

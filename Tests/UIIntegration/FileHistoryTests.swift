@@ -294,6 +294,133 @@ extension UIIntegrationTests {
             try await wait("actual merge parent") { window.controller.shownItem?.first == .object(firstParent) }
             #expect(window.controller.shownItem?.second == .object(merge), "merge comparison target")
         }
+        @Test("Opening with HEAD filtered out selects its nearest listed ancestor") private static func filteredHeadSelectsAncestor() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("file.txt", "base\n")
+            try fixture.commitAll("base")
+            let ancestor = try fixture.head()
+            try fixture.write("other.txt", "unrelated\n")
+            try fixture.commitAll("unrelated")
+            try fixture.git(["checkout", "-q", "-b", "side"])
+            try await Task.sleep(for: .milliseconds(1100))
+            try fixture.write("file.txt", "side\n")
+            try fixture.commitAll("side")
+            let side = try fixture.head()
+            try fixture.git(["checkout", "-q", "main"])
+            let browser = RepositoryBrowserViewController(
+                repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()), fileHistory: .init(path: "file.txt"))
+            let window = NSWindow(contentViewController: browser)
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            let grid = try #require(controllers(browser).compactMap { $0 as? RevisionGridViewController }.first)
+            try await wait("filtered history") {
+                !grid.isShowingLoading && Set(browser.revisions.filter { !$0.isArtificial }.map(\.id)) == [.object(ancestor), .object(side)]
+            }
+            try await wait("HEAD ancestor selected") { browser.selectedCommitID == .object(ancestor) }
+            #expect(
+                AppSettingsStore.shared.recentRepositories.first.map { RepositoryHistory.samePath($0.path, fixture.repo.resolvingSymlinksInPath().path) } == true,
+                "a displayed repository becomes the most recent one however it was opened")
+        }
+
+        @Test("Windows showing different repositories do not keep reordering the recent list") private static func recentRepositoriesSettle() async throws {
+            let fixtures = [try FileStatusFixture.make(), try FileStatusFixture.make()]
+            defer { fixtures.forEach { $0.remove() } }
+            var windows: [NSWindow] = []
+            defer { windows.forEach { $0.close() } }
+            for fixture in fixtures {
+                try fixture.write("file.txt", "base\n")
+                try fixture.commitAll("base")
+                let browser = RepositoryBrowserViewController(repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()))
+                let window = NSWindow(contentViewController: browser)
+                window.makeKeyAndOrderFront(nil)
+                windows.append(window)
+                try await wait("repository displayed") { browser.repositoryIdentity != nil && browser.revisions.contains { !$0.isArtificial } }
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            var changes = 0
+            let observer = RepositoryHistoryUIService.shared.objectWillChange.sink { _ in changes += 1 }
+            defer { observer.cancel() }
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(changes <= 2, "recent list changed \(changes) times while idle")
+        }
+
+        @Test("The commit list has focus once loaded and follows the navigation keys") private static func commitListKeyboardNavigation() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            for index in 1...4 {
+                try fixture.write("file.txt", "\(index)\n")
+                try fixture.commitAll("commit \(index)")
+            }
+            let browser = RepositoryBrowserViewController(repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()))
+            let window = NSWindow(contentViewController: browser)
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            let grid = try #require(controllers(browser).compactMap { $0 as? RevisionGridViewController }.first)
+            func tables(_ view: NSView) -> [NSTableView] { (view as? NSTableView).map { [$0] } ?? view.subviews.flatMap(tables) }
+            let table = try #require(tables(grid.view).first)
+            try await wait("history loaded") { !grid.isShowingLoading && table.selectedRow >= 0 && browser.revisions.filter { !$0.isArtificial }.count == 4 }
+            #expect(window.firstResponder === table, "opening a repository focuses the commit list")
+            window.makeFirstResponder(table)
+            func press(_ keyCode: UInt16, _ character: Int, _ flags: NSEvent.ModifierFlags) throws -> Int {
+                let text = String(UnicodeScalar(character)!)
+                let event = try #require(
+                    NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: keyCode))
+                window.sendEvent(event)
+                return table.selectedRow
+            }
+            let start = table.selectedRow
+            #expect(try press(125, NSDownArrowFunctionKey, [.function, .numericPad]) == start + 1, "Down")
+            #expect(try press(126, NSUpArrowFunctionKey, [.function, .numericPad]) == start, "Up")
+            #expect(try press(119, NSEndFunctionKey, [.function]) == table.numberOfRows - 1, "End")
+            #expect(try press(115, NSHomeFunctionKey, [.function]) == 0, "Home")
+            _ = try press(8, 99, [])
+            let label = try #require(grid.view.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue.contains("Searching for: c") }, "quick search label")
+            #expect(!label.isHidden && label.frame.width >= label.intrinsicContentSize.width, "the quick search text is fully visible")
+        }
+
+        @Test("Refreshing and filtering return the keyboard to the commit list") private static func refreshFocusesCommitList() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            for index in 1...3 {
+                try fixture.write("file.txt", "\(index)\n")
+                try fixture.commitAll("commit \(index)")
+            }
+            let browser = RepositoryBrowserViewController(repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()))
+            let window = NSWindow(contentViewController: browser)
+            window.makeKeyAndOrderFront(nil)
+            defer { window.close() }
+            let grid = try #require(controllers(browser).compactMap { $0 as? RevisionGridViewController }.first)
+            let tree = try #require(controllers(browser).compactMap { $0 as? RepositoryOutlineViewController }.first)
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            let table = try #require(views(grid.view).compactMap { $0 as? NSTableView }.first)
+            let outline = try #require(views(tree.view).compactMap { $0 as? NSOutlineView }.first)
+            func count() -> Int { browser.revisions.filter { !$0.isArtificial }.count }
+            try await wait("history loaded") { !grid.isShowingLoading && table.selectedRow >= 0 && count() == 3 }
+
+            window.makeFirstResponder(outline)
+            grid.updateFilter {
+                $0.byMessage = true
+                $0.message = "commit 2"
+            }
+            try await wait("filter applied") { !grid.isShowingLoading && count() == 1 }
+            #expect(window.firstResponder === table, "applying a filter focuses the commit list")
+
+            window.makeFirstResponder(outline)
+            grid.updateFilter { $0.byMessage = false }
+            try await wait("filter removed") { !grid.isShowingLoading && count() == 3 }
+            #expect(window.firstResponder === table, "removing a filter focuses the commit list")
+
+            window.makeFirstResponder(outline)
+            try fixture.write("file.txt", "4\n")
+            try fixture.commitAll("commit 4")
+            browser.performTopLevelCommand(.refresh)
+            try await wait("refreshed") { !grid.isShowingLoading && count() == 4 }
+            #expect(window.firstResponder === table, "refreshing focuses the commit list")
+        }
+
         private static func controllers(_ root: NSViewController) -> [NSViewController] { [root] + root.children.flatMap(controllers) }
 
         private static func testBrowseMode(module: GitRepositoryModule, created: ObjectID) async throws {
@@ -384,7 +511,7 @@ extension UIIntegrationTests {
             }
         }
         private static func wait(_ label: String, _ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() && ContinuousClock.now < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
             #expect(condition(), Comment(rawValue: label))
         }

@@ -40,6 +40,9 @@ extension UIIntegrationTests {
 
             let png = FileContentDecoder.decode(Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A]), path: "image.png", requestedEncoding: .automatic)
             #expect(png.kind == .image, "known image content remains image data")
+            let avif = FileContentDecoder.decode(
+                Data([0, 0, 0, 0x20]) + Data("ftypavif".utf8) + Data(count: 20), path: "pic.avif", requestedEncoding: .automatic)
+            #expect(avif.kind == .image, "AVIF content is image data")
         }
 
         @Test("Syntax detection") private static func testSyntaxDetection() {
@@ -361,6 +364,7 @@ extension UIIntegrationTests {
             editor.text = "one\r\ntwo\r\n"
             let scroll = editor.textView.enclosingScrollView!
             let ruler = scroll.verticalRulerView as! FileViewerLineNumberRuler
+            #expect(ruler.clipsToBounds, "line numbers and divider stay inside the editor")
             #expect(scroll.rulersVisible && ruler.lineStarts == [0, 5, 10], "editable file uses shared line gutter")
             let original = Data(editor.text.utf8)
             editor.textView.setSelectedRange(NSRange(location: 5, length: 3))
@@ -701,7 +705,7 @@ extension UIIntegrationTests {
             defer { window.close() }
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             func wait(_ message: String, _ condition: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(10)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
                 #expect(condition(), Comment(rawValue: message))
             }

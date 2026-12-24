@@ -8,6 +8,10 @@ enum CommandLogContext {
 package enum ProcessOutputHistory {
     package static let recording = TaskLocal<Bool>(wrappedValue: false)
     package static let presentsCommands = TaskLocal<Bool>(wrappedValue: false)
+    package static let presentedOutput = TaskLocal<GitOutputHandler?>(wrappedValue: nil)
+    package static var presentedOutputHandler: GitOutputHandler {
+        presentedOutput.wrappedValue ?? { _ in }
+    }
     package static var recordsOutput: Bool { recording.wrappedValue }
 }
 
@@ -98,6 +102,12 @@ package final class CommandLog: @unchecked Sendable {
     package func removeOutputHistoryObserver(_ id: UUID) {
         lock.lock(); defer { lock.unlock() }; outputObservers[id] = nil
     }
+    private static func removingTransientProgress(_ output: String) -> String {
+        output
+            .replacingOccurrences(of: "\u{1b}[K", with: "")
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: #"[^\r\n]*\r"#, with: "", options: .regularExpression)
+    }
     func appendOutput(_ id: UUID, event: GitOutputEvent) {
         lock.lock(); defer { lock.unlock() }
         guard pendingOutput[id] != nil else { return }
@@ -179,7 +189,7 @@ package final class CommandLog: @unchecked Sendable {
         if let captured = pendingOutput.removeValue(forKey: id) {
             outputCommands[id] = nil
             let bytes = captured.isEmpty ? (result?.standardOutput ?? Data()) + (result?.standardError ?? Data()) : captured
-            var text = Self.redactedOutput(String(decoding: bytes, as: UTF8.self))
+            var text = Self.redactedOutput(Self.removingTransientProgress(String(decoding: bytes, as: UTF8.self)))
             if cancelled { text += "\nAborted\n" }
             else if result == nil { text += "\n" + Self.redactedOutput(errorDescription ?? "Process could not be started") + "\n" }
             for secret in outputSecrets.removeValue(forKey: id) ?? [] { text = text.replacingOccurrences(of: secret, with: "<redacted>") }
@@ -203,9 +213,15 @@ package final class CommandLog: @unchecked Sendable {
 
     package static func redacted(_ arguments: [String]) -> [String] {
         var hideNext = false
+        var previous = ""
         let isConfig = arguments.contains("config")
         return arguments.map { argument in
-            if hideNext { hideNext = false; return "<redacted>" }
+            if hideNext {
+                hideNext = false
+                defer { previous = argument }
+                return previous == "-c" && isPlainSetting(argument) ? argument : "<redacted>"
+            }
+            previous = argument
             if ["-c", "--config-env", "--password", "--token", "--access-token", "--header", "--extcmd", "--exec"].contains(argument) {
                 hideNext = true
                 return argument
@@ -225,6 +241,13 @@ package final class CommandLog: @unchecked Sendable {
             }
             return argument
         }
+    }
+
+    private static func isPlainSetting(_ argument: String) -> Bool {
+        let parts = argument.split(separator: "=", maxSplits: 1).map(String.init)
+        guard parts.count == 2, let section = parts[0].split(separator: ".").first?.lowercased() else { return false }
+        return ["color", "core", "diff", "fetch", "log", "merge", "pull", "push", "rebase", "submodule", "worktree"].contains(section)
+            && (["true", "false"].contains(parts[1]) || Int(parts[1]) != nil)
     }
 
     package static func redactedOutput(_ value: String) -> String {

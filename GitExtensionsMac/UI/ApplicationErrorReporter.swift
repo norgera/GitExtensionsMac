@@ -239,6 +239,7 @@ final class ErrorReportWindow: NSWindowController, NSWindowDelegate, NSOutlineVi
             [NSTextField(labelWithString: "Application:"), application, NSTextField(labelWithString: "Git:"), git],
             [NSTextField(labelWithString: "Date/Time:"), value(DateFormatter.localizedString(from: Date(), dateStyle: .short, timeStyle: .medium)), NSTextField(labelWithString: "Runtime:"), value("Swift / AppKit")]
         ])
+        grid.yPlacement = .center
         grid.mergeCells(inHorizontalRange: NSRange(location: 1, length: 3), verticalRange: NSRange(location: 0, length: 1))
         grid.column(at: 0).width = 95; grid.column(at: 2).width = 60
         grid.xPlacement = .fill
@@ -278,14 +279,14 @@ final class ErrorReportWindow: NSWindowController, NSWindowDelegate, NSOutlineVi
     func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? Node)?.children.count ?? 1 }
     func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { (item as? Node)?.children[index] ?? node }
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { !(item as! Node).children.isEmpty }
-    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? { NSTextField(labelWithString: (item as! Node).snapshot.type) }
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? { TableLabel(labelWithString: (item as! Node).snapshot.type) }
     func outlineViewSelectionDidChange(_ notification: Notification) {
         if let selected = tree.item(atRow: tree.selectedRow) as? Node { displayed = selected.snapshot.properties; properties.reloadData() }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { displayed.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let property = displayed[row]
-        let text = NSTextField(labelWithString: tableColumn?.identifier.rawValue == "Property" ? property.name : property.value)
+        let text = TableLabel(labelWithString: tableColumn?.identifier.rawValue == "Property" ? property.name : property.value)
         text.toolTip = property.value; text.lineBreakMode = .byTruncatingTail
         if property.extended && tableColumn?.identifier.rawValue == "Property" { text.font = .boldSystemFont(ofSize: NSFont.systemFontSize) }
         return text

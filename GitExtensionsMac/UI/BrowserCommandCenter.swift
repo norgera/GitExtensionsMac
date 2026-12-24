@@ -130,6 +130,17 @@ enum BrowserCommandCenter {
         )
     }
 
+    @MainActor
+    static var isDialogOpen: Bool {
+        NSApp.windows.contains { $0.isVisible && $0.attachedSheet != nil }
+    }
+
+    @MainActor
+    static func performFromMainMenu(_ command: BrowserCommand) {
+        guard !isDialogOpen else { NSSound.beep(); return }
+        perform(command)
+    }
+
     static func command(from notification: Notification) -> BrowserCommand? {
         (notification.object as? BrowserCommandPayload)?.command
     }
@@ -269,6 +280,56 @@ func placeholderMenuItem(_ title: String, keyEquivalent: String = "") -> NSMenuI
     return item
 }
 
+enum ContextMenuImages {
+    static let names: [String: String] = [
+        "repository.branch.checkout": "BranchCheckout", "repository.branch.create": "Branch", "repository.branch.delete": "BranchDelete",
+        "repository.branch.merge": "Merge", "repository.branch.rebase": "Rebase", "repository.branch.rename": "Renamed",
+        "repository.branch.reset": "ResetCurrentBranchToHere", "repository.collapse": "CollapseAll", "repository.expand": "ExpandAll",
+        "repository.filter": "ShowThisBranchOnly", "repository.folder.create": "BranchCreate", "repository.folder.deleteAll": "BranchDelete",
+        "repository.remote.disable": "EyeClosed", "repository.remote.enable": "EyeOpened", "repository.remote.enableFetch": "RemoteEnableAndFetch",
+        "repository.remote.fetch": "PullFetch", "repository.remote.manage": "Remotes", "repository.remote.openURL": "Globe", "repository.remote.prune": "PullFetchPrune",
+        "repository.remoteBranch.checkout": "BranchCheckout", "repository.remoteBranch.create": "Branch", "repository.remoteBranch.delete": "BranchDelete",
+        "repository.remoteBranch.fetch": "Stage", "repository.remoteBranch.fetchCheckout": "BranchCheckout", "repository.remoteBranch.fetchCreate": "Branch",
+        "repository.remoteBranch.fetchRebase": "Rebase", "repository.remoteBranch.merge": "Merge", "repository.remoteBranch.pull": "Pull",
+        "repository.remoteBranch.rebase": "Rebase", "repository.remoteBranch.reset": "ResetCurrentBranchToHere", "repository.remotes.fetch": "PullFetchAll",
+        "repository.remotes.manage": "Remotes", "repository.remotes.prune": "PullFetchPruneAll", "repository.root.moveDown": "ArrowDown",
+        "repository.root.moveUp": "ArrowUp", "repository.script": "Console", "repository.sortBy": "SortBy", "repository.sortOrder": "SortBy",
+        "repository.submodule.commit": "RepoStateDirtySubmodules", "repository.submodule.open": "FolderOpen", "repository.submodule.openGE": "GitExtensionsLogo16",
+        "repository.submodule.reset": "ResetWorkingDirChanges", "repository.submodule.stash": "stash", "repository.submodule.update": "SubmodulesUpdate",
+        "repository.submodules.manage": "SubmodulesManage", "repository.submodules.synchronize": "SubmodulesSync", "repository.tag.checkout": "BranchCheckout",
+        "repository.tag.createBranch": "Branch", "repository.tag.delete": "BranchDelete", "repository.tag.merge": "Merge", "repository.tag.rebase": "Rebase",
+        "repository.tag.reset": "ResetCurrentBranchToHere", "repository.worktree.copyPath": "CopyToClipboard", "repository.worktree.open": "FolderOpen",
+        "repository.worktree.show": "BrowseFileExplorer", "revision.artificial.commit": "RepoStateDirty", "revision.artificial.resetChanges": "ResetWorkingDirChanges",
+        "revision.bisect.bad": "BisectBad", "revision.bisect.good": "BisectGood", "revision.bisect.skip": "BisectSkip", "revision.bisect.stop": "BisectStop",
+        "revision.branch.checkout": "BranchCheckout", "revision.branch.create": "BranchCreate", "revision.branch.delete": "BranchDelete",
+        "revision.branch.merge": "Merge", "revision.branch.push": "Push", "revision.branch.rebase": "Rebase", "revision.branch.rename": "Renamed",
+        "revision.branch.resetCurrent": "ResetCurrentBranchToHere", "revision.branch.resetOther": "ResetAnotherBranchToHere", "revision.buildReport": "Integration",
+        "revision.commit.advanced": "Advanced", "revision.commit.archive": "ArchiveRevision", "revision.commit.checkout": "Checkout",
+        "revision.commit.cherryPick": "CherryPick", "revision.commit.revert": "RevertCommit", "revision.compare": "Diff", "revision.copy": "CopyToClipboard",
+        "revision.navigate": "GotoCommit", "revision.pullRequestPage": "PullRequest", "revision.script": "Console", "revision.selectInLeftPanel": "FileTree",
+        "revision.stash.apply": "stash", "revision.stash.drop": "stash", "revision.stash.pop": "stash", "revision.tag.create": "TagCreate",
+        "revision.tag.delete": "TagDelete", "revision.view": "AdvancedSettings"
+    ]
+    private static let adaptsLightness: Set<String> = [
+        "repository.remote.enable", "repository.remote.enableFetch", "repository.remote.disable", "repository.collapse", "repository.expand",
+        "repository.branch.create", "repository.remoteBranch.create", "repository.tag.createBranch", "repository.remoteBranch.fetchCreate",
+        "revision.pullRequestPage"
+    ]
+
+    static func name(for id: String) -> String? {
+        if let name = names[id] { return name }
+        if id.hasPrefix("revision.selectInLeftPanel.ref.") { return names["revision.selectInLeftPanel"] }
+        return nil
+    }
+
+    @MainActor
+    static func apply(to item: NSMenuItem) {
+        guard let id = item.identifier?.rawValue, let name = name(for: id) else { return }
+        AppKitFactory.setMenuImage(name, for: item, adaptLightness: adaptsLightness.contains(id))
+    }
+}
+
+@MainActor
 func populatePlaceholderMenu(_ menu: NSMenu, with entries: [ContextMenuEntry]) {
     menu.removeAllItems()
     menu.autoenablesItems = false
@@ -283,6 +344,8 @@ func populatePlaceholderMenu(_ menu: NSMenu, with entries: [ContextMenuEntry]) {
             item.identifier = NSUserInterfaceItemIdentifier(id)
             item.representedObject = id
             item.isEnabled = isEnabled
+            item.toolTip = RepositoryContextMenuBuilder.toolTips[id]
+            ContextMenuImages.apply(to: item)
             menu.addItem(item)
 
         case .submenu(let id, let title, let isEnabled, let children):
@@ -293,6 +356,10 @@ func populatePlaceholderMenu(_ menu: NSMenu, with entries: [ContextMenuEntry]) {
             let childMenu = NSMenu(title: title)
             populatePlaceholderMenu(childMenu, with: children)
             item.submenu = childMenu
+            ContextMenuImages.apply(to: item)
+            for child in childMenu.items where child.identifier?.rawValue.hasPrefix(id + ".ref.") == true {
+                AppKitFactory.setMenuImage(child.identifier?.rawValue.hasPrefix(id + ".ref.refs/remotes/") == true ? "BranchRemote" : "BranchLocal", for: child)
+            }
             menu.addItem(item)
         }
     }

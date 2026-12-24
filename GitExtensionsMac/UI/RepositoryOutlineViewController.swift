@@ -10,6 +10,7 @@ final class RepositoryTreeNode: NSObject {
         case remoteBranch(Branch)
         case tag(Tag)
         case stash(Stash)
+        case bisect(RevisionReference, commitID: ObjectID)
         case worktree(Worktree)
         case submodule(SubmoduleTreeItem)
         case folder(prefix: String, isRemote: Bool)
@@ -256,9 +257,31 @@ enum RepositoryTreeBuilder {
             .submodules: submodulesRoot,
             .stashes: stashesRoot
         ]
-        return preferences.rootOrder.compactMap { root in
+        let configured = preferences.rootOrder.compactMap { root in
             preferences.visibleRoots.contains(root) ? roots[root] : nil
         }
+        return (bisectRoot(references).map { [$0] } ?? []) + configured
+    }
+
+    static let bisectRootID = "root:bisect"
+
+    private static func bisectRoot(_ references: RepositoryReferenceState) -> RepositoryTreeNode? {
+        let order: [RevisionReference.Kind: Int] = [.bisectBad: 0, .bisectGood: 1, .bisect: 2]
+        let refs = references.referencesByCommit
+            .flatMap { id, refs in refs.filter(\.kind.isBisect).map { (commitID: id, reference: $0) } }
+            .sorted { (order[$0.reference.kind] ?? 2, $0.reference.id) < (order[$1.reference.kind] ?? 2, $1.reference.id) }
+        guard !refs.isEmpty else { return nil }
+        let children = refs.map { id, reference in
+            let name = String(reference.id.dropFirst("refs/bisect/".count))
+            let title = name.hasSuffix("-\(id.string)") ? name.dropLast(id.string.count) + id.shortString : name
+            let symbol = switch reference.kind {
+            case .bisectBad: "BisectBad"
+            case .bisectGood: "BisectGood"
+            default: "BisectSkip"
+            }
+            return RepositoryTreeNode(id: "bisect:\(name)", title: title, kind: .bisect(reference, commitID: id), symbolName: symbol, toolTip: reference.id)
+        }
+        return RepositoryTreeNode(id: bisectRootID, title: "Bisect", kind: .group, symbolName: "Bisect", children: children)
     }
 
     private static func root(
@@ -596,7 +619,152 @@ private final class RepositoryOutlineView: NSOutlineView {
     }
 }
 
-final class RepositoryOutlineViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSSearchFieldDelegate, NSMenuDelegate {
+enum RepositoryTreeSearch {
+    static func matches(_ text: String, in roots: [RepositoryTreeNode]) -> [RepositoryTreeNode] {
+        var queue = roots.map { (node: $0, remote: String?.none) }
+        var result: [RepositoryTreeNode] = []
+        var index = 0
+        while index < queue.count {
+            let (node, remote) = queue[index]
+            index += 1
+            if searchText(of: node, remote: remote).range(of: text, options: .caseInsensitive) != nil { result.append(node) }
+            queue += node.children.map { ($0, remoteName(of: node) ?? remote) }
+        }
+        return result
+    }
+
+    static func candidates(for text: String, in roots: [RepositoryTreeNode], limit: Int = 20) -> [String] {
+        var result: [String] = []
+        func collect(_ nodes: [RepositoryTreeNode], remote: String?) {
+            for node in nodes {
+                if !hasFullPath(node) || node.children.isEmpty { result.append(searchText(of: node, remote: remote)) }
+                collect(node.children, remote: remoteName(of: node) ?? remote)
+            }
+        }
+        for root in roots { collect(root.children, remote: nil) }
+        return Array(result.lazy.filter { text.isEmpty || $0.range(of: text, options: .caseInsensitive) != nil }.prefix(limit))
+    }
+
+    private static func remoteName(of node: RepositoryTreeNode) -> String? {
+        if case .remote(let remote) = node.kind { return remote.name }
+        return nil
+    }
+
+    private static func hasFullPath(_ node: RepositoryTreeNode) -> Bool {
+        switch node.kind {
+        case .group, .worktree, .submodule: false
+        default: true
+        }
+    }
+
+    private static func searchText(of node: RepositoryTreeNode, remote: String?) -> String {
+        switch node.kind {
+        case .remote(let remote): remote.name
+        case .folder(let prefix, _) where prefix.isEmpty: node.title
+        case .folder(let prefix, let isRemote): isRemote ? [remote, prefix].compactMap { $0 }.joined(separator: "/") : prefix
+        case .tagFolder(let prefix): prefix
+        default: node.referenceName ?? node.title
+        }
+    }
+}
+
+private final class RepositoryTreeSearchField: NSTextField {
+    var onShortcut: ((String) -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if currentEditor() != nil,
+           let command = ApplicationHotkeys.shared.matching(event, category: "Repository tree"),
+           command != "tree.delete" {
+            onShortcut?(command)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+@MainActor
+private final class RepositoryTreeSuggestionList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    var onAccept: (() -> Void)?
+    private var items: [String] = []
+    private let table = NSTableView()
+    private let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+
+    override init() {
+        super.init()
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Suggestion"))
+        table.addTableColumn(column)
+        table.headerView = nil
+        table.style = .plain
+        table.intercellSpacing = .zero
+        table.rowHeight = AppSettingsStore.shared.applicationRowHeight(minimum: 18)
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(accept)
+        let scroll = NSScrollView()
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .lineBorder
+        panel.contentView = scroll
+        panel.isReleasedWhenClosed = false
+        panel.hasShadow = true
+        panel.becomesKeyOnlyIfNeeded = true
+    }
+
+    var selectedItem: String? { items.indices.contains(table.selectedRow) ? items[table.selectedRow] : nil }
+
+    func show(_ candidates: [String], below field: NSTextField) {
+        items = candidates
+        table.reloadData()
+        guard !items.isEmpty, let owner = field.window else { hide(); return }
+        table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        table.scrollRowToVisible(0)
+        let font = AppSettingsStore.shared.applicationFont(size: 11)
+        let textWidth = items.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let width = max(300, ceil(textWidth) + 12)
+        let height = min(800, table.rowHeight * CGFloat(items.count) + 2)
+        table.tableColumns[0].width = width - 2
+        let anchor = owner.convertToScreen(field.convert(field.bounds, to: nil))
+        panel.setFrame(NSRect(x: anchor.minX, y: anchor.minY - height, width: width, height: height), display: true)
+        if panel.parent !== owner { owner.addChildWindow(panel, ordered: .above) }
+    }
+
+    func moveSelection(by offset: Int) -> Bool {
+        guard items.count > 1 else { return false }
+        let current = table.selectedRow
+        let next = offset > 0 ? (current + 1) % items.count : (current <= 0 ? items.count - 1 : current - 1)
+        table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
+        table.scrollRowToVisible(next)
+        return true
+    }
+
+    func hide() {
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+    }
+
+    func cancel() {
+        table.deselectAll(nil)
+        hide()
+    }
+
+    @objc private func accept() {
+        if table.clickedRow >= 0 { onAccept?() }
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { GitExtensionsSelectionRowView() }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        let label = TableLabel(labelWithString: items[row])
+        label.font = AppSettingsStore.shared.applicationFont(size: 11)
+        return label
+    }
+}
+
+final class RepositoryOutlineViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
     var onSelection: ((RepositoryTreeNode) -> Void)?
     var onCommand: ((String, RepositoryTreeNode) -> Void)?
     var onFilterReferences: (([String]) -> Void)?
@@ -617,16 +785,16 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         }
         return (node.title, AppSettingsStore.shared.applicationFont(size: 11, weight: bold ? .bold : .regular))
     }
-    private let searchField = NSSearchField()
-    private var allRoots: [RepositoryTreeNode] = []
+    private let searchField = RepositoryTreeSearchField()
+    private let suggestions = RepositoryTreeSuggestionList()
+    private var searchCriteriaChanged = false
+    private var searchResults: [String] = []
+    private var highlightedNodes = Set<String>()
     private var visibleRoots: [RepositoryTreeNode] = []
-    private var isFiltering = false
     private var isBareRepository = false
     private var menuFocusedNode: RepositoryTreeNode?
     private var repositoryReferences: RepositoryReferenceState?
     private var repositoryNavigation: RepositoryNavigationState?
-    private var expandedBeforeFiltering = Set<String>()
-    private var selectedBeforeFiltering = Set<String>()
     private var hasAppliedRepositoryState = false
     private var ignoreSelectionChangedEvent = false
 
@@ -663,12 +831,19 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         }
         toolbar.addSubview(toolbarStack)
 
-        searchField.placeholderString = "Search"
+        searchField.setAccessibilityLabel("Search")
         searchField.controlSize = .small
+        searchField.isBezeled = true
+        searchField.usesSingleLineMode = true
+        searchField.cell?.isScrollable = true
         searchField.font = AppSettingsStore.shared.applicationFont(size: 11)
         searchField.bezelStyle = .squareBezel
         searchField.delegate = self
         searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.onShortcut = { [weak self] in self?.performShortcut($0) }
+        suggestions.onAccept = { [weak self] in self?.acceptSuggestion() }
+
+        let searchButton = AppKitFactory.resourceButton("Preview", tooltip: "Search", width: 26, target: self, action: #selector(searchTree))
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("RepositoryObject"))
         column.title = "Repository objects"
@@ -707,6 +882,7 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
 
         root.addSubview(toolbar)
         root.addSubview(searchField)
+        root.addSubview(searchButton)
         root.addSubview(scrollView)
 
         let toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: 27)
@@ -724,7 +900,9 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
 
             searchField.topAnchor.constraint(equalTo: toolbar.bottomAnchor),
             searchField.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            searchField.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            searchField.trailingAnchor.constraint(equalTo: searchButton.leadingAnchor),
+            searchButton.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            searchButton.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
             searchHeight,
 
             scrollView.topAnchor.constraint(equalTo: searchField.bottomAnchor),
@@ -771,83 +949,109 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         rebuildTree(preservingExpansion: true)
     }
 
-    func controlTextDidChange(_ obj: Notification) {
-        let criterion = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let willFilter = !criterion.isEmpty
-        if willFilter && !isFiltering {
-            expandedBeforeFiltering = expandedNodeIDs()
-            selectedBeforeFiltering = selectedNodeIDs()
-        }
-        isFiltering = willFilter
-        applyTreeFilter(preservingExpansion: true)
+    override func viewWillDisappear() {
+        super.viewWillDisappear()
+        suggestions.hide()
     }
+
+    func controlTextDidChange(_ obj: Notification) {
+        searchCriteriaChanged = true
+        let text = searchField.stringValue
+        suggestions.show(RepositoryTreeSearch.candidates(for: text, in: visibleRoots), below: searchField)
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        suggestions.hide()
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        switch commandSelector {
+        case #selector(NSResponder.moveDown(_:)): return suggestions.moveSelection(by: 1)
+        case #selector(NSResponder.moveUp(_:)): return suggestions.moveSelection(by: -1)
+        case #selector(NSResponder.insertNewline(_:)): acceptSuggestion(); return true
+        case #selector(NSResponder.cancelOperation(_:)): suggestions.cancel(); return true
+        default: return false
+        }
+    }
+
+    private func acceptSuggestion() {
+        if let selected = suggestions.selectedItem {
+            searchField.stringValue = selected
+            searchField.currentEditor()?.selectedRange = NSRange(location: (selected as NSString).length, length: 0)
+        }
+        searchCriteriaChanged = true
+        searchTree()
+    }
+
+    @objc private func searchTree() {
+        suggestions.hide()
+        let criterion = searchField.stringValue
+        let isBlank = criterion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if searchCriteriaChanged, !searchResults.isEmpty {
+            searchCriteriaChanged = false
+            searchResults = []
+            highlightedNodes = []
+            updateHighlights()
+            if isBlank {
+                view.window?.makeFirstResponder(searchField)
+                return
+            }
+        }
+        if searchResults.isEmpty, !isBlank {
+            searchResults = RepositoryTreeSearch.matches(criterion, in: visibleRoots).map(\.id)
+            highlightedNodes = Set(searchResults)
+            updateHighlights()
+        }
+        guard !searchResults.isEmpty else { return }
+        let next = searchResults.removeFirst()
+        searchResults.append(next)
+        if let node = node(withID: next) { selectNode(node) }
+    }
+
+    private func updateHighlights() {
+        outlineView.enumerateAvailableRowViews { _, row in
+            guard let node = self.outlineView.item(atRow: row) as? RepositoryTreeNode,
+                  let cell = self.outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView else { return }
+            self.configure(cell, for: node)
+        }
+    }
+
+    private var hasExpandedBisect = false
 
     private func rebuildTree(preservingExpansion: Bool) {
         guard let repositoryReferences, let repositoryNavigation else { return }
-        let expanded = preservingExpansion ? expandedNodeIDs() : []
+        var expanded = preservingExpansion ? expandedNodeIDs() : []
         let selected = preservingExpansion ? selectedNodeIDs() : []
         var preferences = AppSettingsStore.shared.repositoryTreePreferences
         preferences.normalize()
-        allRoots = RepositoryTreeBuilder.build(
+        visibleRoots = RepositoryTreeBuilder.build(
             references: repositoryReferences,
             navigation: repositoryNavigation,
             preferences: preferences
         )
-        applyTreeFilter(
-            preservingExpansion: preservingExpansion,
-            expandedIDs: expanded,
-            selectedIDs: selected
-        )
-    }
-
-    private func applyTreeFilter(
-        preservingExpansion: Bool,
-        expandedIDs: Set<String>? = nil,
-        selectedIDs: Set<String>? = nil
-    ) {
+        if !hasExpandedBisect, visibleRoots.first?.id == RepositoryTreeBuilder.bisectRootID {
+            hasExpandedBisect = true
+            expanded.insert(RepositoryTreeBuilder.bisectRootID)
+        }
+        let available = Set(allNodes().map(\.id))
+        searchResults.removeAll { !available.contains($0) }
+        highlightedNodes.formIntersection(available)
         let wasIgnoringSelection = ignoreSelectionChangedEvent
         ignoreSelectionChangedEvent = true
         defer { ignoreSelectionChangedEvent = wasIgnoringSelection }
-        let criterion = searchField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        visibleRoots = criterion.isEmpty
-            ? allRoots
-            : allRoots.compactMap { filteredCopy(of: $0, matching: criterion) }
         outlineView.reloadData()
         widthFitter.setNeedsUpdate()
-        if isFiltering {
-            visibleRoots.forEach { outlineView.expandItem($0, expandChildren: true) }
-            restoreSelection(selectedIDs ?? selectedBeforeFiltering)
-        } else if !expandedBeforeFiltering.isEmpty || !selectedBeforeFiltering.isEmpty {
-            restore(expandedIDs: expandedBeforeFiltering, selectedIDs: selectedBeforeFiltering)
-            expandedBeforeFiltering.removeAll()
-            selectedBeforeFiltering.removeAll()
-        } else if preservingExpansion {
-            restore(expandedIDs: expandedIDs ?? [], selectedIDs: selectedIDs ?? [])
+        if preservingExpansion {
+            restore(expandedIDs: expanded, selectedIDs: selected)
         } else {
             applyInitialExpansionAndSelection()
         }
     }
 
-    private func filteredCopy(of node: RepositoryTreeNode, matching criterion: String) -> RepositoryTreeNode? {
-        let matchingChildren = node.children.compactMap { filteredCopy(of: $0, matching: criterion) }
-        guard node.title.localizedCaseInsensitiveContains(criterion) || !matchingChildren.isEmpty else { return nil }
-        let copy = RepositoryTreeNode(
-            id: node.id,
-            title: node.title,
-            kind: node.kind,
-            symbolName: node.symbolName,
-            toolTip: node.toolTip,
-            children: matchingChildren
-        )
-        copy.isRevisionVisible = node.isRevisionVisible
-        copy.isMerged = node.isMerged
-        return copy
-    }
-
     private func applyInitialExpansionAndSelection() {
         for root in visibleRoots {
             switch root.id {
-            case "root:branches", "root:remotes": outlineView.expandItem(root)
+            case "root:branches", "root:remotes", RepositoryTreeBuilder.bisectRootID: outlineView.expandItem(root)
             case "root:worktrees" where root.children.count > 1: outlineView.expandItem(root)
             case "root:submodules": outlineView.expandItem(root, expandChildren: true)
             default: break
@@ -971,9 +1175,14 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         guard let node = item as? RepositoryTreeNode else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("RepositoryTreeCell")
         let cell = (outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView) ?? makeCell(identifier: identifier)
+        configure(cell, for: node)
+        return cell
+    }
+
+    private func configure(_ cell: NSTableCellView, for node: RepositoryTreeNode) {
         cell.textField?.stringValue = node.title
         let isHiddenRevision: Bool = switch node.kind {
-        case .branch, .remoteBranch, .tag, .stash: !node.isRevisionVisible
+        case .branch, .remoteBranch, .tag, .stash, .bisect: !node.isRevisionVisible
         default: false
         }
         let symbolName: String = switch node.kind {
@@ -1024,7 +1233,13 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
             cell.textField?.font = AppSettingsStore.shared.applicationFont(size: 11)
             cell.textField?.textColor = .labelColor
         }
-        return cell
+        let row = outlineView.row(forItem: node)
+        let isHighlighted = highlightedNodes.contains(node.id) && !outlineView.selectedRowIndexes.contains(row)
+        cell.textField?.drawsBackground = isHighlighted
+        if isHighlighted {
+            cell.textField?.backgroundColor = ApplicationColors.color("Info", fallback: NSColor(calibratedRed: 1, green: 1, blue: 0.88, alpha: 1))
+            cell.textField?.textColor = ApplicationColors.color("InfoText", fallback: .black)
+        }
     }
 
     private func makeCell(identifier: NSUserInterfaceItemIdentifier) -> NSTableCellView {
@@ -1045,13 +1260,14 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
             image.widthAnchor.constraint(equalToConstant: 16),
             image.heightAnchor.constraint(equalToConstant: 16),
             text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 3),
-            text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -3),
+            text.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -3),
             text.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
         ])
         return cell
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
+        if !highlightedNodes.isEmpty { updateHighlights() }
         guard !ignoreSelectionChangedEvent, outlineView.selectedRow >= 0,
               let node = outlineView.item(atRow: outlineView.selectedRow) as? RepositoryTreeNode else { return }
 
@@ -1105,7 +1321,7 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
     }
 
     func performShortcut(_ command: String) {
-        if command == "tree.search" { view.window?.makeFirstResponder(searchField); return }
+        if command == "tree.search" { searchTree(); return }
         if command == "tree.multiSelectWithChildren" {
             outlineView.selectedRowIndexes.reversed().forEach { row in
                 guard let node = outlineView.item(atRow: row) as? RepositoryTreeNode else { return }
@@ -1145,8 +1361,8 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
             selectedHaveExpandableChildren: parents.contains { !outlineView.isItemExpanded($0) },
             selectedHaveCollapsibleChildren: parents.contains { outlineView.isItemExpanded($0) },
             isBareRepository: isBareRepository,
-            focusedRootCanMoveUp: rootIndex(of: node).map { $0 > 0 } ?? false,
-            focusedRootCanMoveDown: rootIndex(of: node).map { $0 < allRoots.count - 1 } ?? false
+            focusedRootCanMoveUp: rootIndex(of: node).map { $0 > 0 && visibleRoots[$0 - 1].id != RepositoryTreeBuilder.bisectRootID } ?? false,
+            focusedRootCanMoveDown: rootIndex(of: node).map { $0 < visibleRoots.count - 1 } ?? false
         )
         context.focusedRevisionVisible = node.isRevisionVisible
         context.copyRevisions = selectedRevisions()
@@ -1162,7 +1378,6 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
 
         menuItem(withIdentifier: "repository.sortBy.\(preferences.sortBy.rawValue)", in: menu)?.state = .on
         menuItem(withIdentifier: "repository.sortOrder.\(preferences.sortOrder.rawValue)", in: menu)?.state = .on
-        menuItem(withIdentifier: "revision.copy", in: menu)?.image = AppKitFactory.resourceImage("CopyToClipboard")
 
         if !menu.items.contains(where: \.isEnabled) { menu.removeAllItems() }
     }
@@ -1234,7 +1449,7 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
     }
 
     private func rootIndex(of node: RepositoryTreeNode) -> Int? {
-        allRoots.firstIndex(where: { $0.id == node.id })
+        visibleRoots.firstIndex(where: { $0.id == node.id })
     }
 
     private func moveRoot(_ node: RepositoryTreeNode, offset: Int) {
@@ -1297,6 +1512,8 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
             onCommand?("repository.remote.manage", node)
         case .worktree(let worktree) where worktree.canOpen:
             onCommand?("repository.worktree.open", node)
+        case .bisect:
+            if node.isRevisionVisible { onSelection?(node) }
         case .submodule(let submodule):
             onCommand?(SubmoduleTreePresentation.defaultCommand(submodule), node)
         default:
@@ -1370,6 +1587,8 @@ private extension RepositoryTreeNode {
             return .tag
         case .stash:
             return .stash
+        case .bisect:
+            return .bisect
         case .worktree(let worktree):
             return .worktree(
                 isCurrent: worktree.isCurrent,
@@ -1395,6 +1614,7 @@ private extension RepositoryTreeNode {
         case .branch(let branch), .remoteBranch(let branch): branch.commitID
         case .tag(let tag): tag.commitID
         case .stash(let stash): stash.commitID
+        case .bisect(_, let commitID): commitID
         default: nil
         }
     }
@@ -1405,6 +1625,7 @@ private extension RepositoryTreeNode {
         case .remoteBranch(let branch): branch.remoteName.map { "\($0)/\(branch.name)" } ?? branch.name
         case .tag(let tag): tag.name
         case .stash(let stash): stash.selector
+        case .bisect(let reference, _): reference.name
         default: nil
         }
     }

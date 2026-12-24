@@ -19,8 +19,7 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
 
     var warn: (String) -> Void = { name in
         let alert = NSAlert()
-        alert.messageText = "Nonexisting Git revision"
-        alert.informativeText = "Ignoring \(name)"
+        alert.messageText = "\"\(name)\" is not a Git revision and will be ignored."
         alert.alertStyle = .warning
         alert.runModal()
     }
@@ -29,6 +28,7 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
     let advancedArrow = NSButton()
     let reflogButton = NSButton()
     let branchesMode = NSPopUpButton(frame: .zero, pullsDown: true)
+    private lazy var branchesModeWidth = branchesMode.widthAnchor.constraint(equalToConstant: 40)
     let branchCombo = NSComboBox()
     let branchType = NSPopUpButton(frame: .zero, pullsDown: true)
     let revisionCombo = NSComboBox()
@@ -44,7 +44,7 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
         ToolStripHighlightView.configureDropDown(advancedArrow, tooltip: "Advanced filter")
         advancedArrow.setAccessibilityIdentifier("AdvancedFilterArrow")
         advancedArrow.target = self; advancedArrow.action = #selector(advancedArrowClicked)
-        configure(reflogButton, image: "Book", tooltip: "Show reflog references", action: #selector(reflogClicked))
+        configure(reflogButton, image: "Book", tooltip: "Show all reflog references", action: #selector(reflogClicked))
         reflogButton.setButtonType(.pushOnPushOff)
         configure(firstParentButton, image: "ShowOnlyFirstParent", tooltip: "Show only first parent", action: #selector(firstParentClicked))
         firstParentButton.setButtonType(.pushOnPushOff)
@@ -62,8 +62,7 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
         branchesMode.bezelStyle = .texturedRounded
         branchesMode.imagePosition = .imageLeading
         branchesMode.translatesAutoresizingMaskIntoConstraints = false
-        branchesMode.setContentCompressionResistancePriority(.required, for: .horizontal)
-        branchesMode.setContentHuggingPriority(.required, for: .horizontal)
+        branchesModeWidth.isActive = true
         filterChanged(RevisionGridFilter())
 
         branchType.addItem(withTitle: "Branch type")
@@ -208,6 +207,12 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
                                               author: checked("Author"), diffContent: checked("Diff contains (SLOW)")))
     }
 
+    func clearRevisionFilter() {
+        guard grid?.currentFilter.hasFilter == true, !revisionCombo.stringValue.isEmpty else { return }
+        revisionCombo.stringValue = ""
+        applyRevisionFilter()
+    }
+
     func applyCustomBranchFilter(checkBranch: Bool) {
         guard !applying else { return }
         let text = branchCombo.stringValue == Self.noResultsFound ? "" : branchCombo.stringValue
@@ -280,6 +285,7 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
         branchesMode.item(at: 0)?.title = branchesMode.item(at: mode.rawValue)?.title ?? ""
         branchesMode.item(at: 0)?.image = branchesMode.item(at: mode.rawValue)?.image
         branchesMode.toolTip = branchesMode.item(at: mode.rawValue)?.toolTip
+        branchesModeWidth.constant = ToolStripHighlightView.popUpWidth(branchesMode, title: branchesMode.title, minimum: 40, includesLeadingImage: true)
 
         let filters = [(filter.effectiveMessage, "Commit message"), (filter.effectiveCommitter, "Committer"),
                        (filter.effectiveAuthor, "Author"), (filter.effectiveDiffContent, "Diff contains (SLOW)")]
@@ -371,6 +377,7 @@ final class RevisionFilterDialogController: NSViewController {
                                 [messageCheck, message], [diffCheck, diff], [NSGridCell.emptyContentView, ignoreCase],
                                 [limitCheck, limitRow], [pathCheck, path], [branchCheck, branch]]
         let grid = NSGridView(views: rows)
+        grid.yPlacement = .center
         grid.column(at: 1).width = 260
         let options = NSStackView(views: [currentBranchOnly, reflog, firstParent, hideMerges, simplifyByDecoration, fullHistory, simplifyMerges])
         options.orientation = .vertical; options.alignment = .leading
@@ -526,6 +533,7 @@ final class GoToCommitDialog: NSViewController, NSTextFieldDelegate, NSComboBoxD
         expressionRow.orientation = .horizontal; expressionRow.spacing = 8
         let grid = NSGridView(views: [[NSTextField(labelWithString: "Go to tag:"), tags],
                                       [NSTextField(labelWithString: "Go to branch:"), branches]])
+        grid.yPlacement = .center
         grid.column(at: 1).width = 330
         grid.rowSpacing = 8
         let root = NSStackView(views: [expressionRow, helpBox, grid, NSStackView(views: [NSView(), cancel])])

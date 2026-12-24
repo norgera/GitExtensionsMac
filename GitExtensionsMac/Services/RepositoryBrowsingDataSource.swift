@@ -98,10 +98,12 @@ package protocol RepositoryBrowsingDataSource: Sendable {
     func prepareFilePresentation(for commit: Commit, file: RepositoryFileEntry, encoding: RepositoryTextEncoding) async throws -> FilePreview<RepositoryFileContent>
     func openWithDifftool(for commit: Commit, file: ChangedFile, customToolPath: String?) async throws
     func isDifftasticEnabled() async -> Bool
+    func showsUntrackedFiles() async -> Bool
 }
 
 package extension RepositoryBrowsingDataSource {
     func isDifftasticEnabled() async -> Bool { false }
+    func showsUntrackedFiles() async -> Bool { true }
 
     func loadWorkingDirectoryStatus() async throws -> RepositoryStatusSummary {
         try await loadRepositoryState().status

@@ -183,6 +183,8 @@ enum CommitWorkflowDialog {
         onFileHistory: ((ChangedFile, NSWindow) -> Void)? = nil,
         scriptHooks: ApplicationScriptHooks? = nil,
         onEditIgnoredFiles: ((Bool, NSWindow, @escaping () -> Void) -> Void)? = nil,
+        fileCommands: CommitFileCommandHandler? = nil,
+        onCommitCreated: ((NSWindow) async -> Void)? = nil,
         onRepositoryChanged: @escaping (RevisionID?) -> Void,
         onClose: @escaping () -> Void
     ) -> NSWindowController {
@@ -199,7 +201,9 @@ enum CommitWorkflowDialog {
         )
         controller.scriptHooks = scriptHooks
         controller.commandLineMessage = initialMessage
+        controller.onCommitCreated = onCommitCreated
         controller.onEditIgnoredFiles = onEditIgnoredFiles
+        controller.fileCommands = fileCommands
         controller.onBlame = onBlame
         controller.onFileHistory = onFileHistory
         let commitWindow = NSWindow(contentViewController: controller)
@@ -232,9 +236,17 @@ enum CommitWorkflowDialog {
 }
 
 @MainActor
+struct CommitFileCommandHandler {
+    let notifier: RepositoryChangedNotifier
+    let diffTools: () -> [String]
+    let perform: (FileStatusListCommand, NSWindow) -> Void
+}
+
+@MainActor
 private final class CommitWorkflowViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSTextViewDelegate, NSSearchFieldDelegate, NSComboBoxDelegate, NSWindowDelegate, NSMenuDelegate {
     var scriptHooks: ApplicationScriptHooks?
     var commandLineMessage: String?
+    var onCommitCreated: ((NSWindow) async -> Void)?
     private struct TemplateMenuValue {
         let template: CommitMessageTemplate
     }
@@ -243,6 +255,10 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     var onClose: (() -> Void)?
 
     var onEditIgnoredFiles: ((Bool, NSWindow, @escaping () -> Void) -> Void)?
+    var fileCommands: CommitFileCommandHandler?
+    private var fileCommandSubscription: RepositoryChangedSubscription?
+    private var isNotifyingRepositoryChanged = false
+    private var pendingDeletion: (source: NSOutlineView, next: String?, moved: [String])?
     var onBlame: ((ChangedFile, NSWindow) -> Void)?
     var onFileHistory: ((ChangedFile, NSWindow) -> Void)?
 
@@ -254,10 +270,10 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     private let draft: CommitDialogDraft?
     private let onManageRemotes: ((String?, String?) -> Void)?
     private let onDifftool: ((Commit, ChangedFile) -> Void)?
-    private let onRepositoryChanged: (RevisionID?) -> Void
+    private let notifyOwner: (RevisionID?) -> Void
     private let settings = AppSettingsStore.shared
-    private let unstagedTable = NSOutlineView()
-    private let stagedTable = NSOutlineView()
+    private let unstagedTable = FileStatusOutlineView()
+    private let stagedTable = FileStatusOutlineView()
     private lazy var widthFitters: [ObjectIdentifier: OutlineContentWidthFitter] = Dictionary(uniqueKeysWithValues: [unstagedTable, stagedTable].map { table in
         let fitter = OutlineContentWidthFitter(outline: table, chrome: ChangedFileCellView.chrome) { item in
             (item as? ChangedFileNode).map { ($0.title, AppSettingsStore.shared.applicationFont(size: 11)) }
@@ -314,7 +330,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     private let cursorColumnLabel = NSTextField(labelWithString: "Col")
     private let cursorColumnValue = NSTextField(labelWithString: "0")
     private let toolbarOverflow = CommitToolbarOverflow()
-    private let modifyCommitMessageButton = NSButton(title: "Modify commit message", target: nil, action: nil)
+    private let modifyCommitMessageButton = NSButton(title: "Modify the commit message", target: nil, action: nil)
     private let mainSplit = NSSplitView()
     private let fileSplit = NSSplitView()
     private let contentSplit = NSSplitView()
@@ -355,7 +371,8 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     private var fileGroupingMode: FileStatusGrouping
     private var usesDenseTree: Bool
     private var showsGroupNodesInFlatList: Bool
-    private var showsUntrackedFiles: Bool
+    private var showsUntrackedFiles = true
+    private var needsUntrackedConfiguration = true
     private var fileTreeButtons: [NSButton] = []
     private var fileGroupingButtons: [NSButton] = []
     private var fileCollapseButtons: [NSButton] = []
@@ -389,14 +406,13 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         self.draft = draft
         self.onManageRemotes = onManageRemotes
         self.onDifftool = onDifftool
-        self.onRepositoryChanged = onRepositoryChanged
+        self.notifyOwner = onRepositoryChanged
         self.showOnlyMyMessages = AppSettingsStore.shared.commitPreferences.showOnlyMyMessages
         let filePreferences = AppSettingsStore.shared.fileStatusListPreferences
         self.fileTreeMode = filePreferences.isTreeMode
         self.fileGroupingMode = filePreferences.grouping
         self.usesDenseTree = filePreferences.usesDenseTree
         self.showsGroupNodesInFlatList = filePreferences.showsGroupNodesInFlatList
-        self.showsUntrackedFiles = filePreferences.showsUntrackedFiles
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -407,6 +423,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     }
 
     override func loadView() {
+        observeRepositoryChanges()
         let root = CommitRootView()
         root.onShortcut = { [weak self] shortcut in self?.perform(shortcut: shortcut) ?? false }
         root.onScriptShortcut = { [weak self] identifier in
@@ -468,6 +485,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         status.lineBreakMode = .byTruncatingTail
         status.translatesAutoresizingMaskIntoConstraints = false
         authorStatus.font = AppSettingsStore.shared.applicationFont(size: 11)
+        authorStatus.toolTip = CommitAuthorStatus.toolTip
         authorStatus.target = self
         authorStatus.action = #selector(openAuthorSettings)
         authorStatus.translatesAutoresizingMaskIntoConstraints = false
@@ -603,9 +621,11 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         modifyCommitMessageButton.target = self
         modifyCommitMessageButton.action = #selector(modifySpecialCommitMessage)
         modifyCommitMessageButton.bezelStyle = .inline
+        modifyCommitMessageButton.toolTip = "If you change the first line of the commit message, git will treat this commit as an ordinary commit,\ni.e. it may no longer be a fixup or an autosquash commit."
         stashStagedButton.target = self; stashStagedButton.action = #selector(stashStagedChanges)
         resetAllButton.target = self; resetAllButton.action = #selector(resetAllChanges)
         resetUnstagedButton.target = self; resetUnstagedButton.action = #selector(resetUnstagedChanges)
+        resetSoftButton.toolTip = "Perform a soft reset to the previous commit; leaves working directory and index untouched"
         resetSoftButton.target = self; resetSoftButton.action = #selector(resetSoft)
         cancelButton.target = self
         cancelButton.action = #selector(cancel)
@@ -638,8 +658,8 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
             + [resetSoftButton.widthAnchor.constraint(equalTo: commitButton.widthAnchor, constant: -12)])
         commands.orientation = .vertical
         commands.alignment = .leading
-        commands.spacing = 7
-        commands.edgeInsets = NSEdgeInsets(top: 8, left: 3, bottom: 8, right: 3)
+        commands.spacing = 6
+        commands.edgeInsets = NSEdgeInsets(top: 5, left: 3, bottom: 2, right: 3)
 
         messageMenu.removeAllItems()
         messageMenu.pullsDown = true
@@ -767,7 +787,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         for template in registered {
             let item = NSMenuItem(title: template.name, action: #selector(selectRegisteredTemplate(_:)), keyEquivalent: "")
             item.target = self
-            item.image = template.icon
+            AppKitFactory.setMenuImage(template.icon, for: item)
             item.representedObject = template.name
             menu.addItem(item)
         }
@@ -837,27 +857,24 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         sign.state = signOff.state
         menu.addItem(sign)
         let emptyAuthor = author.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let authorInfo = NSMenuItem(
-            title: emptyAuthor ? "Override author…" : "Author: \(author.stringValue)…",
-            action: #selector(promptAuthorOverride),
-            keyEquivalent: ""
-        )
+        let authorInfo = NSMenuItem(title: "Author: (Format: \"name <mail>\")", action: emptyAuthor ? nil : #selector(clearAuthorOverride), keyEquivalent: "")
         authorInfo.target = self
+        authorInfo.state = emptyAuthor ? .off : .on
         menu.addItem(authorInfo)
-        if !emptyAuthor {
-            let clearAuthor = NSMenuItem(title: "Clear author override", action: #selector(clearAuthorOverride), keyEquivalent: "")
-            clearAuthor.target = self
-            menu.addItem(clearAuthor)
-        }
+        let authorValue = NSMenuItem(title: emptyAuthor ? "Set author…" : author.stringValue, action: #selector(promptAuthorOverride), keyEquivalent: "")
+        authorValue.target = self
+        authorValue.indentationLevel = 1
+        menu.addItem(authorValue)
         let noVerifyItem = NSMenuItem(title: "No verify", action: #selector(toggleCommitOption(_:)), keyEquivalent: "")
         noVerifyItem.target = self
         noVerifyItem.representedObject = "noVerify"
         noVerifyItem.state = noVerify ? .on : .off
         menu.addItem(noVerifyItem)
         menu.addItem(.separator())
-        let gpg = NSMenuItem(title: "Git default GPG signing", action: nil, keyEquivalent: "")
-        let gpgMenu = NSMenu(title: "GPG signing")
-        for (index, title) in ["Git default GPG signing", "Do not sign commit", "Sign with default GPG", "Sign with specific GPG"].enumerated() {
+        let gpgTitles = ["Git default GPG signing", "Do not sign commit", "Sign with default GPG", "Sign with specific GPG"]
+        let gpg = NSMenuItem(title: gpgTitles[gpgSelectionIndex], action: nil, keyEquivalent: "")
+        let gpgMenu = NSMenu(title: gpg.title)
+        for (index, title) in gpgTitles.enumerated() {
             let item = NSMenuItem(title: title, action: #selector(selectGPGSigning(_:)), keyEquivalent: "")
             item.target = self
             item.tag = index
@@ -866,6 +883,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         }
         gpg.submenu = gpgMenu
         menu.addItem(gpg)
+        commitButton.image = AppKitFactory.resourceImage(gpgSelectionIndex > 0 ? "Key" : "RepoStateClean", accessibilityDescription: commitButton.title)
     }
 
     private func shortenedMessage(_ value: String) -> String {
@@ -1165,9 +1183,8 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
             guard let self, let commitWindow else { return }
             defer { actionTask = nil; updateButtonStates() }
             let alert = NSAlert()
-            alert.messageText = "Override commit author"
-            alert.informativeText = "Enter the author using the format Name <email@example.com>."
-            alert.addButton(withTitle: "Use Author")
+            alert.messageText = "Author: (Format: \"name <mail>\")"
+            alert.addButton(withTitle: "OK")
             alert.addButton(withTitle: "Cancel")
             let field = NSTextField(string: author.stringValue)
             field.placeholderString = "Name <email@example.com>"
@@ -1202,9 +1219,8 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                 guard let self, let commitWindow else { return }
                 defer { actionTask = nil; updateButtonStates() }
                 let alert = NSAlert()
-                alert.messageText = "Sign with specific GPG key"
-                alert.informativeText = "Enter the key ID, fingerprint, or signing identity Git should pass to --gpg-sign."
-                alert.addButton(withTitle: "Use Key")
+                alert.messageText = "Sign with specific GPG"
+                alert.addButton(withTitle: "OK")
                 alert.addButton(withTitle: "Cancel")
                 let field = NSTextField(string: gpgKey.isEmpty ? settings.preferences.signingKey : gpgKey)
                 field.placeholderString = "GPG key"
@@ -1229,10 +1245,9 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         selectedCommitMode = selectedMode
         amend.state = selectedMode == .normal ? .off : .on
         messageView.string = !composesMessage ? "" : activeSpecialKind?.message ?? commandLineMessage ?? initial?.message ?? (selectedMode == .normal ? "" : headMessage())
-        let preferences = settings.preferences
         let commitPreferences = settings.commitPreferences
         stageAll.state = initial?.stageAllBeforeCommit == true ? .on : .off
-        signOff.state = (initial?.signOff ?? preferences.defaultSignOff) ? .on : .off
+        signOff.state = initial?.signOff == true ? .on : .off
         resetAuthor.state = initial?.resetAuthor == true ? .on : .off
         author.stringValue = initial?.author ?? ""
         noVerify = initial?.noVerify ?? false
@@ -1248,7 +1263,11 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         refreshMessageMarkup()
     }
 
-    private func configureTable(_ table: NSOutlineView) {
+    private func configureTable(_ table: FileStatusOutlineView) {
+        table.onShortcut = { [weak self, weak table] command in
+            guard let self, let table else { return false }
+            return performFileShortcut(command, in: table)
+        }
         let fileColumn = NSTableColumn(identifier: .init("File"))
         fileColumn.width = 330
         table.addTableColumn(fileColumn)
@@ -1715,7 +1734,6 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         preferences.isTreeMode = fileTreeMode
         preferences.usesDenseTree = usesDenseTree
         preferences.showsGroupNodesInFlatList = showsGroupNodesInFlatList
-        preferences.showsUntrackedFiles = showsUntrackedFiles
         settings.saveFileStatusListPreferences(preferences)
     }
 
@@ -1791,7 +1809,6 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     @objc private func toggleShowUntrackedFiles(_ sender: NSMenuItem) {
         showsUntrackedFiles.toggle()
         sender.state = showsUntrackedFiles ? .on : .off
-        persistFileListPreferences()
         reloadFileTrees()
     }
 
@@ -1895,89 +1912,196 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         if table.clickedRow >= 0, !table.selectedRowIndexes.contains(table.clickedRow) {
             table.selectRowIndexes(IndexSet(integer: table.clickedRow), byExtendingSelection: false)
         }
-        menu.removeAllItems()
-        let files = selectedFiles(in: table)
-        let scripts = NSMenuItem(title: "Scripts", action: nil, keyEquivalent: "")
-        scripts.submenu = ApplicationScriptsMenu(placement: .files, execute: { [weak self] in self?.executeScript($0) })
-        menu.addItem(scripts)
-        let mutation = NSMenuItem(
-            title: table === unstagedTable ? "Stage selected" : "Unstage selected",
-            action: table === unstagedTable ? #selector(stageSelected) : #selector(unstageSelected),
-            keyEquivalent: ""
-        )
-        mutation.target = self
-        mutation.isEnabled = !files.isEmpty && actionTask == nil
-        menu.addItem(mutation)
-        let all = NSMenuItem(
-            title: table === unstagedTable ? "Stage all" : "Unstage all",
-            action: table === unstagedTable ? #selector(stageEveryFile) : #selector(unstageEveryFile),
-            keyEquivalent: ""
-        )
-        all.target = self
-        all.isEnabled = !displayedFiles(for: table).isEmpty && actionTask == nil
-        menu.addItem(all)
-        menu.addItem(.separator())
-
-        let open = NSMenuItem(title: "Open file", action: #selector(openContextFile(_:)), keyEquivalent: "")
-        open.target = self
-        open.representedObject = files.first?.path
-        open.isEnabled = files.count == 1 && files.first?.changeType != .deleted
-        menu.addItem(open)
-        let reveal = NSMenuItem(title: "Show in Finder", action: #selector(revealContextFile(_:)), keyEquivalent: "")
-        reveal.target = self
-        reveal.representedObject = files.first?.path
-        reveal.isEnabled = files.count == 1
-        menu.addItem(reveal)
-        let copy = NSMenuItem(title: "Copy path", action: #selector(copyContextPaths(_:)), keyEquivalent: "")
-        copy.target = self
-        copy.representedObject = files.map(\.path)
-        copy.isEnabled = !files.isEmpty
-        menu.addItem(copy)
-        let blame = NSMenuItem(title: "Blame", action: #selector(blameContextFile(_:)), keyEquivalent: "b")
-        blame.keyEquivalentModifierMask = []
-        blame.target = self
-        blame.representedObject = files.first
-        blame.isEnabled = onBlame != nil && head?.objectID != nil && files.count == 1 && files.first?.isTracked == true && files.first?.isSubmodule != true
-        menu.addItem(blame)
-        let history = NSMenuItem(title: "File history", action: #selector(historyContextFile(_:)), keyEquivalent: "h")
-        history.keyEquivalentModifierMask = []; history.target = self; history.representedObject = files.first
-        history.isEnabled = onFileHistory != nil && files.count == 1 && files.first?.isTracked == true
-        menu.addItem(history)
-        menu.addItem(.separator())
-        let refresh = NSMenuItem(title: "Refresh", action: #selector(refreshChanges), keyEquivalent: "")
-        refresh.target = self
-        refresh.isEnabled = actionTask == nil
-        menu.addItem(refresh)
+        populateFileMenu(menu, for: table)
     }
 
-    @objc private func openContextFile(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String,
-              let repository = repositoryContext?.repository else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: repository.path).appendingPathComponent(path))
+    private func onRepositoryChanged(_ selected: RevisionID?) {
+        isNotifyingRepositoryChanged = true
+        defer { isNotifyingRepositoryChanged = false }
+        notifyOwner(selected)
     }
 
-    @objc private func historyContextFile(_ sender: NSMenuItem) {
-        guard let file = sender.representedObject as? ChangedFile, let commitWindow else { return }
-        onFileHistory?(file, commitWindow)
+    private func observeRepositoryChanges() {
+        fileCommandSubscription = fileCommands?.notifier.subscribe { [weak self] _, _ in
+            guard let self, !isNotifyingRepositoryChanged else { return }
+            let deletion = pendingDeletion
+            pendingDeletion = nil
+            guard actionTask == nil else { return }
+            let root = repositoryContext.map { URL(fileURLWithPath: $0.repository.path, isDirectory: true) }
+            let isDeleted = deletion?.moved.allSatisfy { path in
+                root.map { !FileManager.default.fileExists(atPath: $0.appendingPathComponent(path).path) } ?? false
+            } ?? false
+            reloadChanges(preserveMessage: true, transfer: isDeleted ? deletion : nil)
+        }
     }
 
-    @objc private func blameContextFile(_ sender: NSMenuItem) {
-        guard let file = sender.representedObject as? ChangedFile, let commitWindow else { return }
-        onBlame?(file, commitWindow)
+    private func fileItems(in table: NSOutlineView) -> [FileStatusListItem] {
+        let group = table === unstagedTable
+            ? FileStatusGroup(first: .index, second: .workingDirectory, summary: "", files: unstaged)
+            : FileStatusGroup(first: (repositoryContext?.headID ?? head?.objectID).map(RevisionID.object), second: .index, summary: "", files: staged)
+        return selectedFiles(in: table).map { FileStatusListItem(group: group, file: $0) }
     }
 
-    @objc private func revealContextFile(_ sender: NSMenuItem) {
-        guard let path = sender.representedObject as? String,
-              let repository = repositoryContext?.repository else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([
-            URL(fileURLWithPath: repository.path).appendingPathComponent(path)
-        ])
+    private func selectedFolder(in table: NSOutlineView) -> String? {
+        guard table.selectedRowIndexes.count == 1 else { return nil }
+        return (table.item(atRow: table.selectedRow) as? ChangedFileNode)?.folderPath
     }
 
-    @objc private func copyContextPaths(_ sender: NSMenuItem) {
-        guard let paths = sender.representedObject as? [String], !paths.isEmpty else { return }
+    private static func describeRevision(_ revision: RevisionID?) -> String {
+        switch revision {
+        case .object(let id)?: id.shortString
+        case .workingDirectory?: "Working directory"
+        case .index?: "Commit index"
+        case nil: ""
+        }
+    }
+
+    private func populateFileMenu(_ menu: NSMenu, for table: NSOutlineView) {
+        let items = fileItems(in: table)
+        if items.count == 1, items[0].file.isStatusOnly {
+            menu.removeAllItems()
+            return
+        }
+        var context = ChangedFileContextMenuContext(selectedFiles: items.map(\.file), firstRevisions: items.map(\.first), secondRevisions: items.map(\.second))
+        context.selectedFolder = selectedFolder(in: table)
+        context.canBlame = onBlame != nil && head?.objectID != nil
+        context.canFileHistory = onFileHistory != nil
+        context.diffTools = fileCommands?.diffTools() ?? []
+        FileStatusContextMenu.applyFileState(
+            to: &context, items: items, focused: items.first, repositoryURL: repositoryContext.map { URL(fileURLWithPath: $0.repository.path, isDirectory: true) },
+            remembered: ChangedFilesViewController.remembered, describe: Self.describeRevision,
+            parentsOf: { $0 == .workingDirectory ? [.index] : items.compactMap(\.first) })
+        context.hasSubnodes = table.selectedRowIndexes.contains { (table.item(atRow: $0) as? ChangedFileNode)?.children.isEmpty == false }
+        context.showOpenSubmodule = items.count == 1 && items[0].file.isSubmodule
+        context.showSortBy = true
+        populatePlaceholderMenu(menu, with: ChangedFileContextMenuBuilder.build(context))
+        FileStatusContextMenu.attachCopyPaths(to: menu, target: self, action: #selector(performFileMenuItem(_:)))
+        func bind(_ menu: NSMenu) {
+            for item in menu.items {
+                if let submenu = item.submenu { bind(submenu); continue }
+                guard let id = item.identifier?.rawValue, item.isEnabled else { continue }
+                if fileCommands == nil && !Self.handlesFileCommand(id) {
+                    item.isEnabled = false
+                    continue
+                }
+                item.target = self
+                item.action = #selector(performFileMenuItem(_:))
+            }
+        }
+        bind(menu)
+        FileStatusContextMenu.applyImages(to: menu)
+        FileStatusContextMenu.applyPresentation(to: menu, items: items, grouping: fileGroupingMode, isTreeMode: fileTreeMode)
+        let scripts = ChangedFilesViewController.userScriptItems(((try? ApplicationScriptsStore.shared.load()) ?? []).filter(\.enabled),
+                                                                 target: self, action: #selector(runFileScript(_:)))
+        if scriptHooks != nil, !scripts.isEmpty, let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == "sort.menu" }) {
+            menu.insertItem(.separator(), at: index)
+            for item in scripts.reversed() { menu.insertItem(item, at: index) }
+        }
+    }
+
+    @objc private func runFileScript(_ sender: NSMenuItem) {
+        if let script = sender.representedObject as? ScriptDefinition { executeScript(script) }
+    }
+
+    @objc private func performFileMenuItem(_ sender: NSMenuItem) {
+        guard let id = sender.identifier?.rawValue else { return }
+        performFileCommand(id, in: !stagedTable.selectedRowIndexes.isEmpty ? stagedTable : unstagedTable)
+    }
+
+    private static func handlesFileCommand(_ id: String) -> Bool {
+        ["tree.", "sort.", "file.copyPaths", "file.difftool.remember"].contains(where: id.hasPrefix)
+            || ["file.stage", "file.unstage", "file.find", "file.history", "file.blame", "file.copyAIPrompt", "file.difftool.disableTools"].contains(id)
+    }
+
+    private func performFileShortcut(_ command: String, in table: NSOutlineView) -> Bool {
+        switch command {
+        case "file.selectFirstGroup":
+            selectFiles(in: table) { _ in true }
+            return true
+        case "file.find":
+            performFileCommand(command, in: table)
+            return true
+        default:
+            let menu = NSMenu()
+            populateFileMenu(menu, for: table)
+            guard let item = menuItem(withIdentifier: command, in: menu) else { return false }
+            let isReachable = command != "file.reset.first" || menuItem(withIdentifier: "file.reset", in: menu)?.isEnabled == true
+            if item.isEnabled, isReachable { performFileCommand(command, in: table) }
+            return true
+        }
+    }
+
+    private func selectFiles(in table: NSOutlineView, where predicate: (ChangedFile) -> Bool) {
+        let rows = (0..<table.numberOfRows).filter { (table.item(atRow: $0) as? ChangedFileNode)?.file.map(predicate) == true }
+        guard !rows.isEmpty else { return }
+        table.selectRowIndexes(IndexSet(rows), byExtendingSelection: false)
+        table.scrollRowToVisible(rows[0])
+    }
+
+    private func performFileCommand(_ identifier: String, in table: NSOutlineView) {
+        guard let commitWindow else { return }
+        var id = identifier
+        var tool: String?
+        if let range = id.range(of: ".tool:") {
+            tool = String(id[range.upperBound...])
+            id = String(id[..<range.lowerBound])
+        }
+        let items = fileItems(in: table)
+        let nodes = table.selectedRowIndexes.compactMap { table.item(atRow: $0) as? ChangedFileNode }
+        switch id {
+        case "file.stage": if actionTask == nil { stageSelected() }
+        case "file.unstage": if actionTask == nil { unstageSelected() }
+        case "file.history": items.first.map { onFileHistory?($0.file, commitWindow) }
+        case "file.blame": items.first.map { onBlame?($0.file, commitWindow) }
+        case "file.copyAIPrompt":
+            GitUICommands.copyAIPrompt(items.map { FileStatusGroup(first: $0.first, second: $0.second, summary: "", files: [$0.file]) },
+                                       module: source, owner: commitWindow)
+        case "file.copyPaths": copyFilePaths(.fullNative, in: table)
+        case let copy where copy.hasPrefix("file.copyPaths."):
+            if let kind = FileStatusCopyPathKind(rawValue: String(copy.dropFirst("file.copyPaths.".count))) { copyFilePaths(kind, in: table) }
+        case "file.find":
+            let directory = repositoryContext?.repository.path ?? ""
+            let candidates = displayedFiles(for: table)
+            FileSearchWindow.present(owner: commitWindow, candidates: { pattern in
+                let predicate = FileSearchWindow.predicate(pattern, workingDirectory: directory)
+                return candidates.filter { predicate($0.path) || predicate($0.oldPath) }
+            }) { [weak self] file in self?.selectFiles(in: table) { $0.id == file.id } }
+        case "file.difftool.disableTools":
+            var viewer = settings.fileViewerPreferences
+            viewer.showAvailableDiffTools = false
+            settings.saveFileViewerPreferences(viewer)
+        case "file.difftool.rememberSecond": items.first.map { ChangedFilesViewController.remembered = RememberedDiffFile(item: $0) }
+        case "file.difftool.rememberFirst": items.first.map { ChangedFilesViewController.remembered = RememberedDiffFile(firstOf: $0) }
+        case "tree.selectAll":
+            nodes.forEach { table.expandItem($0, expandChildren: true) }
+            let ids = Set(items.map(\.file.id))
+            selectFiles(in: table) { ids.contains($0.id) }
+        case "tree.collapseAll": nodes.forEach { table.collapseItem($0, collapseChildren: true) }
+        case "tree.expandAll": nodes.forEach { table.expandItem($0, expandChildren: true) }
+        case let sort where sort.hasPrefix("sort."):
+            guard let index = ChangedFileContextMenuBuilder.sortByEntries.firstIndex(where: { $0.id == sort }) else { return }
+            let item = NSMenuItem(title: ChangedFileContextMenuBuilder.sortByEntries[index].title, action: nil, keyEquivalent: "")
+            item.tag = index
+            selectFileGrouping(item)
+        default:
+            guard actionTask == nil else { return }
+            pendingDeletion = nil
+            if id == "file.delete" {
+                let paths = selectedPaths(in: table)
+                let rows = (0..<table.numberOfRows).compactMap { (table.item(atRow: $0) as? ChangedFileNode)?.file?.path }
+                pendingDeletion = (table, CommitWorkflowDialog.nextItemToSelect(rows: rows, selected: Set(paths)), items.map(\.file.path))
+            }
+            fileCommands?.perform(FileStatusListCommand(identifier: id, items: items, folder: selectedFolder(in: table), tool: tool,
+                                                        focused: items.first, remembered: ChangedFilesViewController.remembered), commitWindow)
+        }
+    }
+
+    private func copyFilePaths(_ kind: FileStatusCopyPathKind, in table: NSOutlineView) {
+        let value = FileStatusCopyPathKind.payload(files: selectedFiles(in: table), folder: selectedFolder(in: table),
+                                                   repositoryURL: repositoryContext.map { URL(fileURLWithPath: $0.repository.path, isDirectory: true) }, kind: kind)
+        guard !value.isEmpty else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        NSPasteboard.general.setString(value, forType: .string)
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
@@ -1988,6 +2112,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
             unstagedTable.deselectAll(nil)
         }
         updateButtonStates()
+        clearDiffWithoutSelection()
         loadSelectedDiff(from: table)
     }
 
@@ -2003,6 +2128,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         guard let field = notification.object as? NSSearchField,
               field === unstagedFilter || field === stagedFilter else { return }
         reloadFileTrees()
+        clearDiffWithoutSelection()
         updateButtonStates()
         let query = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty, (try? NSRegularExpression(pattern: query)) == nil {
@@ -2032,6 +2158,10 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                     showOnlyMyMessages: showOnlyMyMessages,
                     rememberAmend: settings.commitPreferences.rememberAmendState
                 )
+                if needsUntrackedConfiguration {
+                    showsUntrackedFiles = await source.showsUntrackedFiles()
+                    needsUntrackedConfiguration = false
+                }
                 let repositoryState = try await repositoryStateValue
                 let context = repositoryState.commitContext
                 let artificial = RevisionCommitBuilder.artificialRevisions(headID: context.headID)
@@ -2076,8 +2206,16 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                                                                          skipWorktree: showsSkipWorktreeFiles).filter { !existing.contains($0.path) }
                     guard !Task.isCancelled else { return }
                 }
-                unstaged = worktreeValue.files + discovered
-                staged = indexValue.files
+                unstaged = (worktreeValue.files + discovered).map { file in
+                    var file = file
+                    file.staged = .workTree
+                    return file
+                }
+                staged = indexValue.files.map { file in
+                    var file = file
+                    file.staged = .index
+                    return file
+                }
                 reloadFileTrees(preserveSelection: false)
                 if let transfer {
                     let target = transfer.source === unstagedTable ? stagedTable : unstagedTable
@@ -2098,6 +2236,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                         if let row = firstFileRow(in: table) { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
                     }
                 }
+                clearDiffWithoutSelection()
                 updateStatus()
                 refreshAutoCompleteWords()
                 setInitialFocusIfNeeded()
@@ -2124,6 +2263,12 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         guard let branch = repositoryContext?.branches.first(where: \.isCurrent)?.name else { return }
         refreshPushTargetOnFocus = true
         onManageRemotes?(nil, branch)
+    }
+
+    private func clearDiffWithoutSelection() {
+        guard unstagedTable.selectedRowIndexes.isEmpty, stagedTable.selectedRowIndexes.isEmpty else { return }
+        diffLoadTask?.cancel()
+        commitDiffView.clear()
     }
 
     private func loadSelectedDiff(from table: NSOutlineView) {
@@ -2347,7 +2492,11 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
             defer { actionTask = nil; updateButtonStates() }
             do {
                 status.stringValue = "Stashing staged changes…"
-                _ = try await source.createStash(RepositoryStashCreateRequest(message: "", includeUntracked: false, keepIndex: false, stagedOnly: true))
+                guard let commitWindow else { return }
+                let source = source
+                _ = try await MutationProcessDialog.perform(source: source, window: commitWindow) {
+                    try await source.createStash(RepositoryStashCreateRequest(message: "", includeUntracked: false, keepIndex: false, stagedOnly: true))
+                }
                 reloadChanges(preserveMessage: true)
             } catch { await showOperationError(error, title: "Stash staged changes failed") }
         }
@@ -2385,7 +2534,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                 var shouldStageAll = stageAll.state == .on
                 var shouldAllowEmpty = false
                 if currentCommitMode != .normal {
-                    if settings.commitPreferences.confirmAmend, !(await confirmAmend(window: commitWindow)) { return }
+                    guard await confirmAmend(resettingSoft: false, window: commitWindow) else { return }
                 } else if staged.isEmpty, !shouldStageAll {
                     if commitState?.isMergeCommit == true {
                         guard await confirmEmptyMerge(window: commitWindow) else { return }
@@ -2418,7 +2567,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                 }
                 guard !composesMessage || (!message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                       && !(usingTemplate && message == commitState?.loadedTemplate)) else {
-                    status.stringValue = "Please enter a commit message."
+                    await MutationDialogs.showInformation("Please enter commit message", title: "Commit message", window: commitWindow)
                     commitWindow.makeFirstResponder(messageView)
                     return
                 }
@@ -2429,12 +2578,6 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                     commitWindow.makeFirstResponder(author)
                     return
                 }
-                if commitState?.mutationState.currentBranch == nil,
-                   settings.commitPreferences.confirmDetachedHead,
-                   !(await resolveDetachedHead(window: commitWindow)) {
-                    return
-                }
-
                 let validationContext = validationContext(for: message)
                 let issues = !composesMessage ? [] : CommitMessageValidator.issues(
                     in: message,
@@ -2443,7 +2586,14 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                     regularExpressionText: validationContext.regularExpressionText
                 )
                 for issue in issues {
-                    if !(await confirmValidationIssue(issue, window: commitWindow)) { return }
+                    guard await MutationDialogs.confirm(
+                        MutationDialogs.question("Commit validation", issue.localizedDescription), window: commitWindow) else { return }
+                }
+                if commitState?.mutationState.currentBranch == nil,
+                   commitState?.mutationState.rebaseInProgress != true,
+                   settings.commitPreferences.confirmDetachedHead,
+                   !(await resolveDetachedHead(window: commitWindow)) {
+                    return
                 }
 
                 let request = RepositoryCommitRequest(
@@ -2467,12 +2617,17 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                 let wasAmend = currentCommitMode != .normal
                 let hooks = scriptHooks
                 let scriptContext = scriptFileContext
-                let result = try await OutputHistoryRecording.perform {
-                    try await self.source.commit(request, beforeExecution: {
-                        guard await hooks?.runWithOptions(.beforeCommit, options: scriptContext) != false else { throw CancellationError() }
-                    })
+                let source = source
+                let result = try await MutationProcessDialog.perform(source: source, window: commitWindow, beforeExecution: {
+                    guard await hooks?.runWithOptions(.beforeCommit, options: scriptContext) != false else { throw CancellationError() }
+                }) { before in try await source.commit(request, beforeExecution: before) }
+                if let commitCreated = onCommitCreated {
+                    onCommitCreated = nil
+                    await commitCreated(commitWindow)
+                    onRepositoryChanged(nil)
+                } else {
+                    onRepositoryChanged(result.selectedCommitID)
                 }
-                onRepositoryChanged(result.selectedCommitID)
                 _ = await scriptHooks?.runWithOptions(.afterCommit, options: scriptContext)
                 let repositoryState = try await source.loadRepositoryState()
                 repositoryContext = repositoryState.commitContext
@@ -2569,69 +2724,58 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         selectedCommitMode
     }
 
-    private func confirmAmend(window: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Amend commit"
-        alert.informativeText = "Amending rewrites the current commit. Do not amend a commit that has already been published."
-        alert.addButton(withTitle: "Amend")
-        alert.addButton(withTitle: "Cancel")
-        return await begin(alert, window: window) == .alertFirstButtonReturn
+    private func confirmAmend(resettingSoft: Bool, window: NSWindow) async -> Bool {
+        let text = resettingSoft
+            ? "You are about to rewrite history by Soft Reset to the previous commit.\nOnly use Amend / Reset if the commit has not been published yet!"
+            : "You are about to rewrite history.\nOnly use Amend if the commit has not been published yet!"
+        return await MutationDialogs.confirmSuppressible(
+            MutationDialogs.question("Amend commit", text + "\n\nDo you want to continue?"), window: window,
+            isSuppressed: !settings.commitPreferences.confirmAmend
+        ) {
+            var preferences = settings.commitPreferences
+            preferences.confirmAmend = false
+            settings.saveCommitPreferences(preferences)
+        }
     }
 
     private func noStagedChoice(window: NSWindow) async -> NoStagedChoice? {
         let alert = NSAlert()
-        alert.messageText = "There are no staged changes"
+        alert.alertStyle = .critical
+        alert.messageText = "There aren't any changes in the staging area.\nHow do you want to proceed?"
         let filtered = !unstagedFilter.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        alert.informativeText = unstaged.isEmpty
-            ? "Create an empty commit or cancel."
-            : "Stage \(filtered ? "the filtered changes" : "all changes") and commit, create an empty commit, or cancel."
-        alert.addButton(withTitle: unstaged.isEmpty ? "Commit Empty" : (filtered ? "Stage Filtered and Commit" : "Stage All and Commit"))
-        if !unstaged.isEmpty { alert.addButton(withTitle: "Commit Empty") }
         alert.addButton(withTitle: "Cancel")
-        let response = await begin(alert, window: window)
-        if unstaged.isEmpty { return response == .alertFirstButtonReturn ? .empty : nil }
-        if response == .alertFirstButtonReturn { return .stage }
-        if response == .alertSecondButtonReturn { return .empty }
-        return nil
+        alert.addButton(withTitle: filtered ? "Stage and commit the unstaged files that match your filter" : "Stage and commit all unstaged files")
+        alert.addButton(withTitle: "Make an empty commit")
+        alert.buttons[1].isEnabled = !(filtered ? displayedFiles(for: unstagedTable) : unstaged).isEmpty
+        return switch await begin(alert, window: window) {
+        case .alertSecondButtonReturn: .stage
+        case .alertThirdButtonReturn: .empty
+        default: nil
+        }
     }
 
     private func confirmEmptyMerge(window: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Commit an empty merge?"
-        alert.informativeText = "No files are staged. The merge itself can still be committed, but confirm that no files were accidentally left unstaged."
-        alert.addButton(withTitle: "Commit Merge")
-        alert.addButton(withTitle: "Cancel")
-        return await begin(alert, window: window) == .alertFirstButtonReturn
-    }
-
-    private func confirmValidationIssue(_ issue: CommitMessageValidationIssue, window: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Commit message validation"
-        alert.informativeText = issue.localizedDescription
-        alert.addButton(withTitle: "Commit Anyway")
-        alert.addButton(withTitle: "Edit Message")
-        return await begin(alert, window: window) == .alertFirstButtonReturn
+        await MutationDialogs.confirm(
+            MutationDialogs.question(
+                "There are no staged changes", "There are no files staged for this commit.\nAre you sure you want to commit?"), window: window)
     }
 
     private func resolveDetachedHead(window: NSWindow) async -> Bool {
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "HEAD is detached"
-        alert.informativeText = "The new commit will not belong to a branch unless you create or checkout one first."
-        alert.addButton(withTitle: "Continue Detached")
-        alert.addButton(withTitle: "Create Branch…")
-        alert.addButton(withTitle: "Checkout Branch…")
+        alert.messageText = "You are not working on a branch"
+        alert.informativeText = "This commit will be unreferenced when switching to another branch and can be lost.\n\nDo you want to continue?"
         alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Checkout branch")
+        alert.addButton(withTitle: "Create branch")
+        alert.addButton(withTitle: "Continue")
         switch await begin(alert, window: window) {
-        case .alertFirstButtonReturn:
-            return true
         case .alertSecondButtonReturn:
-            return await promptAndCreateBranch(window: window)
-        case .alertThirdButtonReturn:
             return await promptAndCheckoutBranch(window: window)
+        case .alertThirdButtonReturn:
+            return await promptAndCreateBranch(window: window)
+        case NSApplication.ModalResponse(rawValue: NSApplication.ModalResponse.alertThirdButtonReturn.rawValue + 1):
+            return true
         default:
             return false
         }
@@ -2698,21 +2842,12 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         actionTask?.cancel()
         actionTask = Task { @MainActor [weak self, weak commitWindow] in
             guard let self, let commitWindow else { return }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = scope == .worktree ? "Reset unstaged changes" : "Reset all changes"
-            alert.informativeText = scope == .worktree
-                ? "Discard tracked working-tree changes? This cannot be undone."
-                : "Reset the index and working tree to HEAD? This cannot be undone."
-            alert.addButton(withTitle: "Reset")
-            alert.addButton(withTitle: "Cancel")
-            let clean = NSButton(checkboxWithTitle: "Delete new files and directories", target: nil, action: nil)
-            clean.state = .off
-            clean.isEnabled = commitState?.mutationState.hasUntrackedFiles == true
-            alert.accessoryView = clean
-            guard await begin(alert, window: commitWindow) == .alertFirstButtonReturn else { actionTask = nil; return }
+            guard let deleteUntracked = await ResetDialogs.confirmResetChanges(
+                hasTrackedChanges: unstaged.contains { $0.changeType != .added },
+                hasUntrackedFiles: unstaged.contains { $0.changeType == .added }, owner: commitWindow)
+            else { actionTask = nil; return }
             do {
-                let result = try await source.resetChanges(RepositoryResetChangesRequest(scope: scope, deleteUntracked: clean.state == .on))
+                let result = try await source.resetChanges(RepositoryResetChangesRequest(scope: scope, deleteUntracked: deleteUntracked))
                 onRepositoryChanged(result.selectedCommitID)
                 reloadChanges(preserveMessage: true)
             } catch { await showOperationError(error, title: "Reset failed") }
@@ -2725,13 +2860,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         actionTask?.cancel()
         actionTask = Task { @MainActor [weak self, weak commitWindow] in
             guard let self, let commitWindow else { return }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Reset soft"
-            alert.informativeText = "Move HEAD to its parent and leave the removed commit's changes staged?"
-            alert.addButton(withTitle: "Reset Soft")
-            alert.addButton(withTitle: "Cancel")
-            guard await begin(alert, window: commitWindow) == .alertFirstButtonReturn else { actionTask = nil; return }
+            guard await confirmAmend(resettingSoft: true, window: commitWindow) else { actionTask = nil; return }
             do {
                 let result = try await source.resetSoftToParent()
                 onRepositoryChanged(result.selectedCommitID)
@@ -2753,63 +2882,32 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     }
 
     private func promptAndCreateBranch(window: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Create branch"
-        alert.informativeText = "Create and checkout a local branch at HEAD."
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(string: "")
-        field.placeholderString = "Branch name"
-        field.frame.size.width = 320
-        alert.accessoryView = field
-        guard await begin(alert, window: window) == .alertFirstButtonReturn else { return false }
-        do {
-            let result = try await source.createBranch(named: field.stringValue)
-            onRepositoryChanged(result.selectedCommitID)
-            reloadChanges(preserveMessage: true)
-            return true
-        } catch {
-            await showOperationError(error, title: "Create branch failed")
-            return false
+        await performBranchWorkflow(window: window) { coordinator, head, finished in
+            coordinator.createBranch(sourceRevision: head, onFinished: finished)
         }
     }
 
     private func promptAndCheckoutBranch(window: NSWindow) async -> Bool {
-        let branches = (repositoryContext?.branches ?? []).filter { !$0.isRemote }
-        guard !branches.isEmpty else { return await promptAndCreateBranch(window: window) }
-        let alert = NSAlert()
-        alert.messageText = "Checkout branch"
-        alert.addButton(withTitle: "Checkout")
-        alert.addButton(withTitle: "Cancel")
-        let popup = NSPopUpButton()
-        popup.addItems(withTitles: branches.map(\.name))
-        popup.frame.size.width = 320
-        alert.accessoryView = popup
-        guard await begin(alert, window: window) == .alertFirstButtonReturn,
-              let name = popup.titleOfSelectedItem else { return false }
-        scriptHooks?.begin()
-        defer { scriptHooks?.end() }
-        do {
-            let hooks = scriptHooks
-            let context = scriptFileContext
-            let result = try await source.checkout(RepositoryCheckoutRequest(target: .localBranch(name), localChanges: .keep), beforeExecution: {
-                guard await hooks?.runWithOptions(.beforeCheckout, options: context) != false else { throw CancellationError() }
-            })
-            onRepositoryChanged(result.selectedCommitID)
-            _ = await hooks?.runWithOptions(.afterCheckout, options: context)
-            reloadChanges(preserveMessage: true)
-            return true
-        } catch {
-            await showOperationError(error, title: "Checkout failed")
-            return false
+        await performBranchWorkflow(window: window) { coordinator, _, finished in
+            coordinator.checkoutBranch(initialTarget: nil, onFinished: finished)
         }
+    }
+
+    private func performBranchWorkflow(
+        window: NSWindow, operation: (CheckoutBranchWorkflowCoordinator, Commit?, @escaping (Bool) -> Void) -> Void
+    ) async -> Bool {
+        let succeeded = await CheckoutBranchWorkflowCoordinator.perform(
+            source: source, owner: window, scriptHooks: scriptHooks, onRepositoryChanged: { [weak self] in self?.onRepositoryChanged($0) },
+            onStatus: { [weak self] in self?.status.stringValue = $0 }, operation: operation)
+        if succeeded { reloadChanges(preserveMessage: true) }
+        return succeeded
     }
 
     private func resolveConflicts() {
         guard let commitWindow else { return }
         actionTask = Task { @MainActor [weak self, weak commitWindow] in
             guard let self, let commitWindow else { return }
-            if await WorkflowManagementDialogs.resolveConflicts(source: source, window: commitWindow, scriptHooks: scriptHooks) {
+            if await WorkflowManagementDialogs.resolveConflicts(source: source, window: commitWindow, offerCommit: false, scriptHooks: scriptHooks) {
                 onRepositoryChanged(nil)
             }
             actionTask = nil
@@ -2846,8 +2944,19 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         if let row = rows.first { table.scrollRowToVisible(row) }
     }
 
+    private func updateTransferAllButtons() {
+        for (button, filter, title, image) in [(stageAllFilesButton, unstagedFilter, "Stage", "StageAll"), (unstageAllFilesButton, stagedFilter, "Unstage", "UnstageAll")] {
+            let filtered = !filter.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let toolTip = title + (filtered ? " filtered" : " all")
+            guard button.toolTip != toolTip else { continue }
+            button.toolTip = toolTip
+            button.image = AppKitFactory.resourceImage(filtered ? image + "Filtered" : image, accessibilityDescription: toolTip)
+        }
+    }
+
     private func updateButtonStates() {
         updateMessageWatermark()
+        updateTransferAllButtons()
         let busy = actionTask != nil || loadTask != nil
         unstagedEmptyLabel.isHidden = commitState == nil || !unstaged.isEmpty
         stagedEmptyLabel.isHidden = commitState == nil || !staged.isEmpty
@@ -3047,7 +3156,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
 
     private func showOperationError(_ error: Error, title: String) async {
         status.stringValue = error.localizedDescription
-        guard let commitWindow else { return }
+        guard !(error is ShownProcessError), let commitWindow else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title
@@ -3124,6 +3233,8 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     private func finishClose() {
         guard !didComplete else { return }
         didComplete = true
+        fileCommandSubscription?.cancel()
+        fileCommandSubscription = nil
         onClose?()
     }
 }
@@ -3200,7 +3311,7 @@ final class CommitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
                 if occurrences.next(in: presentations.map(\.line.text), forward: shortcut == .nextOccurrence) {
                     caretRow = occurrences.row
                     tableView.selectRowIndexes(IndexSet(integer: caretRow), byExtendingSelection: false)
-                    tableView.scrollRowToVisible(caretRow)
+                    reveal(NSRange(location: occurrences.column, length: occurrences.term.utf16.count), row: caretRow)
                 }
             case .resetLines: resetLines()
             case .stageLines:
@@ -3225,9 +3336,9 @@ final class CommitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             return true
         }
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("CommitDiff"))
-        column.resizingMask = .autoresizingMask
         tableView.addTableColumn(column)
         tableView.headerView = nil
+        tableView.style = .plain
         tableView.rowHeight = AppSettingsStore.shared.diffLineHeight
         tableView.intercellSpacing = .zero
         tableView.backgroundColor = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor)
@@ -3298,9 +3409,12 @@ final class CommitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         if let match = searchState.currentMatch, let row = searchOffsets.lastIndex(where: { $0 <= match.location }) {
             caretRow = row
             tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            tableView.scrollRowToVisible(row)
+            reveal(NSRange(location: match.location - searchOffsets[row], length: match.length), row: row)
         }
         reloadRenderedLines()
+    }
+    private func reveal(_ range: NSRange, row: Int) {
+        tableView.reveal(range, of: presentations[row].line, row: row, gutterMetrics: gutterMetrics, showsNonPrintingCharacters: preferences.showsNonPrintingCharacters)
     }
     private func searchRanges(row: Int, active: Bool) -> [NSRange] {
         let lineRange = NSRange(location: searchOffsets[row], length: presentations[row].line.text.utf16.count)
@@ -3309,6 +3423,23 @@ final class CommitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
             let range = NSIntersectionRange($0, lineRange)
             return range.length > 0 ? NSRange(location: range.location - lineRange.location, length: range.length) : nil
         }
+    }
+
+    func clear() {
+        previewPresentation.cancel()
+        file = nil
+        diff = nil
+        patchingAllowed = false
+        presentations = []
+        syntaxStates = []
+        searchOffsets = []
+        searchState.setText("")
+        occurrences.row = -1; occurrences.column = -1
+        caretRow = -1
+        hoverToolbar.toolTip = nil
+        fitColumn()
+        tableView.reloadData()
+        toolTip = nil
     }
 
     func apply(file: ChangedFile, diff: FileDiff?, direction: RepositoryHunkDirection) {
@@ -3326,9 +3457,10 @@ final class CommitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
         gutterMetrics = DiffGutterMetrics(lines: diff?.lines ?? [], font: AppSettingsStore.shared.diffGutterFont)
         caretRow = -1
         hoverToolbar.toolTip = "\(file.path) — \(file.changeType.description), +\(file.additions) −\(file.deletions)"
+        fitColumn()
         tableView.reloadData()
         if !presentations.isEmpty {
-            tableView.scrollRowToVisible(0)
+            tableView.scroll(.zero)
         }
         toolTip = diff == nil ? "No diff is available for \(file.path)." : file.path
         tableView.menu?.items.first?.title = direction == .stage ? "Stage selected line(s)" : "Unstage selected line(s)"
@@ -3593,11 +3725,15 @@ final class CommitDiffView: NSView, NSTableViewDataSource, NSTableViewDelegate, 
     private func reloadRenderedLines() {
         tableView.backgroundColor = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor)
         gutterMetrics = DiffGutterMetrics(lines: diff?.lines ?? [], font: AppSettingsStore.shared.diffGutterFont)
+        fitColumn()
         let selection = tableView.selectedRowIndexes
         tableView.reloadData()
         tableView.selectRowIndexes(selection, byExtendingSelection: false)
     }
 
+    private func fitColumn() {
+        tableView.fitColumn(to: presentations.map(\.line), gutterMetrics: gutterMetrics, showsNonPrintingCharacters: preferences.showsNonPrintingCharacters)
+    }
 }
 
 @MainActor
@@ -3611,6 +3747,7 @@ private enum CommitTemplateSettingsDialog {
         panel.minSize = NSSize(width: 550, height: 310)
         controller.panel = panel
         controller.onFinish = { saved in
+            controller.onFinish = nil
             parent.endSheet(panel)
             if saved { onClose() }
         }
@@ -3971,7 +4108,7 @@ final class CommitShortcutButton: LeadingImageButton {
 enum CommitFileContentPresentation {
     static func viewsAsFileContent(_ file: ChangedFile, headless: Bool) -> Bool {
         guard !file.isSubmodule, !file.isStatusOnly else { return false }
-        let isImage = [".bmp", ".gif", ".ico", ".jpg", ".jpeg", ".png", ".tif", ".tiff"].contains { file.path.lowercased().hasSuffix($0) }
+        let isImage = FileContentDecoder.hasImageExtension(file.path)
         return file.changeType == .added || !file.isTracked || headless || (file.changeType != .deleted && isImage)
     }
 

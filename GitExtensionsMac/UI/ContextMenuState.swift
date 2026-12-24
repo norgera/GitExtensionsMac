@@ -101,8 +101,12 @@ enum RevisionContextMenuBuilder {
         let allBranches = refs.filter { [.currentBranch, .localBranch, .remoteBranch].contains($0.kind) }
         let localBranches = allBranches.filter { $0.kind != .remoteBranch }
         let tags = refs.filter { $0.kind == .tag }
-        let noIdenticalRemotes = allBranches.filter { branch in
-            branch.kind != .remoteBranch || !localBranches.contains { $0.tracks(branch) }
+        let revisionBranches = revision.references.filter { [.currentBranch, .localBranch, .remoteBranch].contains($0.kind) }
+        let noIdenticalRemotes = revisionBranches.filter { branch in
+            branch.kind != .remoteBranch || !revisionBranches.contains { $0.kind != .remoteBranch && $0.tracks(branch) }
+        }.filter { branch in
+            guard let clicked = context.clickedReference else { return true }
+            return branch.id == clicked.id || branch.tracks(clicked)
         }
         func isCurrent(_ reference: RevisionReference) -> Bool {
             reference.kind == .currentBranch || (reference.kind == .localBranch && reference.name == context.currentBranchName)
@@ -212,6 +216,7 @@ enum RevisionContextMenuBuilder {
         if !bareOrArtificial {
             add(submenu("revision.commit.advanced", "Advanced", children: [
                 command("revision.commit.edit", "Edit commit", enabled: selectedCount == 1),
+                command("revision.commit.editWithFixup", "Edit commit by creating a fixup commit and squash-rebase…", enabled: selectedCount == 1),
                 command("revision.commit.reword", "Reword commit", enabled: selectedCount == 1),
                 command("revision.commit.fixup", "Create a fixup commit…", enabled: selectedCount == 1),
                 command("revision.commit.squash", "Create a squash commit…", enabled: selectedCount == 1),
@@ -381,6 +386,7 @@ enum RepositoryMenuNodeKind: Hashable, Sendable {
         case tags = "Tags"
         case submodules = "Submodules"
         case stashes = "Stashes"
+        case bisect = "Bisect"
         case other
     }
 
@@ -390,6 +396,7 @@ enum RepositoryMenuNodeKind: Hashable, Sendable {
     case remoteBranch
     case tag
     case stash
+    case bisect
     case worktree(isCurrent: Bool, pathExists: Bool, isMain: Bool = false)
     case submodule(isInitialized: Bool = false, isCurrent: Bool = false)
     case branchFolder
@@ -431,6 +438,63 @@ struct RepositoryContextMenuContext: Sendable {
 }
 
 enum RepositoryContextMenuBuilder {
+    static let toolTips: [String: String] = [
+        "repository.filter": """
+            Filter the revision grid to show selected (underlined) refs (branches and tags) only.
+            Hold ⌘ while clicking to de/select multiple and include descendant tree nodes by additionally holding ⇧.
+            Reset the filter via View > Show all branches.
+            """,
+        "repository.branch.checkout": "Checkout this branch",
+        "repository.branch.merge": "Merge this branch into current branch",
+        "repository.branch.rebase": "Rebase current branch on this branch",
+        "repository.branch.create": "Create a local branch from this branch",
+        "repository.branch.reset": "Reset current branch to here",
+        "repository.branch.rename": "Rename this branch",
+        "repository.branch.delete": "Delete the branch, which must be fully merged in its upstream branch or in HEAD",
+        "repository.remoteBranch.checkout": "Checkout this branch",
+        "repository.remoteBranch.merge": "Merge this branch into current branch",
+        "repository.remoteBranch.rebase": "Rebase current branch on this branch",
+        "repository.remoteBranch.create": "Create a local branch from this branch",
+        "repository.remoteBranch.reset": "Reset current branch to here",
+        "repository.remoteBranch.delete": "Delete the branch from the remote",
+        "repository.remoteBranch.fetchCheckout": "Fetch then checkout this remote branch",
+        "repository.remoteBranch.pull": "Fetch then merge this remote branch into current branch",
+        "repository.remoteBranch.fetchRebase": "Fetch then rebase current branch on this remote branch",
+        "repository.remoteBranch.fetchCreate": "Fetch then create a local branch from the remote branch",
+        "repository.remoteBranch.fetch": "Fetch this remote branch",
+        "repository.tag.checkout": "Checkout this tag revision",
+        "repository.tag.merge": "Merge this tag into current branch",
+        "repository.tag.rebase": "Rebase current branch on this tag",
+        "repository.tag.createBranch": "Create a local branch from this tag",
+        "repository.tag.reset": "Reset current branch to here",
+        "repository.tag.delete": "Delete this tag",
+        "repository.remotes.manage": "Manage remotes",
+        "repository.remote.manage": "Manage remotes",
+        "repository.remote.openURL": "Redirects you to the actual repository page",
+        "repository.submodule.open": "Open selected submodule",
+        "repository.submodule.openGE": "Open selected submodule in a new instance",
+        "repository.submodules.manage": "Manage submodules",
+        "repository.submodule.update": "Update selected submodule recursively",
+        "repository.submodules.synchronize": "Synchronize selected submodule recursively",
+        "repository.submodule.reset": "Reset selected submodule",
+        "repository.submodule.stash": "Stash changes in selected submodule",
+        "repository.submodule.commit": "Commit changes in selected submodule",
+        "repository.folder.create": "Create a local branch",
+        "repository.folder.deleteAll": "Delete all child branches, which must all be fully merged in its upstream branch or in HEAD",
+        "repository.stash.open": "Open this stash",
+        "repository.stash.apply": "Apply this stash",
+        "repository.stash.pop": "Pop this stash",
+        "repository.stash.drop": "Drop this stash",
+        "repository.worktree.open": "Open this worktree",
+        "repository.worktree.delete": "Delete this worktree",
+        "repository.worktree.copyPath": "Copy the worktree path to clipboard",
+        "repository.worktree.show": "Show the worktree in Finder",
+        "repository.collapse": "Collapse all subnodes",
+        "repository.expand": "Expand all subnodes",
+        "repository.root.moveUp": "Move node up",
+        "repository.root.moveDown": "Move node down"
+    ]
+
     static func build(_ context: RepositoryContextMenuContext) -> [ContextMenuEntry] {
         let selection = context.selected.isEmpty ? [context.focused] : context.selected
         let isSingle = selection.count == 1
@@ -451,16 +515,16 @@ enum RepositoryContextMenuBuilder {
         if context.selectedHaveChildren {
             entries += [
                 .separator,
-                command("repository.collapse", "Collapse all", enabled: context.selectedHaveCollapsibleChildren),
-                command("repository.expand", "Expand all", enabled: context.selectedHaveExpandableChildren)
+                command("repository.collapse", "Collapse", enabled: context.selectedHaveCollapsibleChildren),
+                command("repository.expand", "Expand", enabled: context.selectedHaveExpandableChildren)
             ]
         }
 
-        if isSingle, case .group = context.focused {
+        if isSingle, case .group(let group) = context.focused, group != .bisect {
             entries += [
                 .separator,
-                command("repository.root.moveUp", "Move up", enabled: context.focusedRootCanMoveUp),
-                command("repository.root.moveDown", "Move down", enabled: context.focusedRootCanMoveDown)
+                command("repository.root.moveUp", "Move Up", enabled: context.focusedRootCanMoveUp),
+                command("repository.root.moveDown", "Move Down", enabled: context.focusedRootCanMoveDown)
             ]
         }
 
@@ -522,14 +586,14 @@ enum RepositoryContextMenuBuilder {
 
             var items = [command("repository.remote.manage", "Manage…")]
             if enabled {
-                items += [command("repository.remote.disable", "Disable remote"),
-                          command("repository.remote.fetch", "Fetch all branches"),
-                          command("repository.remote.prune", "Fetch and prune branches")]
+                items += [command("repository.remote.disable", "Deactivate"),
+                          command("repository.remote.fetch", "Fetch"),
+                          command("repository.remote.prune", "Fetch and prune")]
             } else {
-                items += [command("repository.remote.enable", "Enable remote"),
-                          command("repository.remote.enableFetch", "Enable remote and fetch")]
+                items += [command("repository.remote.enable", "Activate"),
+                          command("repository.remote.enableFetch", "Activate and fetch")]
             }
-            if hasHTTPURL { items.append(command("repository.remote.openURL", "Open remote URL in browser")) }
+            if hasHTTPURL { items.append(command("repository.remote.openURL", "Open remote Url")) }
             return items
 
         case .remoteBranch:
@@ -575,36 +639,36 @@ enum RepositoryContextMenuBuilder {
                 command("repository.worktree.open", "Open worktree", enabled: !isCurrent && pathExists),
                 command("repository.worktree.delete", "Delete worktree…", enabled: !isCurrent && pathExists && !isMain),
                 .separator,
-                command("repository.worktree.copyPath", "Copy worktree path"),
-                command("repository.worktree.show", "Show worktree in Finder", enabled: pathExists)
+                command("repository.worktree.copyPath", "Copy path"),
+                command("repository.worktree.show", "Show in Finder", enabled: pathExists)
             ]
 
         case .submodule(_, let isCurrent):
 
             var items: [ContextMenuEntry] = []
-            if !isCurrent { items.append(command("repository.submodule.open", "Open submodule")) }
-            items.append(command("repository.submodule.openGE", "Open in Git Extensions"))
+            if !isCurrent { items.append(command("repository.submodule.open", "Open")) }
+            items.append(command("repository.submodule.openGE", "Open in new instance"))
             let manages = isCurrent && !isBareRepository
             if manages { items.append(command("repository.submodules.manage", "Manage…")) }
-            items.append(command("repository.submodule.update", "Update submodule"))
+            items.append(command("repository.submodule.update", "Update"))
             if manages { items.append(command("repository.submodules.synchronize", "Synchronize")) }
             if !isBareRepository {
-                items += [command("repository.submodule.reset", "Reset submodule"),
-                          command("repository.submodule.stash", "Stash submodule"),
-                          command("repository.submodule.commit", "Commit submodule")]
+                items += [command("repository.submodule.reset", "Reset"),
+                          command("repository.submodule.stash", "Stash"),
+                          command("repository.submodule.commit", "Commit")]
             }
             return items
 
         case .branchFolder:
             return [
-                command("repository.folder.create", "Create branch…", enabled: !isBareRepository),
-                command("repository.folder.deleteAll", "Delete all branches…", enabled: !isBareRepository)
+                command("repository.folder.create", "Create Branch…", enabled: !isBareRepository),
+                command("repository.folder.deleteAll", "Delete All", enabled: !isBareRepository)
             ]
 
         case .remoteBranchFolder:
             return []
 
-        case .tagFolder:
+        case .tagFolder, .bisect:
             return []
 
         case .group(let group):
@@ -816,6 +880,7 @@ enum ChangedFileContextMenuBuilder {
         if showMove(c) { entries.append(command("file.move", "Rename / move")) }
         if showDeleteFile(c) { entries.append(command("file.delete", c.count == 1 ? "Delete file" : "Delete files")) }
         entries.append(.separator)
+        entries.append(command("file.copyAIPrompt", "Copy AI prompt with selected diffs to clipboard", enabled: c.count > 0))
         entries.append(command("file.copyPaths", "Copy path(s)", enabled: showCopyFileName(c)))
         if showCopyFileName(c) { entries.append(command("file.showFinder", "Show in Finder", enabled: c.anyFileOrParentExists)) }
         entries.append(.separator)

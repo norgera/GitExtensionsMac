@@ -20,7 +20,7 @@ final class CommitDiffWindowController: NSWindowController, NSWindowDelegate {
         split.splitViewItems[0].minimumThickness = 100
         split.splitViewItems[0].preferredThicknessFraction = 0.3
         split.addSplitViewItem(NSSplitViewItem(viewController: diffController))
-        let window = RevisionComparisonWindow(contentViewController: split)
+        let window = FormWindow(contentViewController: split)
         window.title = "Diff - \(revision.shortID) - \(CommitInfoPresentation.fullDate(revision.authorDate)) - \(revision.authorName) - \(repositoryURL?.path ?? "")"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 717, height: 529))
@@ -53,7 +53,7 @@ final class CommitDiffWindowController: NSWindowController, NSWindowDelegate {
 class RevisionComparisonWindowController: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
     init(content: NSViewController, title: String, size: NSSize, autosave: String) {
-        let window = RevisionComparisonWindow(contentViewController: content)
+        let window = FormWindow(contentViewController: content)
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(size)
@@ -65,10 +65,6 @@ class RevisionComparisonWindowController: NSWindowController, NSWindowDelegate {
     }
     required init?(coder: NSCoder) { nil }
     func windowWillClose(_ notification: Notification) { onClose?() }
-}
-
-private final class RevisionComparisonWindow: NSWindow {
-    override func cancelOperation(_ sender: Any?) { performClose(sender) }
 }
 
 @MainActor
@@ -126,7 +122,7 @@ final class RevisionPairViewController: NSViewController {
             return box
         }
         firstText.textColor = .systemRed; secondText.textColor = .systemGreen
-        let swap = NSButton(title: "⇄", target: self, action: #selector(swapClicked)); swap.toolTip = "Swap BASE and Compare"
+        let swap = NSButton(title: "⇄", target: self, action: #selector(swapClicked)); swap.toolTip = "Swap BASE and Compare commits"
         let a = endpoint("BASE", firstText, first: true), b = endpoint("Compare", secondText, first: false)
         let endpoints = NSStackView(views: [a, swap, b]); endpoints.translatesAutoresizingMaskIntoConstraints = false
         endpoints.distribution = .fill; endpoints.spacing = 8

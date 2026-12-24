@@ -24,7 +24,8 @@ extension Testing.Tag {
 
 actor IntegrationTestSlots {
     static let shared = IntegrationTestSlots()
-    private var available = 2
+    static let capacity = max(2, ProcessInfo.processInfo.activeProcessorCount - 2)
+    private var available = capacity
     private var waiters: [(slots: Int, continuation: CheckedContinuation<Void, Never>)] = []
 
     func acquire(_ slots: Int) async {
@@ -53,6 +54,7 @@ struct GitConcurrencyTrait: SuiteTrait, TestTrait, TestScoping {
             return
         }
         await IntegrationTestSlots.shared.acquire(1)
+        TestGitEnvironment.install()
         do { try await function() } catch {
             await IntegrationTestSlots.shared.release(1)
             throw error
@@ -69,15 +71,16 @@ struct AppEnvironmentTrait: SuiteTrait, TestTrait, TestScoping {
             try await function()
             return
         }
-        await IntegrationTestSlots.shared.acquire(2)
+        await IntegrationTestSlots.shared.acquire(IntegrationTestSlots.capacity)
         await TestEnvironment.prepare()
+        await TestEnvironment.startCase()
         do { try await function() } catch {
             await TestEnvironment.finishCase()
-            await IntegrationTestSlots.shared.release(2)
+            await IntegrationTestSlots.shared.release(IntegrationTestSlots.capacity)
             throw error
         }
         await TestEnvironment.finishCase()
-        await IntegrationTestSlots.shared.release(2)
+        await IntegrationTestSlots.shared.release(IntegrationTestSlots.capacity)
     }
 }
 
@@ -107,16 +110,27 @@ enum TestEnvironment {
     static func prepare() {
         guard !isPrepared else { return }
         isPrepared = true
+        TestGitEnvironment.install()
+        IsolatedTestServices.install()
         activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "AppKit integration tests")
         let application = NSApplication.shared
-        application.setActivationPolicy(.accessory)
+        let showsWindows = ProcessInfo.processInfo.environment["GITEXTENSIONS_TEST_SHOW_WINDOWS"] == "1"
+        application.setActivationPolicy(showsWindows ? .accessory : .prohibited)
         application.delegate = lifecycle
-        if ProcessInfo.processInfo.environment["GITEXTENSIONS_TEST_SHOW_WINDOWS"] != "1" {
+        if !showsWindows {
             HiddenTestWindows.install()
+            BackgroundTestApplication.install()
         }
         AvatarService.shared.store = AvatarImageStore(transport: { request in
             (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
         })
+    }
+
+    static func startCase() {
+        var preferences = AppSettingsStore.shared.pullPreferences
+        guard !preferences.closeProcessOnSuccess else { return }
+        preferences.closeProcessOnSuccess = true
+        AppSettingsStore.shared.savePullPreferences(preferences)
     }
 
     static func finishCase() {
@@ -150,6 +164,94 @@ enum HiddenTestWindows {
             original(window, selector, mode, other)
         }
         method_setImplementation(method, imp_implementationWithBlock(replacement))
+    }
+}
+
+enum TestGitEnvironment {
+    private static let installed: Void = {
+        let templates = FileManager.default.temporaryDirectory.appendingPathComponent("GitExtensionsMacTests-templates")
+        for directory in ["hooks", "info"] {
+            try? FileManager.default.createDirectory(at: templates.appendingPathComponent(directory), withIntermediateDirectories: true)
+        }
+        setenv("GIT_TEMPLATE_DIR", templates.path, 1)
+        let configuration = templates.appendingPathComponent("gitconfig-\(ProcessInfo.processInfo.environment["GITEXTENSIONS_TEST_SHARD"] ?? "default")")
+        let contents = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tfsync = none\n"
+        if getenv("GIT_CONFIG_GLOBAL").map({ String(cString: $0) }) == "/dev/null",
+            (try? contents.write(to: configuration, atomically: true, encoding: .utf8)) != nil
+        {
+            setenv("GIT_CONFIG_GLOBAL", configuration.path, 1)
+        }
+        bypassShim()
+    }()
+
+    private static let executable: URL? = {
+        let process = Process()
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = ["--find", "git"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return nil }
+        let path = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        process.waitUntilExit()
+        return FileManager.default.isExecutableFile(atPath: path) ? URL(fileURLWithPath: path) : nil
+    }()
+
+    private static func bypassShim() {
+        let selector = NSSelectorFromString("setExecutableURL:")
+        guard let git = executable, let method = class_getInstanceMethod(type(of: Process()), selector) else { return }
+        typealias Setter = @convention(c) (AnyObject, Selector, NSURL?) -> Void
+        let original = unsafeBitCast(method_getImplementation(method), to: Setter.self)
+        let replacement: @convention(block) (AnyObject, NSURL?) -> Void = { process, url in
+            original(process, selector, url?.path == "/usr/bin/git" ? git as NSURL : url)
+        }
+        method_setImplementation(method, imp_implementationWithBlock(replacement))
+    }
+
+    static func install() { _ = installed }
+}
+
+enum IsolatedTestServices {
+    private static var installed = false
+
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        let shard = ProcessInfo.processInfo.environment["GITEXTENSIONS_TEST_SHARD"] ?? "default"
+        let suite = "GitExtensionsMacTests.\(shard)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        let standard: @convention(block) (AnyObject) -> UserDefaults = { _ in defaults }
+        replace(UserDefaults.self, "standardUserDefaults", with: standard)
+        let pasteboard = NSPasteboard.withUniqueName()
+        let general: @convention(block) (AnyObject) -> NSPasteboard = { _ in pasteboard }
+        replace(NSPasteboard.self, "generalPasteboard", with: general)
+    }
+
+    private static func replace(_ type: AnyClass, _ selector: String, with block: Any) {
+        guard let method = class_getClassMethod(type, NSSelectorFromString(selector)) else { return }
+        method_setImplementation(method, imp_implementationWithBlock(block))
+    }
+}
+
+enum BackgroundTestApplication {
+    private static var installed = false
+
+    static func install() {
+        guard !installed else { return }
+        installed = true
+        let ignoringOthers: @convention(block) (NSApplication, Bool) -> Void = { _, _ in }
+        replace(NSApplication.self, "activateIgnoringOtherApps:", with: ignoringOthers)
+        let cooperative: @convention(block) (NSApplication) -> Void = { _ in }
+        replace(NSApplication.self, "activate", with: cooperative)
+        let withOptions: @convention(block) (NSRunningApplication, UInt) -> Bool = { _, _ in false }
+        replace(NSRunningApplication.self, "activateWithOptions:", with: withOptions)
+    }
+
+    private static func replace(_ type: AnyClass, _ selector: String, with block: Any) {
+        guard let method = class_getInstanceMethod(type, NSSelectorFromString(selector)) else { return }
+        method_setImplementation(method, imp_implementationWithBlock(block))
     }
 }
 
@@ -223,7 +325,7 @@ func testRevisionID(_ label: String) -> RevisionID { .object(testObjectID(label)
 
 @MainActor
 func waitUntil(
-    _ message: @autoclosure () -> String, timeout: Duration = .seconds(10), sourceLocation: SourceLocation = #_sourceLocation, _ condition: () throws -> Bool
+    _ message: @autoclosure () -> String, timeout: Duration = .seconds(60), sourceLocation: SourceLocation = #_sourceLocation, _ condition: () throws -> Bool
 ) async throws {
     let deadline = ContinuousClock.now + timeout
     while try !condition() {

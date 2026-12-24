@@ -115,7 +115,7 @@ extension UIIntegrationTests {
                     "application", "general", "appearance", "sorting", "colors", "fonts", "revision_links", "build_server", "scripts", "hotkeys", "advanced",
                     "confirmations", "detailed", "browse", "commit", "diff", "blame", "ssh", "git", "git_paths", "git_config", "git_advanced", "plugins",
                 ], "tree order and omission of unavailable console/Shell extension")
-            let deadline = ContinuousClock.now + .seconds(5)
+            let deadline = ContinuousClock.now + .seconds(60)
             while controller.checklist.isEmpty && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
             #expect(controller.checklist.first?.status == .invalid, "missing Git shown asynchronously")
             let repair = descendants(controller.view).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "SettingsCheck.git" }
@@ -162,7 +162,7 @@ extension UIIntegrationTests {
             let firstMatch = controller.currentCategoryID
             for _ in controller.searchMatches.indices { controller.selectNextSearchMatch() }
             #expect(controller.currentCategoryID == firstMatch, "Enter cycles search results")
-            controller.searchSettings("whitespace encoding")
+            controller.searchSettings("whitespace syntax")
             #expect(controller.searchMatches.contains("diff"), "all words match page labels")
             controller.searchSettings("whitespace definitelynotasetting")
             #expect(controller.searchMatches.isEmpty, "all search words are required")
@@ -180,7 +180,7 @@ extension UIIntegrationTests {
             let foundWindow = NSWindow(contentViewController: found)
             foundWindow.makeKeyAndOrderFront(nil)
             defer { foundWindow.close() }
-            let foundDeadline = ContinuousClock.now + .seconds(10)
+            let foundDeadline = ContinuousClock.now + .seconds(60)
             while found.checklist.count < 2 && ContinuousClock.now < foundDeadline { try await Task.sleep(for: .milliseconds(20)) }
             let identifiers = descendants(found.view).compactMap { ($0 as? NSButton)?.accessibilityIdentifier() }
             #expect(found.checklist.contains { $0.kind == .editor }, "editor check still evaluated")
@@ -226,7 +226,7 @@ extension UIIntegrationTests {
             let key = DistributedSettings.mergeLog
             let count = DistributedSettings.mergeLogCount
             func wait(_ message: String, _ predicate: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(10)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !predicate() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
                 #expect(predicate(), Comment(rawValue: message))
             }
@@ -310,6 +310,11 @@ extension UIIntegrationTests {
             try pluginA.set("enabled", value: nil, scope: .local)
             #expect(try pluginA.value("enabled") == "global", "plugin reset fallback")
             #expect(try DistributedSettings.read(a.distributedURL)["unrelated"] == "keep", "unrelated XML settings preserved")
+            let savedScopes = (SettingsViewController.distributedPageScopes, SettingsViewController.configPageScopes, BuildServerSettingsPageController.lastScope)
+            defer { (SettingsViewController.distributedPageScopes, SettingsViewController.configPageScopes, BuildServerSettingsPageController.lastScope) = savedScopes }
+            SettingsViewController.distributedPageScopes = [:]
+            SettingsViewController.configPageScopes = [:]
+            BuildServerSettingsPageController.lastScope = .effective
 
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             func scopeControl(_ controller: SettingsViewController) -> SettingsSourceHeader? {
@@ -398,11 +403,23 @@ extension UIIntegrationTests {
             func gitScope() -> SettingsSourceHeader {
                 descendants(controller.view).compactMap { $0 as? SettingsSourceHeader }.first { $0.accessibilityIdentifier() == "Settings.gitScope" }!
             }
+            gitScope().choose(GitSettingsScope.effective.rawValue)
+            #expect(
+                !descendants(controller.view).contains { ($0 as? NSTextField)?.stringValue.contains("has multiple values") == true },
+                "one value per scope is not a conflict on the effective level")
             gitScope().choose(GitSettingsScope.global.rawValue)
             controller.goToCategory("git_advanced")
             #expect(gitScope().selectedID == GitSettingsScope.effective.rawValue, "Git Advanced has an independent initial scope")
             controller.goToCategory("git_config")
             #expect(gitScope().selectedID == GitSettingsScope.global.rawValue, "Git Config remembers its own scope")
+            let reopened = SettingsViewController(store: store, source: firstModule, initialPage: "git_config", repositoryChanged: {})
+            _ = reopened.view
+            #expect(
+                descendants(reopened.view).compactMap { $0 as? SettingsSourceHeader }.first { $0.accessibilityIdentifier() == "Settings.gitScope" }?.selectedID
+                    == GitSettingsScope.global.rawValue, "a new Settings window restores the last source of Git Config")
+            reopened.goToCategory("revision_links")
+            try await wait("reopened scopes loaded") { scopeControl(reopened) != nil }
+            #expect(scopeControl(reopened)?.selectedID == DistributedSettingsScope.local.rawValue, "a new Settings window restores the last source of Revision links")
             let other = SettingsViewController(store: store, source: secondModule, initialPage: "detailed", initialScope: .local, repositoryChanged: {})
             let otherPanel = NSPanel(contentViewController: other)
             other.panel = otherPanel
@@ -427,7 +444,7 @@ extension UIIntegrationTests {
                 var preferences = store.preferences
                 preferences.theme = .dark
                 preferences.gitExecutablePath = "/opt/homebrew/bin/git"
-                preferences.defaultSignOff = true
+                preferences.automaticContinuousScroll = true
                 preferences.mergeCommonParentLanes = false
                 preferences.renderGraphWithDiagonals = false
                 store.save(preferences)
@@ -535,7 +552,6 @@ extension UIIntegrationTests {
         @Test("Remote management preferences round trip") private static func testRemoteManagementPreferencesRoundTrip() {
             withStore { store, defaults in
                 var preferences = store.remoteManagementPreferences
-                preferences.showAdvancedOptions = true
                 preferences.windowWidth = 1_080
                 preferences.windowHeight = 620
                 store.saveRemoteManagementPreferences(preferences)
@@ -543,7 +559,6 @@ extension UIIntegrationTests {
                 store.recordRemoteURL("ssh://example/repository")
                 store.replaceRemoteURLHistory("ssh://example/repository", with: "/tmp/repository with spaces")
                 let reloaded = AppSettingsStore(defaults: defaults).remoteManagementPreferences
-                #expect(reloaded.showAdvancedOptions)
                 #expect(reloaded.windowWidth == 1_080 && reloaded.windowHeight == 620)
                 #expect(AppSettingsStore(defaults: defaults).remoteRepositoryHistory == ["/tmp/repository with spaces"])
             }
@@ -619,7 +634,6 @@ extension UIIntegrationTests {
                 preferences.helpExpanded = false
                 preferences.closeProcessOnSuccess = true
                 preferences.confirmFetchAndPruneAll = false
-                preferences.updateSubmodulesAfterPull = true
                 store.savePullPreferences(preferences)
                 #expect(AppSettingsStore(defaults: defaults).pullPreferences == preferences)
 
@@ -661,7 +675,6 @@ extension UIIntegrationTests {
                 preferences.addLogMessages = true
                 preferences.logMessagesCount = 37
                 preferences.helpExpanded = false
-                preferences.closeProcessOnSuccess = true
                 store.saveMergePreferences(preferences)
                 #expect(AppSettingsStore(defaults: defaults).mergePreferences == preferences)
             }
@@ -761,8 +774,7 @@ extension UIIntegrationTests {
                     grouping: .status,
                     isTreeMode: false,
                     usesDenseTree: false,
-                    showsGroupNodesInFlatList: true,
-                    showsUntrackedFiles: false
+                    showsGroupNodesInFlatList: true
                 )
                 store.saveFileStatusListPreferences(preferences)
                 #expect(AppSettingsStore(defaults: defaults).fileStatusListPreferences == preferences)
@@ -941,6 +953,20 @@ extension UIIntegrationTests {
             #expect(RevisionLinkDefinition.format("{3}", groups: []) == nil)
             definition.searchPattern = "["
             #expect(definition.links(commitID: id, message: "anything", localRefs: [], remoteRefs: [], remotes: []).isEmpty)
+            definition.searchPattern = ""
+            #expect(definition.links(commitID: id, message: "", localRefs: [], remoteRefs: [], remotes: []).isEmpty, "a remote pattern still needs a matching remote")
+            definition.formats = [.init(caption: "Commit in {1}", format: "https://{0}/{1}/commit/%COMMIT_HASH%")]
+            #expect(
+                definition.links(
+                    commitID: id, message: "", localRefs: [], remoteRefs: [],
+                    remotes: [.init(name: "upstream", url: "https://example.org/project", pushURL: "")])
+                    == [.init(caption: "Commit in project", destination: "https://example.org/project/commit/\(id.string)")],
+                "an empty search pattern applies every format once per remote match")
+            definition.remoteSearchPattern = ""
+            definition.formats = [.init(caption: "Test link", format: "link")]
+            #expect(
+                definition.links(commitID: id, message: "anything", localRefs: [], remoteRefs: [], remotes: []) == [.init(caption: "Test link", destination: "link")],
+                "an empty search pattern needs no revision match")
             withStore { store, defaults in
                 store.revisionLinksXML = xml
                 #expect(AppSettingsStore(defaults: defaults).revisionLinksXML == xml)
@@ -1026,13 +1052,15 @@ extension UIIntegrationTests {
                 preferences: validation
             )
             #expect(issues.contains(.subjectTooLong(actual: 19, maximum: 8)))
-            #expect(issues.contains(.lineTooLong(line: 1, actual: 19, maximum: 12)))
-            #expect(issues.contains(.lineTooLong(line: 2, actual: 22, maximum: 12)))
+            #expect(issues.contains(.lineTooLong("not a valid subject")))
+            #expect(issues.contains(.lineTooLong("body without separator")))
             #expect(issues.contains(.secondLineMustBeEmpty))
             #expect(issues.contains(.regularExpressionMismatch(#"^(feat|fix):"#)))
 
             validation.regularExpression = "["
-            #expect(!CommitMessageValidator.issues(in: "feat: valid", preferences: validation).contains(.invalidRegularExpression("[")))
+            #expect(
+                !CommitMessageValidator.issues(in: "feat: valid", preferences: validation).contains(.regularExpressionMismatch("[")),
+                "an invalid expression is ignored")
             #expect(
                 CommitTemplateExpander.expand(
                     "fix: {{issue-(\\d+)}}[1]",

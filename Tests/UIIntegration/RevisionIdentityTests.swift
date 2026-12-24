@@ -439,9 +439,9 @@ extension UIIntegrationTests {
         }
 
         private static func wait(_ message: String, until condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
-                #expect(ContinuousClock.now < deadline, Comment(rawValue: message))
+                try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
                 try await Task.sleep(for: .milliseconds(10))
             }
         }

@@ -133,6 +133,7 @@ final class CommitDetailViewController: NSViewController, NSTextViewDelegate {
     func clear() {
         loadTask?.cancel()
         commit = nil
+        linksInfo = []
         _ = view
         stack.isHidden = true
     }

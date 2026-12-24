@@ -8,11 +8,6 @@ struct ResetAnotherBranchDialogValue: Sendable {
     let checkoutAfterReset: Bool
 }
 
-struct RepositoryResetFollowUpError: LocalizedError {
-    let detail: String
-    var errorDescription: String? { detail }
-}
-
 @MainActor
 enum ResetDialogs {
     static func resetCurrentBranch(
@@ -64,28 +59,8 @@ enum ResetDialogs {
     }
 
     static func confirmHardReset(owner: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .critical
-        alert.messageText = "Reset branch"
-        alert.informativeText = "You are about to discard ALL local changes, including uncommitted changes. Are you sure?"
-        alert.addButton(withTitle: "Reset Hard")
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons[1].keyEquivalent = "\r"
-        alert.buttons[0].keyEquivalent = ""
-        return await alert.beginSheetModal(for: owner) == .alertFirstButtonReturn
-    }
-
-    static func confirmUpdateSubmodules(owner: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Update submodules"
-        alert.informativeText = "Update and initialize submodules after reset?"
-        alert.addButton(withTitle: "Update")
-        alert.addButton(withTitle: "Not now")
-        let remember = NSButton(checkboxWithTitle: "Remember my answer", target: nil, action: nil)
-        alert.accessoryView = remember
-        let update = await alert.beginSheetModal(for: owner) == .alertFirstButtonReturn
-        if remember.state == .on { AppSettingsStore.shared.rememberUpdateSubmodulesOnCheckout(update) }
-        return update
+        await MutationDialogs.confirm(
+            MutationDialogs.question("Reset branch", "You are about to discard ALL local changes, are you sure?"), window: owner)
     }
 
     static func confirmResetChanges(
@@ -115,6 +90,7 @@ enum ResetDialogs {
     }
 
     static func showError(_ error: Error, title: String, owner: NSWindow) async {
+        guard !(error is ShownProcessError) else { return }
         let alert = NSAlert(error: error)
         alert.messageText = title
         _ = await alert.beginSheetModal(for: owner)
@@ -132,8 +108,8 @@ private final class ResetCurrentBranchViewController: NSViewController, NSWindow
     private let soft = NSButton(radioButtonWithTitle: "Soft: leave working directory and index untouched", target: nil, action: nil)
     private let mixed = NSButton(radioButtonWithTitle: "Mixed: leave working directory untouched, reset index", target: nil, action: nil)
     private let keep = NSButton(radioButtonWithTitle: "Keep: update working directory to the commit (abort if there are local changes), reset index", target: nil, action: nil)
-    private let merge = NSButton(radioButtonWithTitle: "Merge: update working directory to the commit and keep local changes (abort on conflicts), reset index", target: nil, action: nil)
-    private let hard = NSButton(radioButtonWithTitle: "Hard: reset working directory and index (discard ALL local changes)", target: nil, action: nil)
+    private let merge = NSButton(radioButtonWithTitle: "Merge: update working directory to the commit and keep local changes (abort if there are conflicts), reset index", target: nil, action: nil)
+    private let hard = NSButton(radioButtonWithTitle: "Hard: reset working directory and index (discard ALL local changes, even uncommitted changes)", target: nil, action: nil)
     private var completed = false
 
     init(branchName: String?, target: Commit, initialMode: RepositoryResetMode, completion: @escaping (RepositoryResetMode?) -> Void) {
@@ -149,7 +125,7 @@ private final class ResetCurrentBranchViewController: NSViewController, NSWindow
     override func loadView() {
         let root = NSView()
         let branch = branchName ?? "detached HEAD"
-        let heading = NSTextField(labelWithString: "Reset branch ‘\(branch)’ to revision:")
+        let heading = NSTextField(labelWithString: "Reset branch '\(branch)' to revision:")
         heading.font = AppSettingsStore.shared.applicationFont(size: NSFont.systemFontSize, weight: .bold)
         summary.apply(target)
         let modes = [soft, mixed, keep, merge, hard]
@@ -295,7 +271,10 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
     private let summary = CommitSummaryView()
     private let checkout = NSButton(checkboxWithTitle: "Checkout branch after reset", target: nil, action: nil)
     private let force = NSButton(checkboxWithTitle: "Force reset for a non-fast-forward reset", target: nil, action: nil)
-    private let validation = NSTextField(wrappingLabelWithString: "")
+    private static let rejectedColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.5, green: 0.2, blue: 0.2, alpha: 1) : NSColor(srgbRed: 240 / 255, green: 128 / 255, blue: 128 / 255, alpha: 1)
+    }
     private let reset = NSButton(title: "OK", target: nil, action: nil)
     private var validationTask: Task<Void, Never>?
     private var completed = false
@@ -350,7 +329,6 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
         checkout.action = #selector(checkoutChanged)
         force.target = self
         force.action = #selector(validateSelection)
-        validation.textColor = .systemRed
         reset.target = self
         reset.action = #selector(accept)
         reset.keyEquivalent = "\r"
@@ -427,41 +405,25 @@ private final class ResetAnotherBranchViewController: NSViewController, NSWindow
     @objc private func validateSelection() {
         validationTask?.cancel()
         reset.isEnabled = false
-        validation.stringValue = ""
+        reset.bezelColor = nil
         let value = selector.stringValue
-        guard let branch = branches.first(where: { $0.name == value }),
-              let targetID = target.objectID else {
-            if !value.isEmpty { validation.stringValue = "‘\(value)’ is not an existing local branch." }
-            return
-        }
+        let branch = branches.first { $0.name == value }
+        selector.backgroundColor = branch == nil && selector.currentEditor() == nil ? Self.rejectedColor : .controlBackgroundColor
+        guard let branch, let targetID = target.objectID else { return }
         if force.state == .on {
             reset.isEnabled = true
             return
         }
-        validation.stringValue = "Checking whether the reset is a fast-forward…"
-        validation.textColor = .secondaryLabelColor
         validationTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            do {
-                let safety = try await source.resetSafety(for: branch.name, target: targetID)
-                guard !Task.isCancelled, selector.stringValue == branch.name else { return }
-                switch safety {
-                case .safe:
-                    validation.stringValue = "The branch can be reset safely."
-                    validation.textColor = .secondaryLabelColor
-                    reset.isEnabled = true
-                case .requiresForce:
-                    validation.stringValue = "This is not a fast-forward. Enable Force reset to continue."
-                    validation.textColor = .systemRed
-                }
-            } catch is CancellationError {
-            } catch {
-                guard !Task.isCancelled else { return }
-                validation.stringValue = error.localizedDescription
-                validation.textColor = .systemRed
-            }
+            let safety = try? await source.resetSafety(for: branch.name, target: targetID)
+            guard !Task.isCancelled, selector.stringValue == branch.name else { return }
+            reset.isEnabled = safety == .safe
+            reset.bezelColor = safety == .safe ? nil : Self.rejectedColor
         }
     }
+
+    func controlTextDidEndEditing(_ obj: Notification) { validateSelection() }
 
     @objc private func checkoutChanged() {
         var preferences = AppSettingsStore.shared.resetPreferences

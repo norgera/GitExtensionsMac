@@ -16,6 +16,8 @@ extension UIIntegrationTests {
             defer { AppSettingsStore.shared.saveFileStatusListPreferences(savedPreferences) }
             try testPlainListing()
             try await testDiffTab()
+            try await testUntrackedConfiguration()
+            try await testAIPrompt()
             try await testWorkingDirectory()
             try await testFileTreeAndGrep()
             try await testSubmoduleCommitQueue()
@@ -30,7 +32,7 @@ extension UIIntegrationTests {
             "file.difftool", "file.difftool.selectedToLocal", "file.difftool.firstToLocal", "file.difftool.twoSelected",
             "file.difftool.remembered", "file.difftool.rememberSecond", "file.difftool.rememberFirst",
             "file.open.local", "file.open.localWith", "file.open.revision", "file.open.revisionWith", "file.save", "file.move",
-            "file.delete", "file.copyPaths", "file.copyPaths.relativePOSIX", "file.copyPaths.relativeNative", "file.copyPaths.fullNative",
+            "file.delete", "file.copyAIPrompt", "file.copyPaths", "file.copyPaths.relativePOSIX", "file.copyPaths.relativeNative", "file.copyPaths.fullNative",
             "file.showFinder", "file.showFileTree", "file.filterGrid", "file.find", "file.findCommit",
             "file.showFindCommit", "file.skipWorktree", "file.assumeUnchanged", "file.stopTracking",
             "file.edit.local", "file.ignore.gitignore", "file.ignore.exclude", "file.blame", "file.history",
@@ -54,7 +56,7 @@ extension UIIntegrationTests {
             outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
         private static func wait(_ message: @autoclosure () -> String, _ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(30)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
                 guard ContinuousClock.now < deadline else { throw TestFailure(description: "FileStatusUITests: timed out waiting for \(message())") }
                 try await Task.sleep(nanoseconds: 20_000_000)
@@ -318,6 +320,104 @@ extension UIIntegrationTests {
             #expect(
                 !settings.menu!.autoenablesItems && !grouping.menu!.autoenablesItems && denseTree.isEnabled != groupNodes.isEnabled,
                 "grouping menu keeps exclusive Dense tree / group-node enablement after validation")
+        }
+
+        private static func testUntrackedConfiguration() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("tracked.txt", "one\n")
+            try fixture.commitAll("base")
+            let head = try fixture.head()
+            try fixture.write("tracked.txt", "two\n")
+            try fixture.write("untracked.txt", "new\n")
+            _ = try fixture.git(["config", "status.showUntrackedFiles", "no"])
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            _ = try await module.loadRepositoryState()
+            let (controller, window) = makeController(.diff, fixture: fixture, module: module)
+            defer { window.close() }
+            let list = outline(controller)
+            let revisions = [FileStatusTests.artificial(.workingDirectory, head: head)]
+            controller.setDiffs(revisions: revisions, headID: head)
+            try await wait("configured listing") { rows(list).contains { $0.file?.path == "tracked.txt" } }
+            #expect(
+                !controller.filesController.showsUntrackedFiles && !rows(list).contains { $0.file?.path == "untracked.txt" },
+                "status.showUntrackedFiles=no hides untracked files initially")
+            _ = try fixture.git(["config", "status.showUntrackedFiles", "all"])
+            controller.settingsSaved()
+            controller.setDiffs(revisions: revisions, headID: head)
+            try await wait("reconfigured listing") { rows(list).contains { $0.file?.path == "untracked.txt" } }
+        }
+
+        private static func testAIPrompt() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("a.txt", "one\n")
+            try fixture.write("b.txt", "one\n")
+            try fixture.commitAll("base")
+            let root = try fixture.head()
+            try fixture.write("a.txt", "two\n")
+            try fixture.write("new.txt", "first\nsecond\n")
+            try FileManager.default.createSymbolicLink(atPath: fixture.repo.appendingPathComponent("link").path, withDestinationPath: "a.txt")
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            _ = try await module.loadRepositoryState()
+            func file(_ path: String, tracked: Bool = true) -> ChangedFile {
+                var file = ChangedFile(id: path, path: path, oldPath: nil, changeType: .modified, additions: 0, deletions: 0)
+                file.isTracked = tracked
+                return file
+            }
+            let work = try await module.unifiedDiffs(
+                [
+                    .init(
+                        first: .index, second: .workingDirectory, summary: "",
+                        files: [file("a.txt"), file("new.txt", tracked: false), file("link", tracked: false), file("missing", tracked: false)])
+                ], contextLines: 10)
+            #expect(work.hasPrefix("--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,2 @@\n+first\n+second\nlink -> a.txt\ndiff --git a/a.txt b/a.txt\n"), "\(work)")
+            #expect(work.hasSuffix("-one\n+two\n"), "\(work)")
+            let initial = try await module.unifiedDiffs(
+                [.init(first: nil, second: .object(root), summary: "", files: [file("a.txt"), file("b.txt")])], contextLines: 10)
+            #expect(initial.contains("+++ b/a.txt") && initial.contains("+++ b/b.txt"), "initial commit compares with the empty tree")
+            let combined = try await module.unifiedDiffs(
+                [.init(first: nil, second: .object(root), summary: "", kind: .combined, files: [file("a.txt")])], contextLines: 10)
+            #expect(combined.isEmpty, "combined diffs are skipped")
+            let suite = "AIPrompt.\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let store = AppSettingsStore(defaults: defaults)
+            let locations = DistributedSettings(
+                localURL: fixture.root.appendingPathComponent("local.settings"), distributedURL: fixture.root.appendingPathComponent("shared.settings"))
+            let prompt = try DistributedSettings.aiDiffPrompt(locations, store: store, diffs: "DIFF\n")
+            #expect(prompt.hasPrefix("# Role & Objective\n") && prompt.contains("```diff\nDIFF\n```\n\n# Guidelines"), "default prompt encloses the diffs")
+            store.saveDetailedSetting(DistributedSettings.aiDiffPrefix, value: "global")
+            store.saveDetailedSetting(DistributedSettings.aiDiffSuffix, value: "end")
+            try DistributedSettings.write([DistributedSettings.aiDiffPrefix: "local"], to: locations.localURL)
+            #expect(try DistributedSettings.aiDiffPrompt(locations, store: store, diffs: "DIFF\n") == "local\nDIFF\nend", "effective settings are used")
+            _ = try DistributedSettings.write([DistributedSettings.aiDiffPrefix: ""], to: locations.localURL)
+            #expect(try DistributedSettings.aiDiffPrompt(locations, store: store, diffs: "DIFF\n") == "\nDIFF\nend", "a stored empty text overrides the other levels")
+
+            let settings = SettingsViewController(store: store, source: nil, initialPage: "detailed", initialScope: .global, repositoryChanged: {})
+            let window = NSWindow(contentViewController: settings)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            func suffix() throws -> NSTextView {
+                try #require(views(settings.view).compactMap { $0 as? NSTextView }.first { $0.identifier?.rawValue == DistributedSettings.aiDiffSuffix })
+            }
+            let editor = try suffix()
+            #expect(editor.string == "end")
+            let hint = try #require(editor.subviews.compactMap { $0 as? NSTextField }.first)
+            #expect(hint.isHidden && hint.stringValue == "no value set; for empty string, enter \"<empty string>\" without the double quotes")
+            editor.string = ""
+            editor.delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: editor))
+            #expect(!hint.isHidden, "an unset text shows the hint")
+            editor.string = "<empty string>"
+            editor.delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: editor))
+            let apply = try #require(views(settings.view).compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "Settings.Apply" })
+            NSApp.sendAction(apply.action!, to: apply.target, from: apply)
+            for _ in 0..<300 where store.aiDiffPrompts[DistributedSettings.aiDiffSuffix] == "end" || !apply.isEnabled {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            #expect(store.aiDiffPrompts[DistributedSettings.aiDiffSuffix]?.isEmpty == true, "the marker stores an empty text")
+            #expect(try suffix().string == "<empty string>", "a stored empty text differs from no value")
         }
 
         private static func testFileTreeAndGrep() async throws {

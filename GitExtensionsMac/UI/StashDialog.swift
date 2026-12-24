@@ -16,7 +16,7 @@ enum StashDialog {
         initialStash: String?,
         owner: NSWindow,
         openWithDifftool: (@MainActor (Commit, ChangedFile) -> Void)?,
-        resolveConflicts: @escaping @MainActor (NSWindow) async -> Bool
+        handleMergeConflicts: @escaping @MainActor (NSWindow) async -> Bool
     ) async -> StashDialogResult {
         let controller = StashViewController(
             source: source,
@@ -24,7 +24,7 @@ enum StashDialog {
             manageStashes: manageStashes,
             initialStash: initialStash,
             openWithDifftool: openWithDifftool,
-            resolveConflicts: resolveConflicts
+            handleMergeConflicts: handleMergeConflicts
         )
         let panel = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 708, height: 520),
@@ -49,6 +49,7 @@ enum StashDialog {
         let windowController = NSWindowController(window: panel)
         return await withCheckedContinuation { continuation in
             controller.onClose = { [windowController] result in
+                controller.onClose = nil
                 panel.orderOut(nil)
                 owner.makeKeyAndOrderFront(nil)
                 _ = windowController
@@ -81,9 +82,9 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
 
     private let source: any RepositoryStashDataSource
     private var context: RepositoryStashContext
-    private let manageStashes: Bool
+    private var selectsFirstStash: Bool
     private let initialStash: String?
-    private let resolveConflicts: @MainActor (NSWindow) async -> Bool
+    private let handleMergeConflicts: @MainActor (NSWindow) async -> Bool
     private let openWithDifftool: (@MainActor (Commit, ChangedFile) -> Void)?
 
     private let leadingController = NSViewController()
@@ -120,14 +121,14 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         manageStashes: Bool,
         initialStash: String?,
         openWithDifftool: (@MainActor (Commit, ChangedFile) -> Void)?,
-        resolveConflicts: @escaping @MainActor (NSWindow) async -> Bool
+        handleMergeConflicts: @escaping @MainActor (NSWindow) async -> Bool
     ) {
         self.source = source
         self.context = context
-        self.manageStashes = manageStashes
+        selectsFirstStash = manageStashes
         self.initialStash = initialStash
         self.openWithDifftool = openWithDifftool
-        self.resolveConflicts = resolveConflicts
+        self.handleMergeConflicts = handleMergeConflicts
         super.init(resizeBehavior: .fixedLeadingPane)
     }
 
@@ -221,6 +222,7 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         selector.target = self
         selector.action = #selector(selectionChanged)
         selector.controlSize = .small
+        selector.toolTip = "Select a stash"
 
         let selectorRow = NSStackView(views: [showLabel, selector])
         selectorRow.orientation = .horizontal
@@ -357,14 +359,18 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         if let preferredCommitID,
            let stashIndex = context.stashes.firstIndex(where: { .object($0.commitID) == preferredCommitID }) {
             selectedIndex = stashIndex + 1
+        } else if selectsFirstStash, preferredIndex == 0, !context.stashes.isEmpty {
+            selectedIndex = 1
+            selectsFirstStash = false
         } else if let preferredIndex {
             selectedIndex = min(max(0, preferredIndex), max(0, selector.numberOfItems - 1))
         } else if initial,
                   let initialStash,
                   let stashIndex = context.stashes.firstIndex(where: { $0.selector == initialStash }) {
             selectedIndex = stashIndex + 1
-        } else if initial, manageStashes, !context.stashes.isEmpty {
+        } else if initial, selectsFirstStash, !context.stashes.isEmpty {
             selectedIndex = 1
+            selectsFirstStash = false
         } else if !initial,
                   case .stash(let commitID) = previous,
                   let stashIndex = context.stashes.firstIndex(where: { $0.commitID == commitID }) {
@@ -417,6 +423,7 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
             let artificial = RevisionCommitBuilder.artificialRevisions(headID: context.headID)
             guard let indexCommit = artificial.first(where: { $0.id == .index }),
                   let worktreeCommit = artificial.first(where: { $0.id == .workingDirectory }) else { return [] }
+            _ = try await source.loadWorkingDirectoryStatus()
             async let indexDetails = source.loadRevisionDetails(for: indexCommit)
             async let workspaceDetails = source.loadRevisionDetails(for: worktreeCommit)
             let (index, workspace) = try await (indexDetails, workspaceDetails)
@@ -446,8 +453,8 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
             let files = register(details.files, commit: commit, prefix: stash.selector)
             return [ChangedFileSection(
                 id: stash.selector,
-                title: "\(stash.selector.replacingOccurrences(of: "stash", with: "")): \(stash.subject)",
-                imageName: "stash",
+                title: FileStatusDiffCalculator.diffWithParent + (stash.parentID?.shortString ?? ""),
+                imageName: "Diff",
                 files: files
             )]
         }
@@ -553,7 +560,7 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         let droppedComboIndex = selector.indexOfSelectedItem
         mutationTask?.cancel()
         mutationTask = Task { @MainActor [weak self] in
-            guard let self, await MutationDialogs.confirmDrop(stash: stash, window: panel) else { return }
+            guard let self, await MutationDialogs.confirmDropStash(window: panel) else { return }
             mutate(statusText: "Dropping \(stash.selector)…", cancelExisting: false) {
                 try await $0.dropStash(stash)
             } completion: { [weak self] result in
@@ -575,14 +582,15 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         mutationTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                var result = try await operation(source)
+                guard let panel else { return }
+                let source = source
+                var result = try await MutationProcessDialog.perform(source: source, window: panel) { try await operation(source) }
                 guard !Task.isCancelled else { return }
                 repositoryChanged = true
                 context = try await source.loadRepositoryState().stashContext
-                if case .conflicts(let paths) = result.outcome, let panel {
+                if case .conflicts(let paths) = result.outcome {
                     status.stringValue = "\(result.message) \(paths.count) conflicted path(s) remain."
-                    if await MutationDialogs.confirmResolveStashConflicts(paths: paths, window: panel),
-                       await resolveConflicts(panel) {
+                    if await handleMergeConflicts(panel) {
                         context = try await source.loadRepositoryState().stashContext
                         result = RepositoryMutationResult(
                             selectedCommitID: result.selectedCommitID,

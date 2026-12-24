@@ -50,6 +50,36 @@ final class CheckoutBranchWorkflowCoordinator {
 
     deinit { task?.cancel() }
 
+    static func perform(
+        source: any RepositoryCommitWorkflowDataSource,
+        owner: NSWindow,
+        scriptHooks: ApplicationScriptHooks?,
+        onRepositoryChanged: @escaping (RevisionID?) -> Void,
+        onStatus: @escaping (String) -> Void,
+        operation: (CheckoutBranchWorkflowCoordinator, Commit?, @escaping (Bool) -> Void) -> Void
+    ) async -> Bool {
+        let context: RepositoryBranchContext
+        do { context = try await source.loadRepositoryState().branchContext }
+        catch {
+            await MutationDialogs.showError(error, title: "Error", window: owner)
+            return false
+        }
+        let head = try? await (source as? any RepositoryRevisionComparingDataSource)?.comparisonTarget("HEAD")
+        var hasConflicts = false
+        let coordinator = CheckoutBranchWorkflowCoordinator(
+            source: source, stashSource: source, pullSource: source as? any RepositoryPullingDataSource, context: context,
+            revisions: head.map { [$0] } ?? [], owner: owner, onRepositoryChanged: onRepositoryChanged, onStatus: onStatus,
+            onConflicts: { hasConflicts = true }, onMerge: { _ in }, onRebase: { _ in })
+        coordinator.scriptHooks = scriptHooks
+        let succeeded = await withCheckedContinuation { continuation in
+            operation(coordinator, head) { continuation.resume(returning: $0) }
+        }
+        if hasConflicts, await WorkflowManagementDialogs.handleMergeConflicts(source: source, window: owner, offerCommit: false, scriptHooks: scriptHooks) {
+            onRepositoryChanged(nil)
+        }
+        return succeeded
+    }
+
     func checkout(_ target: CheckoutDialogTarget, confirmDirectCheckout: Bool = false) {
         switch target {
         case .revision(let commit): checkoutRevision(commit)
@@ -78,7 +108,7 @@ final class CheckoutBranchWorkflowCoordinator {
                     case .remote(let branch): branch.remoteName.map { "\($0)/\(branch.name)" } ?? branch.name
                     case .revision(let commit): commit.shortID
                     }
-                    guard await confirmCheckout(targetName, owner: owner) else {
+                    guard await MutationDialogs.confirmBranchCheckout(targetName, window: owner) else {
                         onStatus("Checkout cancelled")
                         return
                     }
@@ -122,21 +152,22 @@ final class CheckoutBranchWorkflowCoordinator {
                 scriptHooks?.begin()
                 defer { scriptHooks?.end() }
                 let hooks = scriptHooks
-                var result = try await source.checkout(draft.request, beforeExecution: {
+                let source = source
+                var result = try await MutationProcessDialog.perform(source: source, window: owner, showsEarlierCommands: true, beforeExecution: {
                     guard await hooks?.run(.beforeCheckout) != false else { throw CancellationError() }
-                })
+                }) { before in try await source.checkout(draft.request, beforeExecution: before) }
                 guard !Task.isCancelled else { return }
                 await publish(selected: result.selectedCommitID)
-                result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: owner)
 
-                if draft.needsAutoPopPrompt,
+                if draft.needsAutoPopPrompt, result.createdStash,
                    case .stash = draft.request.localChanges,
                    await shouldPopAutomaticStash(owner: owner),
                    let stashSource {
                     onStatus("Reapplying stashed changes…")
-                    result = try await stashSource.popStash(nil)
+                    result = try await MutationProcessDialog.perform(source: source, window: owner) { try await stashSource.popStash(nil) }
                     await publish(selected: result.selectedCommitID)
                 }
+                result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: owner)
                 present(result)
                 _ = await scriptHooks?.run(.afterCheckout)
                 actionDone = true
@@ -175,9 +206,10 @@ final class CheckoutBranchWorkflowCoordinator {
                 scriptHooks?.begin()
                 defer { scriptHooks?.end() }
                 let hooks = scriptHooks
-                var result = try await source.checkout(request, beforeExecution: {
+                let source = source
+                var result = try await MutationProcessDialog.perform(source: source, window: owner, showsEarlierCommands: true, beforeExecution: {
                     guard await hooks?.run(.beforeCheckout) != false else { throw CancellationError() }
-                })
+                }) { before in try await source.checkout(request, beforeExecution: before) }
                 guard !Task.isCancelled else { return }
                 await publish(selected: result.selectedCommitID)
                 result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: owner)
@@ -212,7 +244,7 @@ final class CheckoutBranchWorkflowCoordinator {
         let startingContext = context
         let previousSelection = startingContext.headID.map(RevisionID.object)
         replaceTask { [weak self, weak owner] in
-            guard let self, let owner else { return }
+            guard let self, let owner else { onFinished?(false); return }
             do {
                 let state = try await source.loadMutationState()
                 guard let request = await CheckoutBranchDialogs.createBranch(
@@ -229,8 +261,9 @@ final class CheckoutBranchWorkflowCoordinator {
                     owner: owner
                 ) else { onStatus("Create branch cancelled"); onFinished?(false); return }
                 onStatus("Creating branch…")
-                var result = try await source.createBranch(request)
-                guard !Task.isCancelled else { return }
+                let source = source
+                var result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.createBranch(request) }
+                guard !Task.isCancelled else { onFinished?(false); return }
                 await publish(selected: result.selectedCommitID ?? previousSelection)
                 if request.checkoutAfterCreation {
                     result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: owner)
@@ -249,64 +282,75 @@ final class CheckoutBranchWorkflowCoordinator {
         }
     }
 
-    func deleteBranches(initiallySelected: [String]) {
-        guard !context.repository.isBare, let owner else { return }
+    func deleteBranches(initiallySelected: [String], onFinished: ((Bool) -> Void)? = nil) {
+        guard !context.repository.isBare, let owner else { onFinished?(false); return }
         let startingContext = context
         let previousSelection = startingContext.headID.map(RevisionID.object)
         replaceTask { [weak self, weak owner] in
-            guard let self, let owner else { return }
-            guard let names = await CheckoutBranchDialogs.deleteBranches(
+            guard let self, let owner else { onFinished?(false); return }
+            let deleted = await CheckoutBranchDialogs.deleteBranches(
                 availableBranches: startingContext.branches,
                 initiallySelected: initiallySelected,
                 owner: owner
-            ) else { onStatus("Delete branch cancelled"); return }
-            do {
-                var candidates = try await source.branchDeletionCandidates(names: names)
-                if let current = candidates.first(where: \.isCurrent) {
-                    throw RepositoryMutationError.currentBranch(current.name)
-                }
-                if let main = candidates.first(where: { $0.worktreePath != nil && $0.isMainWorktree }),
-                   let path = main.worktreePath {
-                    await showInformation(
-                        "The branch ‘\(main.name)’ cannot be deleted because it is checked out in the main worktree at:\n\(path)",
-                        title: "Delete Branches",
-                        owner: owner
-                    )
-                    candidates.removeAll { $0.worktreePath != nil && $0.isMainWorktree }
-                }
-                let linked = candidates.filter { $0.worktreePath != nil && !$0.isMainWorktree }
-                let removeLinkedWorktrees = linked.isEmpty
-                    ? false
-                    : await confirmLinkedWorktreeDeletion(linked, owner: owner)
-                if !linked.isEmpty, !removeLinkedWorktrees {
-                    let linkedNames = Set(linked.map(\.name))
-                    candidates.removeAll { linkedNames.contains($0.name) }
-                }
-                guard !candidates.isEmpty else { onStatus("No branches were deleted"); return }
-                let unmerged = candidates.filter { !$0.isMergedIntoHEAD }.map(\.name)
-                let allowUnmerged: Bool
-                if unmerged.isEmpty || AppSettingsStore.shared.checkoutBranchPreferences.dontConfirmDeleteUnmerged {
-                    allowUnmerged = true
-                } else {
-                    allowUnmerged = await confirmUnmergedBranchDeletion(unmerged, owner: owner)
-                }
-                guard allowUnmerged else { onStatus("Delete branch cancelled"); return }
-                onStatus("Deleting branch…")
-                let result = try await source.deleteBranches(RepositoryDeleteBranchesRequest(
-                    names: candidates.map(\.name),
-                    allowUnmerged: allowUnmerged,
-                    removeLinkedWorktrees: removeLinkedWorktrees
-                ))
-                guard !Task.isCancelled else { return }
-                await publish(selected: previousSelection)
-                onStatus(result.message)
-            } catch is CancellationError {
-                return
-            } catch {
-                await refreshAfterFailure(previousSelection: previousSelection)
-                onStatus(error.localizedDescription)
-                await showError(error, title: "Delete branch failed", owner: owner)
+            ) { [weak self] names, window in
+                await self?.delete(names, previousSelection: previousSelection, owner: window) ?? false
             }
+            if !deleted { onStatus("Delete branch cancelled") }
+            onFinished?(deleted)
+        }
+    }
+
+    private func delete(_ names: [String], previousSelection: RevisionID?, owner: NSWindow) async -> Bool {
+        do {
+            var candidates = try await source.branchDeletionCandidates(names: names)
+            if let current = candidates.first(where: \.isCurrent) {
+                await showInformation("Cannot delete the branch “\(current.name)” which you are currently on.", title: "Delete Branches", owner: owner)
+                return false
+            }
+            if let main = candidates.first(where: { $0.worktreePath != nil && $0.isMainWorktree }),
+               let path = main.worktreePath {
+                await showInformation(
+                    "The branch “\(main.name)” cannot be deleted because it is checked out in the main worktree at:\n\(path)",
+                    title: "Delete Branches",
+                    owner: owner
+                )
+                candidates.removeAll { $0.worktreePath != nil && $0.isMainWorktree }
+            }
+            let linked = candidates.filter { $0.worktreePath != nil && !$0.isMainWorktree }
+            let removeLinkedWorktrees = linked.isEmpty
+                ? false
+                : await MutationDialogs.confirmDeleteLinkedWorktrees(linked, window: owner)
+            if !linked.isEmpty, !removeLinkedWorktrees {
+                let linkedNames = Set(linked.map(\.name))
+                candidates.removeAll { linkedNames.contains($0.name) }
+            }
+            guard !candidates.isEmpty else { return false }
+            let unmerged = candidates.filter { !$0.isMergedIntoHEAD }.map(\.name)
+            let allowUnmerged: Bool
+            if unmerged.isEmpty {
+                allowUnmerged = true
+            } else {
+                allowUnmerged = await MutationDialogs.confirmDeleteUnmergedBranches(window: owner)
+            }
+            guard allowUnmerged else { return false }
+            onStatus("Deleting branch…")
+            let request = RepositoryDeleteBranchesRequest(
+                names: candidates.map(\.name),
+                allowUnmerged: allowUnmerged,
+                removeLinkedWorktrees: removeLinkedWorktrees
+            )
+            let source = source
+            let result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.deleteBranches(request) }
+            await publish(selected: previousSelection)
+            onStatus(result.message)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            await refreshAfterFailure(previousSelection: previousSelection)
+            onStatus(error.localizedDescription)
+            await showError(error, title: "Delete branch failed", owner: owner)
+            return false
         }
     }
 
@@ -325,7 +369,8 @@ final class CheckoutBranchWorkflowCoordinator {
             ) else { onStatus("Rename branch cancelled"); return }
             do {
                 onStatus("Renaming branch…")
-                let result = try await source.renameBranch(request)
+                let source = source
+                let result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.renameBranch(request) }
                 guard !Task.isCancelled else { return }
                 await publish(selected: previousSelection)
                 onStatus(result.message)
@@ -346,16 +391,15 @@ final class CheckoutBranchWorkflowCoordinator {
             guard let self, let owner else { return }
             do {
                 onStatus("Fetching \(remote)/\(branch.name)…")
-                let result = try await pullSource.performPull(RepositoryPullRequest(
-                    source: .remote(remote),
-                    mode: .fetch,
-                    remoteBranch: branch.name
-                )) { _ in }
+                guard let outcome = await PullProcessDialog.run(
+                    request: RepositoryPullRequest(source: .remote(remote), mode: .fetch, remoteBranch: branch.name),
+                    source: pullSource, parent: owner) else { return }
+                let result: RepositoryPullResult
+                do { result = try outcome.get() } catch is CancellationError { return } catch { throw ShownProcessError(underlying: error) }
                 guard !Task.isCancelled else { return }
                 await publish(selected: previousSelection)
                 guard result.outcome == .completed else {
                     onStatus(result.message)
-                    await showInformation(result.message, title: "Fetch failed", owner: owner)
                     return
                 }
                 onStatus(result.message)
@@ -443,15 +487,10 @@ final class CheckoutBranchWorkflowCoordinator {
               let local = context.branches.first(where: { !$0.isRemote && $0.name == localName }),
               let remoteBranch = context.remotes
                   .first(where: { $0.name == remote })?
-                  .branches.first(where: { $0.name == branch }),
-              (try? await source.isAncestor(local.commitID, of: remoteBranch.commitID)) == false else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Reset branch"
-        alert.informativeText = "Resetting ‘\(localName)’ to ‘\(remote)/\(branch)’ is not a fast-forward and can discard commits. Continue?"
-        alert.addButton(withTitle: "Reset")
-        alert.addButton(withTitle: "Cancel")
-        return await response(alert, owner: owner) == .alertFirstButtonReturn
+                  .branches.first(where: { $0.name == branch }) else { return true }
+        let mergeBase = try? await source.mergeBase(local.commitID, remoteBranch.commitID)
+        guard mergeBase != local.commitID else { return true }
+        return await MutationDialogs.confirmNonFastForwardReset(branch: localName, mergeBase: mergeBase, window: owner)
     }
 
     private func updateSubmodulesIfRequested(
@@ -465,35 +504,19 @@ final class CheckoutBranchWorkflowCoordinator {
         let currentHEAD = refreshedContext.headID
         guard previousHEAD != currentHEAD,
               await shouldUpdateSubmodules(context: refreshedContext, owner: owner) else { return result }
-        let updated = try await source.updateSubmodulesAfterCheckout()
+        let source = source
+        let updated = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.updateSubmodulesAfterCheckout() }
         await publish(selected: updated.selectedCommitID ?? result.selectedCommitID)
         return RepositoryMutationResult(
             selectedCommitID: updated.selectedCommitID ?? result.selectedCommitID,
-            outcome: updated.outcome,
+            outcome: result.outcome == .completed ? updated.outcome : result.outcome,
             message: result.message + " Updated submodules."
         )
     }
 
-    private func confirmCheckout(_ name: String, owner: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Checkout branch"
-        alert.informativeText = "Checkout ‘\(name)’?"
-        alert.addButton(withTitle: "Checkout")
-        alert.addButton(withTitle: "Cancel")
-        return await response(alert, owner: owner) == .alertFirstButtonReturn
-    }
-
     private func shouldPopAutomaticStash(owner: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.messageText = "Apply stashed changes"
-        alert.informativeText = "Apply the automatically stashed changes again?"
-        alert.addButton(withTitle: "Apply")
-        alert.addButton(withTitle: "Keep stash")
-        alert.addButton(withTitle: "Cancel")
-        let remember = NSButton(checkboxWithTitle: "Remember my answer", target: nil, action: nil)
-        alert.accessoryView = remember
-        let answer = StashReapplyAnswer(await response(alert, owner: owner))
-        if let remembered = answer.rememberedChoice(remember: remember.state == .on) {
+        let (answer, remembered) = await MutationDialogs.askToReapplyStash(window: owner)
+        if let remembered {
             var preferences = AppSettingsStore.shared.checkoutBranchPreferences
             preferences.autoPopStash = remembered ? .always : .never
             AppSettingsStore.shared.saveCheckoutBranchPreferences(preferences)
@@ -504,53 +527,11 @@ final class CheckoutBranchWorkflowCoordinator {
     private func shouldUpdateSubmodules(context: RepositoryBranchContext, owner: NSWindow) async -> Bool {
         guard !context.submodules.isEmpty else { return false }
         if let value = AppSettingsStore.shared.effectiveUpdateSubmodulesOnCheckout { return value }
-        let alert = NSAlert()
-        alert.messageText = "Update submodules on checkout?"
-        alert.informativeText = "Since this repository has submodules, it's necessary to update them on every checkout.\n\nThis will just checkout on the submodule the commit determined by the superproject."
-        alert.addButton(withTitle: "Yes")
-        alert.addButton(withTitle: "No")
-        let remember = NSButton(checkboxWithTitle: "Remember choice", target: nil, action: nil)
-        alert.accessoryView = remember
-        let update = await response(alert, owner: owner) == .alertFirstButtonReturn
-        if remember.state == .on { AppSettingsStore.shared.rememberUpdateSubmodulesOnCheckout(update) }
-        return update
-    }
-
-    private func confirmLinkedWorktreeDeletion(
-        _ candidates: [RepositoryBranchDeletionCandidate],
-        owner: NSWindow
-    ) async -> Bool {
-        let detail = candidates.compactMap { candidate in
-            candidate.worktreePath.map { "\(candidate.name): \($0)" }
-        }.joined(separator: "\n")
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Delete linked worktree and branch?"
-        alert.informativeText = "The selected branch is checked out in another worktree. Delete that worktree and the branch?\n\n\(detail)"
-        alert.addButton(withTitle: "Cancel")
-        alert.addButton(withTitle: "Delete Worktree and Branch")
-        return await response(alert, owner: owner) == .alertSecondButtonReturn
-    }
-
-    private func confirmUnmergedBranchDeletion(_ names: [String], owner: NSWindow) async -> Bool {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Delete unmerged branches?"
-        alert.informativeText = "The selected branches have not been merged into HEAD. Proceed?\n\n\(names.joined(separator: "\n"))\n\nThe commits may still be recoverable from the reflog."
-        alert.addButton(withTitle: "No")
-        alert.addButton(withTitle: "Yes")
-        let dontAsk = NSButton(checkboxWithTitle: "Do not ask again", target: nil, action: nil)
-        alert.accessoryView = dontAsk
-        let confirmed = await response(alert, owner: owner) == .alertSecondButtonReturn
-        if confirmed, dontAsk.state == .on {
-            var preferences = AppSettingsStore.shared.checkoutBranchPreferences
-            preferences.dontConfirmDeleteUnmerged = true
-            AppSettingsStore.shared.saveCheckoutBranchPreferences(preferences)
-        }
-        return confirmed
+        return await MutationDialogs.confirmUpdateSubmodules(window: owner)
     }
 
     private func showError(_ error: Error, title: String, owner: NSWindow) async {
+        guard !(error is ShownProcessError) else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = title

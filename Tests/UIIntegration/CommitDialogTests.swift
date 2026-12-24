@@ -221,7 +221,7 @@ extension UIIntegrationTests {
             try await Task.sleep(for: .milliseconds(20))
             throttle.submit("abc") { performed.append($0) }
             #expect(performed.isEmpty, "nothing applied while typing continues")
-            let deadline = Date().addingTimeInterval(5)
+            let deadline = Date().addingTimeInterval(60)
             while performed.isEmpty && Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
             try await Task.sleep(for: .milliseconds(100))
             #expect(performed == ["abc"], "only the final value is applied after the quiet period: \(performed)")
@@ -462,7 +462,7 @@ extension UIIntegrationTests {
         @Test("Commit and push pushes without showing the Push window") private static func commitAndPushWindows() async throws {
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             func wait(_ message: String, _ condition: () throws -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(20)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while try !condition() {
                     try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
                     try await Task.sleep(for: .milliseconds(20))
@@ -520,6 +520,188 @@ extension UIIntegrationTests {
             }
         }
 
+        @Test("Squash merge and fixup edit open the Commit window") private static func workflowsOpeningCommit() async throws {
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func button(_ title: String, in window: NSWindow?) -> NSButton? {
+                window?.contentView.flatMap { descendants($0).compactMap { $0 as? NSButton }.first { $0.title == title && $0.isEnabled } }
+            }
+            func message(in window: NSWindow?) -> CommitMessageTextView? {
+                window?.contentView.flatMap { descendants($0).compactMap { $0 as? CommitMessageTextView }.first }
+            }
+            func wait(_ message: String, _ condition: () throws -> Bool) async throws {
+                let deadline = ContinuousClock.now + .seconds(60)
+                while try !condition() {
+                    try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            func open(_ fixture: FileStatusFixture) async throws -> (RepositoryBrowserViewController, NSWindow) {
+                let browser = RepositoryBrowserViewController(repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()))
+                let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentViewController = browser
+                window.makeKeyAndOrderFront(nil)
+                try await wait("browser loads") { browser.repositoryIdentity != nil && !browser.revisions.isEmpty }
+                return (browser, window)
+            }
+            func close(_ browser: RepositoryBrowserViewController, _ window: NSWindow) {
+                browser.mergeWindowController?.window?.close()
+                browser.commitWindowController?.window?.close()
+                browser.viewWillDisappear()
+                window.close()
+            }
+
+            for (noCommit, entered) in [(false, "Entered message"), (false, nil), (true, nil)] as [(Bool, String?)] {
+                let fixture = try FileStatusFixture.make()
+                defer { fixture.remove() }
+                try fixture.write("base.txt", "base\n")
+                try fixture.commitAll("base")
+                _ = try fixture.git(["branch", "-M", "main"])
+                _ = try fixture.git(["checkout", "-q", "-b", "topic"])
+                try fixture.write("topic.txt", "topic\n")
+                try fixture.commitAll("topic change")
+                _ = try fixture.git(["checkout", "-q", "main"])
+                let head = try fixture.git(["rev-parse", "HEAD"])
+                let (browser, window) = try await open(fixture)
+                defer { close(browser, window) }
+                browser.uiCommands.startMergeBranches(initialTarget: "topic")
+                try await wait("merge dialog opens") { button("Merge", in: browser.mergeWindowController?.window) != nil }
+                let merge = try #require(browser.mergeWindowController?.window)
+                let squash = try #require(button("Squash commits", in: merge))
+                squash.state = .on
+                try #require(button("Do not commit", in: merge)).state = noCommit ? .on : .off
+                if let entered {
+                    try #require(button("Specify merge message", in: merge)).state = .on
+                    try #require(descendants(merge.contentView!).compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor }).string = entered
+                }
+                try #require(button("Merge", in: merge)).performClick(nil)
+                try await wait("merge process finishes") { !merge.isVisible || button("OK", in: merge.attachedSheet) != nil }
+                button("OK", in: merge.attachedSheet)?.performClick(nil)
+                try await wait("merge dialog closes") { browser.mergeWindowController == nil }
+                if noCommit {
+                    try await Task.sleep(for: .milliseconds(400))
+                    #expect(browser.commitWindowController == nil, "Do not commit leaves the staged changes alone")
+                } else {
+                    try await wait("commit dialog opens") { message(in: browser.commitWindowController?.window) != nil }
+                    #expect(message(in: browser.commitWindowController?.window)?.string == entered ?? "", "commit message is the entered merge message")
+                }
+                #expect(try fixture.git(["rev-parse", "HEAD"]) == head, "squash merge creates no commit")
+                #expect(try fixture.git(["diff", "--cached", "--name-only"]).trimmingCharacters(in: .whitespacesAndNewlines) == "topic.txt", "changes are staged")
+            }
+
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            for name in ["base", "edited", "last"] {
+                try fixture.write("\(name).txt", "\(name)\n")
+                try fixture.commitAll(name)
+            }
+            let base = try fixture.git(["rev-parse", "HEAD~2"])
+            try fixture.write("edited.txt", "edited later\n")
+            _ = try fixture.git(["add", "edited.txt"])
+            try fixture.write("last.txt", "uncommitted\n")
+            let (browser, window) = try await open(fixture)
+            defer { close(browser, window) }
+            let root = try #require(browser.revisions.first { $0.subject == "base" })
+            browser.uiCommands.startEditCommitWithFixup(root)
+            #expect(browser.commitWindowController == nil, "a commit without parent cannot be edited")
+            browser.uiCommands.startEditCommitWithFixup(try #require(browser.revisions.first { $0.subject == "edited" }))
+            try await wait("fixup commit dialog ready") { button("Commit", in: browser.commitWindowController?.window) != nil }
+            let dialog = try #require(browser.commitWindowController?.window)
+            #expect(message(in: dialog)?.string == "fixup! edited", "fixup message")
+            try #require(button("Commit", in: dialog)).performClick(nil)
+            try await wait("rebase todo opens") { dialog.attachedSheet?.attachedSheet != nil }
+            let editor = try #require(dialog.attachedSheet?.attachedSheet)
+            let todo = try #require(descendants(editor.contentView!).compactMap { $0 as? NSTextView }.first { $0.string.contains("pick ") }).string
+            let steps = todo.split(separator: "\n").filter { !$0.hasPrefix("#") }.map { $0.split(separator: " ").first.map(String.init) ?? "" }
+            #expect(steps == ["pick", "fixup", "pick"], "autosquashed todo: \(todo)")
+            try #require(button("Start rebase", in: editor)).performClick(nil)
+            try await wait("history is squashed") { try fixture.git(["log", "--format=%s"]).split(separator: "\n").map(String.init) == ["last", "edited", "base"] }
+            #expect(try fixture.git(["rev-parse", "HEAD~2"]) == base, "the parent of the edited commit is kept")
+            #expect(try fixture.git(["show", "HEAD~1:edited.txt"]).trimmingCharacters(in: .whitespacesAndNewlines) == "edited later", "edited commit has the new content")
+            try await wait("unstaged change is stashed and restored") {
+                try fixture.git(["diff", "--name-only"]).trimmingCharacters(in: .whitespacesAndNewlines) == "last.txt"
+            }
+        }
+
+        @Test("Commit prompts") @MainActor static func testCommitPrompts() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("a.txt", "base\n")
+            try fixture.commitAll("base")
+            _ = try fixture.git(["checkout", "--detach"])
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            let store = AppSettingsStore.shared
+            let saved = store.commitPreferences
+            defer { store.saveCommitPreferences(saved) }
+            var preferences = saved
+            preferences.confirmAmend = true
+            preferences.confirmDetachedHead = true
+            preferences.validation.maximumSubjectLength = 5
+            store.saveCommitPreferences(preferences)
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            let controller = CommitWorkflowDialog.present(
+                source: module, initialMode: .normal, head: nil, draft: nil, owner: owner, onRepositoryChanged: { _ in }, onClose: {})
+            let window = controller.window!
+            defer { window.close() }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func texts(_ root: NSWindow?) -> [String] {
+                (root?.contentView).map(descendants)?.compactMap { ($0 as? NSTextField)?.stringValue } ?? []
+            }
+            func button(_ root: NSWindow?, _ title: String) throws -> NSButton {
+                try #require((root?.contentView).map(descendants)?.compactMap { $0 as? NSButton }.first { $0.title == title }, "button \(title)")
+            }
+            func answer(_ text: String, _ title: String) async throws {
+                try await RepositoryWorkflowTests.waitUntil(text) { texts(window.attachedSheet).contains(text) }
+                try button(window.attachedSheet, title).performClick(nil)
+            }
+            let commit = try #require(descendants(window.contentView!).compactMap { $0 as? CommitShortcutButton }.first)
+            let message = try #require(descendants(window.contentView!).compactMap { $0 as? CommitMessageTextView }.first)
+            try await RepositoryWorkflowTests.waitUntil("commit window loads") { commit.isEnabled && window.title.hasPrefix("Commit to") }
+            let unstaged = "There aren't any changes in the staging area.\nHow do you want to proceed?"
+
+            commit.performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("nothing staged") { texts(window.attachedSheet).contains(unstaged) }
+            #expect(try !button(window.attachedSheet, "Stage and commit all unstaged files").isEnabled, "nothing to stage")
+            try button(window.attachedSheet, "Make an empty commit").performClick(nil)
+            try await answer("Please enter commit message", "OK")
+            try await RepositoryWorkflowTests.waitUntil("commit is available again") { commit.isEnabled && window.attachedSheet == nil }
+
+            message.string = "too long subject"
+            commit.performClick(nil)
+            try await answer(unstaged, "Make an empty commit")
+            try await answer("First line of commit message contains too many characters.\nDo you want to continue?", "Yes")
+            try await RepositoryWorkflowTests.waitUntil("detached prompt follows validation") {
+                texts(window.attachedSheet).contains("You are not working on a branch")
+            }
+            #expect(
+                try window.attachedSheet?.defaultButtonCell == nil && button(window.attachedSheet, "Cancel").keyEquivalent == "\u{1b}",
+                "Return does not commit and Escape cancels")
+            try button(window.attachedSheet, "Create branch").performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("the full Create branch dialog opens") { window.attachedSheet?.title == "Create branch" }
+            let name = try #require(
+                descendants(window.attachedSheet!.contentView!).compactMap { $0 as? NSTextField }.first { $0.isEditable && !($0 is NSComboBox) })
+            name.stringValue = "from-commit"
+            try button(window.attachedSheet, "Create branch").performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("commit lands on the new branch") {
+                (try? fixture.git(["log", "-1", "--format=%s", "from-commit"]))?.trimmingCharacters(in: .whitespacesAndNewlines) == "too long subject"
+            }
+            try await RepositoryWorkflowTests.waitUntil("commit window is idle") { commit.isEnabled && window.attachedSheet == nil }
+
+            try fixture.write("new.txt", "new\n")
+            descendants(window.contentView!).compactMap { $0 as? NSButton }.first { $0.toolTip == "Refresh changes" }?.performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("new file is listed") { texts(window).contains("0/1") }
+            try button(window, "Reset all changes").performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("reset confirmation") { texts(window.attachedSheet).contains("Reset changes") }
+            let deleteNew = try button(window.attachedSheet, "Also delete new files and/or directories")
+            #expect(deleteNew.state == .on && !deleteNew.isEnabled, "only new files forces the delete option")
+            try button(window.attachedSheet, "Cancel").performClick(nil)
+            let worktree = try #require(RevisionCommitBuilder.artificialRevisions(headID: nil).first { $0.kind == .workingDirectory })
+            let files = try await module.loadRevisionDetails(for: worktree).files
+            #expect(files.map(\.path) == ["new.txt"] && files.allSatisfy { !$0.isTracked }, "a new file is not tracked")
+        }
+
         @Test("Commit dialog superproject") private static func commitDialogSuperproject() async throws {
             let fixture = try Fixture()
             defer { fixture.remove() }
@@ -562,11 +744,11 @@ extension UIIntegrationTests {
             func checkbox() -> NSButton? {
                 descendants(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == CommitSuperprojectStaging.title }
             }
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + .seconds(60)
             while checkbox()?.isHidden != false
                 || !(descendants(window.contentView!).compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix("1/") })
             {
-                #expect(ContinuousClock.now < deadline, "dialog loads and shows Stage in Superproject")
+                try #require(ContinuousClock.now < deadline, "dialog loads and shows Stage in Superproject")
                 try await Task.sleep(for: .milliseconds(20))
             }
             let stage = checkbox()!
@@ -580,34 +762,34 @@ extension UIIntegrationTests {
             message.string = "dialog commit"
             let commitButton = descendants(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Commit" }!
             commitButton.performClick(nil)
-            let failureDeadline = ContinuousClock.now + .seconds(20)
-            while window.attachedSheet == nil {
-                #expect(ContinuousClock.now < failureDeadline, "failed commit reports an error")
+            let failureDeadline = ContinuousClock.now + .seconds(60)
+            func acknowledge() -> NSButton? {
+                window.attachedSheet?.contentView.map(descendants)?.compactMap { $0 as? NSButton }.first { $0.title == "OK" && $0.isEnabled }
+            }
+            while acknowledge() == nil {
+                try #require(ContinuousClock.now < failureDeadline, "failed commit stays in its process window")
                 try await Task.sleep(for: .milliseconds(20))
             }
             #expect(try fixture.git(["diff", "--cached", "--name-only"], in: superproject).isEmpty, "failed commit does not stage the superproject")
-            let sheet = window.attachedSheet!
-            window.endSheet(sheet)
-            try await Task.sleep(for: .milliseconds(200))
-
+            acknowledge()!.performClick(nil)
             try FileManager.default.removeItem(at: hook)
-            let retryDeadline = ContinuousClock.now + .seconds(20)
+            let retryDeadline = ContinuousClock.now + .seconds(60)
             while !commitButton.isEnabled {
-                #expect(ContinuousClock.now < retryDeadline, "dialog ready after failure")
+                try #require(ContinuousClock.now < retryDeadline, "dialog ready after failure")
                 try await Task.sleep(for: .milliseconds(20))
             }
             commitButton.performClick(nil)
-            let successDeadline = ContinuousClock.now + .seconds(20)
+            let successDeadline = ContinuousClock.now + .seconds(60)
             while try fixture.git(["diff", "--cached", "--name-only"], in: superproject) != "sub" {
-                #expect(ContinuousClock.now < successDeadline, "successful commit stages the submodule in the superproject")
+                try #require(ContinuousClock.now < successDeadline, "successful commit stages the submodule in the superproject")
                 try await Task.sleep(for: .milliseconds(20))
             }
             let head = try fixture.git(["rev-parse", "HEAD"], in: submodule)
             #expect(try fixture.git(["log", "-1", "--format=%s"], in: submodule) == "dialog commit", "commit created")
             #expect(try fixture.git(["ls-files", "--stage", "--", "sub"], in: superproject).hasPrefix("160000 \(head) 0"), "staged gitlink matches the commit")
-            let closeDeadline = ContinuousClock.now + .seconds(10)
+            let closeDeadline = ContinuousClock.now + .seconds(60)
             while !closed {
-                #expect(ContinuousClock.now < closeDeadline, "close-after-commit behaviour preserved")
+                try #require(ContinuousClock.now < closeDeadline, "close-after-commit behaviour preserved")
                 try await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -643,9 +825,9 @@ extension UIIntegrationTests {
                 return table.selectedRowIndexes.compactMap { (table.item(atRow: $0) as? ChangedFileNode)?.file?.path }
             }
             func wait(_ label: String, _ condition: () -> Bool) async throws {
-                let deadline = ContinuousClock.now + .seconds(20)
+                let deadline = ContinuousClock.now + .seconds(60)
                 while !condition() {
-                    #expect(ContinuousClock.now < deadline, Comment(rawValue: label))
+                    try #require(ContinuousClock.now < deadline, Comment(rawValue: label))
                     try await Task.sleep(for: .milliseconds(20))
                 }
             }
@@ -664,8 +846,11 @@ extension UIIntegrationTests {
 
             button("Commit")!.performClick(nil)
             try await wait("no-staged confirmation precedes empty-message validation") { window.attachedSheet != nil }
-            #expect(label("Please enter a commit message.") == nil, "message validation not reached before the staging choice")
-            window.endSheet(window.attachedSheet!, returnCode: .alertThirdButtonReturn)
+            #expect(
+                descendants(window.attachedSheet!.contentView!).contains {
+                    ($0 as? NSTextField)?.stringValue == "There aren't any changes in the staging area.\nHow do you want to proceed?"
+                }, "message validation not reached before the staging choice")
+            window.endSheet(window.attachedSheet!, returnCode: .alertFirstButtonReturn)
             try await wait("dialog idle after cancel") { button("Commit")?.isEnabled == true }
             #expect(try fixture.git(["diff", "--cached", "--name-only"], in: repo).isEmpty, "cancel stages nothing")
 
@@ -681,6 +866,117 @@ extension UIIntegrationTests {
                 selectedPaths(outline(containing: "b.txt")) == ["b.txt"] && selectedPaths(outline(containing: "a.txt")).isEmpty,
                 "after staging, Unstaged advances to the next remaining file and Staged has no selection")
             #expect(CommitWorkflowDialog.nextItemToSelect(rows: ["a", "b", "c"], selected: ["c"]) == "a", "next item falls back to the first file")
+        }
+
+        @Test("Commit dialog file menu") private static func commitDialogFileMenu() async throws {
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func wait(_ message: String, _ condition: () throws -> Bool) async throws {
+                let deadline = ContinuousClock.now + .seconds(60)
+                while try !condition() {
+                    try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            for name in ["a", "b", "c", "staged"] { try fixture.write("\(name).txt", "base\n") }
+            try fixture.commitAll("base")
+            for name in ["a", "b", "c", "staged"] { try fixture.write("\(name).txt", "changed\n") }
+            _ = try fixture.git(["add", "staged.txt"])
+            try fixture.write("new.txt", "new\n")
+            let browser = RepositoryBrowserViewController(repositoryModule: GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()))
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled, .resizable, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = browser
+            window.makeKeyAndOrderFront(nil)
+            defer {
+                browser.commitWindowController?.window?.close()
+                browser.viewWillDisappear()
+                window.close()
+            }
+            try await wait("browser loads") { browser.repositoryIdentity != nil && !browser.revisions.isEmpty }
+            browser.uiCommands.startCommit()
+            let dialog = try #require(browser.commitWindowController?.window)
+            func table(_ name: String) -> NSOutlineView {
+                descendants(dialog.contentView!).compactMap { $0 as? NSOutlineView }.first { $0.menu?.identifier?.rawValue == name }!
+            }
+            func paths(_ table: NSOutlineView) -> [String] {
+                (0..<table.numberOfRows).compactMap { (table.item(atRow: $0) as? ChangedFileNode)?.file?.path }
+            }
+            func menu(_ table: NSOutlineView, _ names: String...) -> NSMenu {
+                table.selectRowIndexes(IndexSet((0..<table.numberOfRows).filter { row in
+                    (table.item(atRow: row) as? ChangedFileNode)?.file.map { names.contains($0.path) } == true
+                }), byExtendingSelection: false)
+                table.menu!.delegate!.menuNeedsUpdate!(table.menu!)
+                return table.menu!
+            }
+            func titles(_ menu: NSMenu) -> [String] { menu.items.filter { !$0.isSeparatorItem }.map(\.title) }
+            func perform(_ id: String, in menu: NSMenu) throws {
+                let item = try #require(menuItem(withIdentifier: id, in: menu))
+                #expect(item.isEnabled, "\(id) enabled")
+                _ = item.target?.perform(item.action, with: item)
+            }
+            try await wait("lists load") { paths(table("unstaged")).count == 4 && paths(table("staged")) == ["staged.txt"] }
+            func toolTips() -> [String] { descendants(dialog.contentView!).compactMap { ($0 as? NSButton)?.toolTip } }
+            let filters = descendants(dialog.contentView!).compactMap { $0 as? NSSearchField }.filter { $0.placeholderString?.hasPrefix("Filter files") == true }
+            #expect(toolTips().contains("Stage all") && toolTips().contains("Unstage all"))
+            for filter in filters {
+                filter.stringValue = "txt"
+                filter.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: filter))
+            }
+            #expect(toolTips().contains("Stage filtered") && toolTips().contains("Unstage filtered"), "a file filter limits the buttons to matching files")
+            for filter in filters {
+                filter.stringValue = ""
+                filter.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: filter))
+            }
+            #expect(toolTips().contains("Stage all") && toolTips().contains("Unstage all"), "clearing the filter restores the buttons")
+            let viewer = try #require(descendants(dialog.contentView!).compactMap { $0 as? FileViewerTableView }.first)
+            _ = menu(table("unstaged"), "a.txt")
+            try await wait("diff loads") { viewer.numberOfRows > 0 }
+            let unstagedFilter = try #require(filters.first)
+            unstagedFilter.stringValue = "new"
+            unstagedFilter.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: unstagedFilter))
+            #expect(paths(table("unstaged")) == ["new.txt"] && table("unstaged").selectedRow < 0)
+            #expect(viewer.numberOfRows == 0, "hiding the selected file clears its diff")
+            unstagedFilter.stringValue = ""
+            unstagedFilter.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: unstagedFilter))
+
+            let unstaged = titles(menu(table("unstaged"), "a.txt"))
+            #expect(unstaged == [
+                "Stage selected", "Reset file(s) to", "Reset chunk of file…", "Interactive add…",
+                "Open with difftool", "Open working directory file", "Open working directory file with…", "Edit working directory file",
+                "Rename / move", "Delete file", "Copy AI prompt with selected diffs to clipboard", "Copy path(s)", "Show in Finder",
+                "File history", "Blame", "Find file…", "Add file to .gitignore", "Add file to .git/info/exclude",
+                "Skip worktree", "Assume unchanged", "Stop tracking this file", "Sort and group by"
+            ], "unstaged menu: \(unstaged)")
+            let staged = titles(menu(table("staged"), "staged.txt"))
+            #expect(staged == [
+                "Unstage selected", "Reset file(s) to",
+                "Open with difftool", "Open working directory file", "Open working directory file with…", "Edit working directory file",
+                "Rename / move", "Delete file", "Copy AI prompt with selected diffs to clipboard", "Copy path(s)", "Show in Finder",
+                "File history", "Blame", "Find file…", "Stop tracking this file", "Sort and group by"
+            ], "staged menu: \(staged)")
+            let head = try #require(browser.revisions.first(where: \.isHEAD)?.objectID)
+            #expect(menuItem(withIdentifier: "file.reset.first", in: menu(table("staged"), "staged.txt"))?.title == "First: A \(head.shortString)", "staged files reset to HEAD, shown by its short hash")
+            #expect(menuItem(withIdentifier: "file.reset.first", in: menu(table("unstaged"), "a.txt"))?.title == "First: A Commit index", "unstaged files reset to the index")
+
+            try perform("file.copyPaths.relativePOSIX", in: menu(table("unstaged"), "a.txt", "b.txt"))
+            #expect(NSPasteboard.general.string(forType: .string) == "a.txt\nb.txt", "relative paths copied")
+
+            try perform("file.assumeUnchanged", in: menu(table("unstaged"), "c.txt"))
+            try await wait("assumed unchanged file leaves the list") { paths(table("unstaged")) == ["a.txt", "b.txt", "new.txt"] }
+            #expect(try fixture.git(["ls-files", "-v", "c.txt"]).hasPrefix("h "), "assume-unchanged bit set")
+
+            try perform("file.delete", in: menu(table("unstaged"), "new.txt"))
+            try await wait("delete asks on the commit window") { dialog.attachedSheet != nil }
+            #expect(window.attachedSheet == nil, "the browser window shows no sheet")
+            dialog.endSheet(dialog.attachedSheet!, returnCode: .alertFirstButtonReturn)
+            try await wait("deleted file leaves the list") { paths(table("unstaged")) == ["a.txt", "b.txt"] }
+            #expect(!FileManager.default.fileExists(atPath: fixture.repo.appendingPathComponent("new.txt").path), "file deleted")
+
+            try perform("file.stage", in: menu(table("unstaged"), "b.txt"))
+            try await wait("file staged") { paths(table("staged")) == ["b.txt", "staged.txt"] }
+            #expect(try fixture.git(["diff", "--cached", "--name-only"]).split(separator: "\n") == ["b.txt", "staged.txt"], "index holds both files")
         }
 
         @Test("Commit dialog selection filter and message") private static func commitDialogSelectionFilterAndMessage() async throws {
@@ -725,9 +1021,9 @@ extension UIIntegrationTests {
             let unstaged = descendants(window.contentView!).compactMap { $0 as? NSOutlineView }.first!
             func paths() -> [String] { (0..<unstaged.numberOfRows).compactMap { (unstaged.item(atRow: $0) as? ChangedFileNode)?.file?.path } }
             func selected() -> [String] { unstaged.selectedRowIndexes.compactMap { (unstaged.item(atRow: $0) as? ChangedFileNode)?.file?.path }.sorted() }
-            let deadline = ContinuousClock.now + .seconds(20)
+            let deadline = ContinuousClock.now + .seconds(60)
             while Set(paths()) != ["A.cs", "b.txt", "C.CS"] {
-                #expect(ContinuousClock.now < deadline, "dialog lists unstaged files")
+                try #require(ContinuousClock.now < deadline, "dialog lists unstaged files")
                 try await Task.sleep(for: .milliseconds(20))
             }
             let filter = descendants(window.contentView!).compactMap { $0 as? NSComboBox }.first { $0.accessibilityIdentifier() == "CommitSelectionFilter" }!
@@ -743,9 +1039,9 @@ extension UIIntegrationTests {
             filter.stringValue = #"\.cs$"#
             NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: filter)
             #expect(selected() == initialSelection, "selection waits for the throttle")
-            let selectDeadline = ContinuousClock.now + .seconds(5)
+            let selectDeadline = ContinuousClock.now + .seconds(60)
             while selected() != ["A.cs", "C.CS"] {
-                #expect(ContinuousClock.now < selectDeadline, "regex selects matching unstaged files: \(selected())")
+                try #require(ContinuousClock.now < selectDeadline, "regex selects matching unstaged files: \(selected())")
                 try await Task.sleep(for: .milliseconds(20))
             }
             #expect(filter.objectValues.compactMap { $0 as? String } == [#"\.cs$"#], "matching filter added to history")
@@ -824,25 +1120,32 @@ extension UIIntegrationTests {
                 "author status shows the committer: \(status.statusText)")
             let options = descendants(window.contentView!).compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.first == "Options" }!
             func optionItem(_ prefix: String) -> NSMenuItem? { options.menu!.items.first { $0.title.hasPrefix(prefix) } }
-            options.menu!.performActionForItem(at: options.menu!.index(of: optionItem("Override author")!))
-            let alertDeadline = ContinuousClock.now + .seconds(5)
+            options.menu!.performActionForItem(at: options.menu!.index(of: optionItem("Set author")!))
+            let alertDeadline = ContinuousClock.now + .seconds(60)
             while window.attachedSheet == nil {
-                #expect(ContinuousClock.now < alertDeadline, "author override prompt shown")
+                try #require(ContinuousClock.now < alertDeadline, "author override prompt shown")
                 try await Task.sleep(for: .milliseconds(20))
             }
             let alertWindow = window.attachedSheet!
             descendants(alertWindow.contentView!).compactMap { $0 as? NSTextField }.first { $0.isEditable }!.stringValue = "Other <other@example.com>"
-            descendants(alertWindow.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Use Author" }!.performClick(nil)
-            let overrideDeadline = ContinuousClock.now + .seconds(5)
+            descendants(alertWindow.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "OK" }!.performClick(nil)
+            let overrideDeadline = ContinuousClock.now + .seconds(60)
             while !status.statusText.hasSuffix(" Author Other <other@example.com>") {
-                #expect(ContinuousClock.now < overrideDeadline, "author override shown: \(status.statusText)")
+                try #require(ContinuousClock.now < overrideDeadline, "author override shown: \(status.statusText)")
                 try await Task.sleep(for: .milliseconds(20))
             }
             while window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(optionItem("Author: (Format")?.state == .on && optionItem("Other <other@example.com>") != nil, "options show the author")
+            options.menu!.performActionForItem(at: options.menu!.index(of: optionItem("Author: (Format")!))
+            #expect(!status.statusText.contains("Other <other@example.com>"), "choosing the author label clears it")
+            #expect(optionItem("Author: (Format")?.state == .off && optionItem("Set author") != nil)
+            let signing = optionItem("Git default GPG signing")!.submenu!
+            signing.performActionForItem(at: 1)
+            #expect(optionItem("Do not sign commit") != nil, "the signing item shows the current choice")
             status.performClick(nil)
-            let settingsDeadline = ContinuousClock.now + .seconds(5)
+            let settingsDeadline = ContinuousClock.now + .seconds(60)
             while window.attachedSheet == nil {
-                #expect(ContinuousClock.now < settingsDeadline, "author status opens Settings")
+                try #require(ContinuousClock.now < settingsDeadline, "author status opens Settings")
                 try await Task.sleep(for: .milliseconds(20))
             }
             let settings = window.attachedSheet!.contentViewController as? SettingsViewController

@@ -10,12 +10,13 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
     init(source: any RepositoryArchivingDataSource, repositoryName: String, selected: [Commit], chooseCommit: @escaping (RevisionID?, NSWindow) async -> Commit?, closed: @escaping () -> Void) {
         self.closed = closed
         controller = ArchiveViewController(source: source, repositoryName: repositoryName, selected: selected, chooseCommit: chooseCommit)
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.title = "Archive"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(NSSize(width: 610, height: 590))
-        window.minSize = NSSize(width: 610, height: 622)
+        window.setContentSize(NSSize(width: 610, height: 571))
+        window.minSize = NSSize(width: 610, height: 609)
         window.isReleasedWhenClosed = false
+        if !window.setFrameUsingName("Archive") { OwnedModalWindow.center(window, over: OwnedModalWindow.defaultOwner) }
         window.setFrameAutosaveName("Archive")
         super.init(window: window)
         window.delegate = self
@@ -26,7 +27,7 @@ final class ArchiveWindowController: NSWindowController, NSWindowDelegate {
 }
 
 @MainActor
-private final class ArchiveViewController: NSViewController {
+final class ArchiveViewController: NSViewController {
     let source: any RepositoryArchivingDataSource
     let repositoryName: String
     private let chooseCommit: (RevisionID?, NSWindow) async -> Commit?
@@ -42,9 +43,7 @@ private final class ArchiveViewController: NSViewController {
     private let chooseComparison = NSButton(image: AppKitFactory.resourceImage("SelectRevision", accessibilityDescription: "Choose revision to compare with first") ?? NSImage(), target: nil, action: nil)
     private let chooseTarget = NSButton(image: AppKitFactory.resourceImage("SelectRevision", accessibilityDescription: "Choose another revision") ?? NSImage(), target: nil, action: nil)
     private let save = LeadingImageButton(title: "Save as...", target: nil, action: nil)
-    private let close = NSButton(title: "Close", target: nil, action: nil)
-    private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
-    private let output = NSTextView()
+    private lazy var comparisonBox = AppKitFactory.titledBox("...", comparisonSummary)
     private var operation: Task<Void, Never>?
     var isBusy: Bool { operation != nil }
 
@@ -56,7 +55,7 @@ private final class ArchiveViewController: NSViewController {
     required init?(coder: NSCoder) { nil }
     override func loadView() {
         let root = NSView()
-        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
+        let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10; stack.distribution = .fill
         stack.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(stack)
         NSLayoutConstraint.activate([stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
             stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
@@ -67,9 +66,9 @@ private final class ArchiveViewController: NSViewController {
         chooseTarget.setAccessibilityIdentifier("Archive.ChooseRevision")
         let chooseTargetColumn = NSStackView(views: [NSTextField(labelWithString: "Choose another\nrevision:"), chooseTarget])
         chooseTargetColumn.orientation = .vertical; chooseTargetColumn.alignment = .leading
-        let targetRow = NSStackView(views: [summary, chooseTargetColumn]); targetRow.alignment = .top
+        let targetRow = NSStackView(views: [summary, chooseTargetColumn]); targetRow.alignment = .top; targetRow.distribution = .fill
         summary.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        chooseTargetColumn.setContentHuggingPriority(.required, for: .horizontal)
+        chooseTargetColumn.widthAnchor.constraint(equalToConstant: 113).isActive = true
         stack.addArrangedSubview(targetRow)
         targetRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         for button in [zip, tar] { button.target = self; button.action = #selector(formatChanged(_:)) }
@@ -84,10 +83,12 @@ private final class ArchiveViewController: NSViewController {
         pathHint.textColor = .secondaryLabelColor
         chooseComparison.target = self; chooseComparison.action = #selector(chooseDiffRevision)
         chooseComparison.setAccessibilityIdentifier("Archive.ChooseComparison")
-        let comparisonBox = AppKitFactory.titledBox("", comparisonSummary)
         let comparisonChooser = NSStackView(views: [NSTextField(labelWithString: "Choose revision to\ncompare with first:"), chooseComparison])
         comparisonChooser.orientation = .vertical; comparisonChooser.alignment = .leading
-        let comparisonRow = NSStackView(views: [comparisonBox, comparisonChooser]); comparisonRow.alignment = .top
+        let comparisonRow = NSStackView(views: [comparisonBox, comparisonChooser]); comparisonRow.alignment = .top; comparisonRow.distribution = .fill
+        comparisonBox.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        comparisonChooser.widthAnchor.constraint(equalToConstant: 113).isActive = true
+        comparisonBox.setAccessibilityIdentifier("Archive.Comparison")
         let filterContent = NSStackView(views: [pathFilter, pathScroll, pathHint, revisionFilter, comparisonRow])
         filterContent.orientation = .vertical; filterContent.alignment = .leading; filterContent.spacing = 6
         let filterGroup = AppKitFactory.titledBox("Filter files", filterContent)
@@ -100,17 +101,15 @@ private final class ArchiveViewController: NSViewController {
         let formatGroup = AppKitFactory.titledBox("Archive format", NSStackView(views: [zip, tar]))
         save.target = self; save.action = #selector(saveArchive); save.keyEquivalent = "\r"
         save.image = AppKitFactory.resourceImage("SaveAs", accessibilityDescription: "Save as"); save.imagePosition = .imageLeft
-        let formatRow = NSStackView(views: [formatGroup, save]); formatRow.alignment = .bottom
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        let formatRow = NSStackView(views: [spacer, formatGroup, save]); formatRow.alignment = .bottom; formatRow.distribution = .fill
         formatRow.setAccessibilityIdentifier("Archive.FormatRow")
+        let filler = NSView()
+        filler.setContentHuggingPriority(.init(1), for: .vertical)
+        stack.addArrangedSubview(filler)
         stack.addArrangedSubview(formatRow)
-        output.isEditable = false; output.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))
-        let transcript = NSScrollView(); transcript.documentView = output; transcript.hasVerticalScroller = true
-        stack.addArrangedSubview(transcript)
-        transcript.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        transcript.heightAnchor.constraint(greaterThanOrEqualToConstant: 45).isActive = true
-        keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
-        close.target = self; close.action = #selector(closeWindow); close.keyEquivalent = "\u{1b}"
-        stack.addArrangedSubview(NSStackView(views: [keepOpen, close]))
+        formatRow.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         view = root; update()
     }
     override func viewDidAppear() { super.viewDidAppear(); view.window?.makeFirstResponder(save) }
@@ -120,11 +119,11 @@ private final class ArchiveViewController: NSViewController {
     }
     private func update() {
         summary.apply(revision); comparisonSummary.stringValue = describeComparison(comparison)
+        comparisonBox.title = comparison?.shortID ?? "..."
         paths.isEditable = !isBusy && pathFilter.state == .on
         chooseComparison.isEnabled = !isBusy && revisionFilter.state == .on
         comparisonSummary.textColor = revisionFilter.state == .on ? .labelColor : .disabledControlTextColor
         for button in [zip, tar, pathFilter, revisionFilter, chooseTarget, save] { button.isEnabled = !isBusy }
-        close.title = isBusy ? "Cancel operation" : "Close"
     }
     @objc private func formatChanged(_ sender: NSButton) { zip.state = sender === zip ? .on : .off; tar.state = sender === tar ? .on : .off }
     @objc private func filterChanged(_ sender: NSButton) {
@@ -158,23 +157,19 @@ private final class ArchiveViewController: NSViewController {
             paths: pathFilter.state == .on ? selectedPaths : nil) + "." + format.rawValue
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let destination = panel.url else { return }
-            var preferences = AppSettingsStore.shared.pullPreferences
-            preferences.closeProcessOnSuccess = self.keepOpen.state == .off
-            AppSettingsStore.shared.savePullPreferences(preferences)
-            self.operation = Task { [self] in
-                do {
-                    let result = try await self.source.archive(ArchiveRequest(revision: id, format: format, destination: destination, filter: filter)) { [weak self] event in
-                        Task { @MainActor in self?.output.textStorage?.append(NSAttributedString(string: event.text,
-                            attributes: [.foregroundColor: NSColor.textColor])) }
-                    }
-                    self.output.string = result.standardOutputString + result.standardErrorString
-                    if result.succeeded { self.output.string = "Archive created: \(destination.path)" }
-                    self.operation = nil; self.update()
-                    if result.succeeded && self.keepOpen.state == .off { window.close() }
-                } catch { self.output.string = error.localizedDescription; self.operation = nil; self.update() }
-            }
-            self.update()
+            self.archive(ArchiveRequest(revision: id, format: format, destination: destination, filter: filter), window: window)
         }
     }
-    @objc private func closeWindow() { if let operation { operation.cancel() } else { view.window?.close() } }
+
+    func archive(_ request: ArchiveRequest, window: NSWindow) {
+        let title = GitUICommands.commands(for: source as AnyObject)?.processTitle ?? "Process"
+        operation = Task { [self, source] in
+            _ = await HostingProcessDialog.read(title, parent: window, succeeded: { $0.succeeded }) { output in
+                try await source.archive(request, output: output)
+            }
+            operation = nil
+            window.close()
+        }
+        update()
+    }
 }

@@ -39,6 +39,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
     private let quickSearchLabel = NSTextField(labelWithString: "")
     private var allCommits: [Commit] = []
     private var pendingOpeningSelection: [RevisionID] = []
+    private var isSelectingSeveral = false
     private var graphReloadPending = false
     private var commits: [Commit] = []
     private var repositoryStatus: RepositoryStatusSummary?
@@ -176,8 +177,9 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         addColumn(Self.buildColumn, width: 150, min: 16, max: 100_000, resizable: true)
         applyBuildStatusColumnSettings()
         tableView.action = #selector(gridClicked)
+        tableView.columnResizeBegan = { [weak self] in self?.beginColumnResize() }
         tableView.columnResizeChanged = { [weak self] column in self?.columnResizing(column) }
-        tableView.columnResizeEnded = { [weak self] column in self?.finishColumnResize(column) }
+        tableView.columnResizeEnded = { [weak self] in self?.finishColumnResize() }
 
         let menu = NSMenu()
         menu.delegate = self
@@ -190,14 +192,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         quickSearchLabel.textColor = .controlTextColor
         quickSearchLabel.drawsBackground = true
         quickSearchLabel.backgroundColor = .controlBackgroundColor
-        quickSearchLabel.translatesAutoresizingMaskIntoConstraints = false
-        quickSearchLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         scrollView.addSubview(quickSearchLabel)
-        NSLayoutConstraint.activate([
-            quickSearchLabel.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor, constant: 4),
-            quickSearchLabel.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor, constant: 4),
-            quickSearchLabel.heightAnchor.constraint(equalToConstant: 24)
-        ])
         view = scrollView
 
         viewportFrameObserver = NotificationCenter.default.addObserver(
@@ -422,6 +417,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         options.maxStashesWithUntrackedFiles = preferences.maxStashesWithUntrackedFiles
         options.showGitNotes = preferences.showGitNotes
         options.showSessionRefs = preferences.showSessionRefs
+        options.sessionRefsFilters = preferences.sessionRefsFilters
         options.showArtificialCommits = preferences.showArtificialCommits
         options.loadNotes = preferences.showGitNotes || preferences.showNotesColumn
         options.followRenames = preferences.followRenamesInFileHistory
@@ -458,14 +454,22 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
     func selectCommits(ids: [RevisionID]) {
         pendingOpeningSelection = ids
         guard !graphReloadPending else { return }
-        let requested = Set(ids)
-        let indices = IndexSet(commits.indices.filter { requested.contains(commits[$0].id) })
-        guard let first = indices.first else { return }
+        let rows = ids.compactMap { id in commits.firstIndex { $0.id == id } }
+        guard let latest = rows.first else { return }
         pendingOpeningSelection = []
         pendingSelectionID = nil
-        tableView.selectRowIndexes(indices, byExtendingSelection: false)
-        tableView.scrollRowToVisible(first)
-        onSelection?(commits[first])
+        let others = IndexSet(rows.dropFirst().filter { $0 != latest })
+        if !others.isEmpty, tableView.allowsMultipleSelection {
+            isSelectingSeveral = true
+            tableView.selectRowIndexes(others, byExtendingSelection: false)
+            isSelectingSeveral = false
+            selectionOrder = ids.reversed().filter { $0 != commits[latest].id }
+            tableView.selectRowIndexes(IndexSet(integer: latest), byExtendingSelection: true)
+        } else {
+            tableView.selectRowIndexes(IndexSet(integer: latest), byExtendingSelection: false)
+        }
+        tableView.scrollRowToVisible(latest)
+        onSelection?(commits[latest])
     }
 
     var visibleCommitCount: Int { commits.count }
@@ -821,22 +825,33 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
 
     private(set) var isMessageWidthPinned = false
     static let messageFillSnapDistance: CGFloat = 8
+    private var overflowingLastColumnWidth: CGFloat?
 
     func fitMessageColumn() {
-        guard !tableView.isTrackingColumnResize, !isMessageWidthPinned,
+        guard !tableView.isTrackingColumnResize,
               let message = tableView.tableColumn(withIdentifier: .init("Message")) else { return }
+        if isMessageWidthPinned {
+            guard let width = fillWidth(message), width >= message.width else { return }
+            isMessageWidthPinned = false
+        }
         fill(message)
+    }
+
+    private func beginColumnResize() {
+        overflowingLastColumnWidth = isMessageWidthPinned ? tableView.lastVisibleResizableColumn?.width : nil
     }
 
     private func columnResizing(_ column: NSTableColumn) {
-        guard column.identifier.rawValue != "Message", !isMessageWidthPinned,
-              let message = tableView.tableColumn(withIdentifier: .init("Message")) else { return }
-        fill(message)
+        guard let last = tableView.lastVisibleResizableColumn, last !== column, let width = fillWidth(last) else { return }
+        let absorbed = max(width, overflowingLastColumnWidth ?? 0)
+        if abs(last.width - absorbed) >= 0.5 { last.width = absorbed }
+        if column.identifier.rawValue == "Message", absorbed > last.maxWidth { column.width += absorbed - last.maxWidth }
     }
 
-    private func finishColumnResize(_ column: NSTableColumn) {
-        if column.identifier.rawValue == "Message", let width = fillWidth(column) {
-            isMessageWidthPinned = abs(column.width - width) > Self.messageFillSnapDistance
+    private func finishColumnResize() {
+        overflowingLastColumnWidth = nil
+        if let message = tableView.tableColumn(withIdentifier: .init("Message")), let width = fillWidth(message) {
+            isMessageWidthPinned = message.width - width > Self.messageFillSnapDistance
         }
         fitMessageColumn()
     }
@@ -846,16 +861,16 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         if abs(column.width - width) >= 0.5 { column.width = width }
     }
 
-    private func fillWidth(_ message: NSTableColumn) -> CGFloat? {
+    private func fillWidth(_ column: NSTableColumn) -> CGFloat? {
         guard let clipWidth = tableView.enclosingScrollView?.contentView.bounds.width, clipWidth > 0 else { return nil }
         let visible = tableView.tableColumns.filter { !$0.isHidden }
-        let others = visible.filter { $0 !== message }.reduce(0) { $0 + $1.width }
+        let others = visible.filter { $0 !== column }.reduce(0) { $0 + $1.width }
         let rects = tableView.tableColumns.enumerated().filter { !$0.element.isHidden }.map {
             (column: $0.element, rect: tableView.rect(ofColumn: $0.offset))
         }
         let inset = max(0, rects.first?.rect.minX ?? 0)
         let padding = rects.reduce(0) { $0 + max(0, $1.rect.width - $1.column.width) }
-        return max(message.minWidth, floor(clipWidth - others - inset * 2 - padding - tableView.intercellSpacing.width * CGFloat(visible.count)))
+        return max(column.minWidth, floor(clipWidth - others - inset * 2 - padding - tableView.intercellSpacing.width * CGFloat(visible.count)))
     }
     var messageColumnWidth: CGFloat { tableView.tableColumn(withIdentifier: .init("Message"))?.width ?? 0 }
 
@@ -872,12 +887,8 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard !tableView.isReloadingContent else { return }
+        guard !tableView.isReloadingContent, !isSelectingSeveral else { return }
         let selected = selectedRevisionIDs
-        if graphReloadPending, !selected.isEmpty {
-
-            pendingOpeningSelection = selected
-        }
         selectionOrder.removeAll { !selected.contains($0) }
         if tableView.selectedRow >= 0, tableView.selectedRow < commits.count {
 
@@ -885,6 +896,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
             selectionOrder.removeAll { $0 == latest }
             selectionOrder += selected.filter { !selectionOrder.contains($0) && $0 != latest } + [latest]
         }
+        if graphReloadPending, !selected.isEmpty { pendingOpeningSelection = selectedRevisionIDsBySelectionOrder }
         selectionChangedForNavigation()
         _ = authorHighlighting.processSelection(selectedCommits, currentUserEmail: currentUserEmail)
         tableView.enumerateAvailableRowViews { rowView, row in
@@ -945,7 +957,8 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         guard modifiers.isEmpty || modifiers == .shift,
               let characters = event.characters,
               !characters.isEmpty,
-              characters.rangeOfCharacter(from: .controlCharacters) == nil
+              characters.rangeOfCharacter(from: .controlCharacters) == nil,
+              !characters.unicodeScalars.contains(where: { (0xF700...0xF8FF).contains($0.value) })
         else {
             return false
         }
@@ -1017,6 +1030,8 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
     private func showQuickSearch(found: Bool) {
         quickSearchLabel.stringValue = "  Searching for: \(quickSearchString)  "
         quickSearchLabel.textColor = found ? .controlTextColor : .systemRed
+        quickSearchLabel.sizeToFit()
+        quickSearchLabel.setFrameOrigin(.zero)
         quickSearchLabel.isHidden = false
     }
 
@@ -1257,8 +1272,7 @@ final class RevisionGridViewController: NSViewController, NSTableViewDataSource,
         }
         for script in scripts {
             guard let item = menuItem(withIdentifier: "revision.script.run.\(script.id.uuidString)", in: menu) else { continue }
-            if let path = script.iconFilePath { item.image = NSImage(contentsOfFile: path) }
-            if item.image == nil, let icon = script.icon { item.image = AppKitFactory.resourceImage(icon) }
+            if let image = script.menuImage { AppKitFactory.setMenuImage(image, for: item) }
         }
         AppKitFactory.applyRevisionCopyImages(to: menu)
         for id in ["revision.commit.fixup", "revision.commit.squash", "revision.commit.amend", "revision.compare.difftool", "revision.compare.base", "revision.compare.setBase", "revision.compare.worktree"] {
@@ -1840,9 +1854,14 @@ final class RevisionTableView: NSTableView {
     var userInteracted: (() -> Void)?
 
     var columnResizeChanged: ((NSTableColumn) -> Void)?
-    var columnResizeEnded: ((NSTableColumn) -> Void)?
+    var columnResizeBegan: (() -> Void)?
+    var columnResizeEnded: (() -> Void)?
     private(set) var isTrackingColumnResize = false
     static let columnSizingHotZone: CGFloat = 3
+
+    var lastVisibleResizableColumn: NSTableColumn? {
+        tableColumns.last { !$0.isHidden && $0.resizingMask.contains(.userResizingMask) }
+    }
 
     func columnResizeIndex(at point: NSPoint) -> Int? {
         tableColumns.indices.first { index in
@@ -1865,9 +1884,10 @@ final class RevisionTableView: NSTableView {
         let column = tableColumns[index]
         let initial = column.width
         isTrackingColumnResize = true
+        columnResizeBegan?()
         defer {
             isTrackingColumnResize = false
-            columnResizeEnded?(column)
+            columnResizeEnded?()
             window?.invalidateCursorRects(for: self)
         }
         events { event in
@@ -2256,10 +2276,15 @@ struct RevisionLabelContext {
     }
     private(set) var aheadBehindByRemote: [String: AheadBehindData] = [:]
     var superproject: SuperprojectInfo?
+    var remoteNames: [String] = []
     var remoteColors: [String: NSColor] = [:]
 
     var remotePrefixes: [String: String] = [:]
     var showAnnotatedTagsMessages = true
+
+    func hasUniqueColor(remote: String) -> Bool {
+        remoteNames.filter { remoteColors[$0] == remoteColors[remote] }.count == 1 && remoteNames.contains(remote)
+    }
 
     func aheadBehind(_ reference: RevisionReference) -> AheadBehindData? {
         switch reference.kind {
@@ -2281,14 +2306,14 @@ struct RevisionLabelHit: Equatable {
 
 final class RevisionMessageCellView: NSTableCellView {
     var changeCounts: RevisionChangeCounts?
-    private enum BadgeShape {
+    enum BadgeShape: CaseIterable {
         case notchLeft
         case notchRight
         case pointLeft
         case pointRight
         case rect
     }
-    private enum Arrow { case none, filled, outline }
+    private enum Arrow { case none, filled, outline, cloud }
 
     private struct Badge {
         let hit: RevisionLabelHit?
@@ -2324,6 +2349,7 @@ final class RevisionMessageCellView: NSTableCellView {
     private var badges: [Badge] = []
     var onLabelHover: ((RevisionMessageCellView, RevisionLabelHit?) -> Void)?
     private var hoveredBadge: Int?
+    private var hoveredHit: RevisionLabelHit?
     private var trackingAreaReference: NSTrackingArea?
     private var labels = RevisionLabelContext()
     override var isFlipped: Bool { true }
@@ -2338,6 +2364,8 @@ final class RevisionMessageCellView: NSTableCellView {
         self.messageToolTip = messageToolTip
         self.labels = labels
         hoveredBadge = nil
+        hoveredHit = nil
+        badges = []
         toolTip = messageToolTip
         needsDisplay = true
     }
@@ -2347,6 +2375,11 @@ final class RevisionMessageCellView: NSTableCellView {
 
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet { needsDisplay = true }
+    }
+
+    var labelTexts: [String] {
+        if badges.isEmpty, let commit { badges = layoutBadges(for: commit) }
+        return badges.map { ($0.arrow == .cloud ? "☁" : "") + $0.name }
     }
 
     func label(atWindowPoint point: NSPoint) -> RevisionLabelHit? {
@@ -2467,9 +2500,12 @@ final class RevisionMessageCellView: NSTableCellView {
 
     override func mouseMoved(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if badges.isEmpty, let commit { badges = layoutBadges(for: commit) }
         let next = badges.firstIndex { $0.hit != nil && $0.contains(point) }
         guard next != hoveredBadge else { return }
         hoveredBadge = next
+        hoveredHit = next.flatMap { badges[$0].hit }
+        if let commit { badges = layoutBadges(for: commit) }
         onLabelHover?(self, next.flatMap { badges[$0].hit })
         toolTip = next.flatMap { badges[$0].hit }.map(tooltip(for:)) ?? messageToolTip
         if next == nil {
@@ -2482,6 +2518,8 @@ final class RevisionMessageCellView: NSTableCellView {
 
     override func mouseExited(with event: NSEvent) {
         hoveredBadge = nil
+        hoveredHit = nil
+        badges = []
         onLabelHover?(self, nil)
         toolTip = messageToolTip
         NSCursor.arrow.set()
@@ -2531,7 +2569,6 @@ final class RevisionMessageCellView: NSTableCellView {
                     badge.image = image
                     append(badge, spacing: 4)
                 }
-                continue
             }
             if trackedIDs.contains(reference.id) { continue }
             let superprojectRef = superprojectRefs.firstIndex { $0.id == reference.id }.map { superprojectRefs.remove(at: $0) }
@@ -2600,12 +2637,23 @@ final class RevisionMessageCellView: NSTableCellView {
     private func makeBadge(hit: RevisionLabelHit?, name: String, kind: RevisionReference.Kind, shape: BadgeShape, offset: CGFloat,
                            remote: String? = nil, color: NSColor? = nil, arrow: Arrow? = nil, dashed: Bool = false, bold: Bool? = nil) -> Badge {
         let isHEAD = kind == .head || kind == .currentBranch
-        let arrow = arrow ?? (isHEAD ? .filled : hit?.reference.isSelectedHeadMergeSource == true ? .outline : .none)
+        var name = name
+        var arrow = arrow ?? (isHEAD ? .filled : hit?.reference.isSelectedHeadMergeSource == true ? .outline : .none)
         let font = AppSettingsStore.shared.applicationFont(size: 11, weight: (bold ?? isHEAD) ? .bold : .regular)
-        let textSize = (name as NSString).size(withAttributes: [.font: font])
+        if let remote, hit != nil, hit?.virtualTarget == nil, hit != hoveredHit, name == remote || name.hasPrefix(remote + "/"),
+           labels.hasUniqueColor(remote: remote) {
+            let shortName = String(name.dropFirst(remote.count + 1))
+            let shortWidth = (shortName as NSString).size(withAttributes: [.font: font]).width + Self.cloudAreaWidth(font: font)
+            if shortWidth <= (name as NSString).size(withAttributes: [.font: font]).width {
+                name = shortName
+                arrow = .cloud
+            }
+        }
+        let textSize = ((name.isEmpty ? " " : name) as NSString).size(withAttributes: [.font: font])
+        let textWidth = name.isEmpty ? 0 : ceil(textSize.width)
         let backgroundHeight = ceil(textSize.height) + 4 - 1
         let pointWidth = floor(backgroundHeight / 2)
-        let iconWidth = arrow == .none ? 0 : bounds.height / 2
+        let iconWidth = arrow == .none ? 0 : arrow == .cloud ? Self.cloudAreaWidth(font: font) : bounds.height / 2
         let extraWidth: CGFloat
         switch shape {
         case .notchLeft, .notchRight: extraWidth = pointWidth
@@ -2613,7 +2661,7 @@ final class RevisionMessageCellView: NSTableCellView {
         case .rect: extraWidth = 0
         }
 
-        let desiredWidth = ceil(textSize.width) + iconWidth + 8 + extraWidth + 1
+        let desiredWidth = textWidth + iconWidth + (arrow == .cloud ? 5 : 8) + extraWidth + 1
         let width = min(max(0, bounds.width - offset), desiredWidth)
         let frame = NSRect(x: offset, y: floor((bounds.height - backgroundHeight) / 2), width: width, height: backgroundHeight)
         let resolved = color ?? remote.flatMap { labels.remoteColors[$0] } ?? GitExtensionsPalette.referenceColor(for: kind)
@@ -2627,7 +2675,7 @@ final class RevisionMessageCellView: NSTableCellView {
             return
         }
         guard badge.frame.width > 0, badge.frame.height > 0 else { return }
-        let path = badgePath(frame: badge.frame, shape: badge.shape, pointWidth: badge.pointWidth)
+        let path = Self.badgePath(frame: badge.frame, shape: badge.shape, pointWidth: badge.pointWidth)
         if AppSettingsStore.shared.colorPreferences.fillRefLabels {
             badge.color.withAlphaComponent(0.23).setFill()
             path.fill()
@@ -2639,7 +2687,7 @@ final class RevisionMessageCellView: NSTableCellView {
         let border = badge.color.blended(withFraction: 0.5, of: .textBackgroundColor) ?? badge.color
         border.setStroke()
         path.lineWidth = 1
-        if badge.dashed { path.setLineDash([4, 2], count: 2, phase: 0) }
+        if badge.dashed { path.setLineDash([4, 4], count: 2, phase: 0) }
         path.stroke()
         if highlighted {
             badge.color.setStroke()
@@ -2650,7 +2698,11 @@ final class RevisionMessageCellView: NSTableCellView {
         var textX = badge.frame.minX + 4
         if badge.shape == .notchLeft || badge.shape == .pointLeft { textX += badge.pointWidth }
         if badge.shape == .pointLeft { textX -= badge.pointWidth / 2 }
-        if badge.arrow != .none {
+        if badge.arrow == .cloud {
+            textX -= 3
+            drawCloud(x: textX + 3, badge: badge)
+            textX += Self.cloudAreaWidth(font: badge.font)
+        } else if badge.arrow != .none {
             drawHEADArrow(in: badge.frame, color: badge.color, filled: badge.arrow == .filled)
             textX += bounds.height / 2
         }
@@ -2672,8 +2724,8 @@ final class RevisionMessageCellView: NSTableCellView {
         )
     }
 
-    private func badgePath(frame: NSRect, shape: BadgeShape, pointWidth: CGFloat) -> NSBezierPath {
-        let radius: CGFloat = min(5, frame.height / 2)
+    static func badgePath(frame: NSRect, shape: BadgeShape, pointWidth: CGFloat) -> NSBezierPath {
+        let radius: CGFloat = min(2.5, frame.height / 2)
         if shape == .rect { return NSBezierPath(roundedRect: frame, xRadius: radius, yRadius: radius) }
 
         let path = NSBezierPath()
@@ -2682,41 +2734,67 @@ final class RevisionMessageCellView: NSTableCellView {
         let top = frame.minY
         let bottom = frame.maxY
         let middle = frame.midY
+        func roundedLeftEdge() {
+            path.appendArc(from: NSPoint(x: left, y: bottom), to: NSPoint(x: left, y: middle), radius: radius)
+            path.appendArc(from: NSPoint(x: left, y: top), to: NSPoint(x: left + radius, y: top), radius: radius)
+        }
+        func roundedRightEdge() {
+            path.appendArc(from: NSPoint(x: right, y: top), to: NSPoint(x: right, y: middle), radius: radius)
+            path.appendArc(from: NSPoint(x: right, y: bottom), to: NSPoint(x: right - radius, y: bottom), radius: radius)
+        }
 
         switch shape {
         case .pointRight:
-            path.move(to: NSPoint(x: left + radius, y: top))
-            path.line(to: NSPoint(x: right - pointWidth, y: top))
+            path.move(to: NSPoint(x: right - pointWidth, y: top))
             path.line(to: NSPoint(x: right, y: middle))
             path.line(to: NSPoint(x: right - pointWidth, y: bottom))
-            path.line(to: NSPoint(x: left + radius, y: bottom))
+            roundedLeftEdge()
         case .notchRight:
-            path.move(to: NSPoint(x: left + radius, y: top))
-            path.line(to: NSPoint(x: right, y: top))
+            path.move(to: NSPoint(x: right, y: top))
             path.line(to: NSPoint(x: right - pointWidth, y: middle))
             path.line(to: NSPoint(x: right, y: bottom))
-            path.line(to: NSPoint(x: left + radius, y: bottom))
+            roundedLeftEdge()
         case .pointLeft:
-            path.move(to: NSPoint(x: left, y: middle))
+            path.move(to: NSPoint(x: left + pointWidth, y: bottom))
+            path.line(to: NSPoint(x: left, y: middle))
             path.line(to: NSPoint(x: left + pointWidth, y: top))
-            path.line(to: NSPoint(x: right - radius, y: top))
-            path.line(to: NSPoint(x: right, y: top + radius))
-            path.line(to: NSPoint(x: right, y: bottom - radius))
-            path.line(to: NSPoint(x: right - radius, y: bottom))
-            path.line(to: NSPoint(x: left + pointWidth, y: bottom))
+            roundedRightEdge()
         case .notchLeft:
-            path.move(to: NSPoint(x: left, y: top))
+            path.move(to: NSPoint(x: left, y: bottom))
             path.line(to: NSPoint(x: left + pointWidth, y: middle))
-            path.line(to: NSPoint(x: left, y: bottom))
-            path.line(to: NSPoint(x: right - radius, y: bottom))
-            path.line(to: NSPoint(x: right, y: bottom - radius))
-            path.line(to: NSPoint(x: right, y: top + radius))
-            path.line(to: NSPoint(x: right - radius, y: top))
+            path.line(to: NSPoint(x: left, y: top))
+            roundedRightEdge()
         case .rect:
             break
         }
         path.close()
         return path
+    }
+
+    private static func cloudSize(font: NSFont) -> CGFloat { ceil(("X" as NSString).size(withAttributes: [.font: font]).height) + 1 }
+    private static func cloudAreaWidth(font: NSFont) -> CGFloat { round(0.834 * cloudSize(font: font)) + 6 }
+
+    private func drawCloud(x: CGFloat, badge: Badge) {
+        let size = Self.cloudSize(font: badge.font)
+        let height = ceil(badge.font.boundingRectForFont.height)
+        let baseline = badge.frame.midY - height / 2 + ceil(badge.font.ascender)
+        let y = baseline - round(0.760 * size)
+        func point(_ dx: CGFloat, _ dy: CGFloat) -> NSPoint { NSPoint(x: x + dx * size, y: y + dy * size) }
+        let path = NSBezierPath()
+        path.move(to: point(0.138, 0.420))
+        path.curve(to: point(0, 0.596), controlPoint1: point(0.056, 0.439), controlPoint2: point(0, 0.510))
+        path.curve(to: point(0.141, 0.760), controlPoint1: point(0, 0.687), controlPoint2: point(0.063, 0.760))
+        path.line(to: point(0.679, 0.760))
+        path.curve(to: point(0.834, 0.586), controlPoint1: point(0.764, 0.760), controlPoint2: point(0.834, 0.682))
+        path.curve(to: point(0.690, 0.413), controlPoint1: point(0.834, 0.494), controlPoint2: point(0.770, 0.419))
+        path.curve(to: point(0.478, 0.240), controlPoint1: point(0.660, 0.309), controlPoint2: point(0.577, 0.240))
+        path.curve(to: point(0.321, 0.315), controlPoint1: point(0.415, 0.240), controlPoint2: point(0.358, 0.269))
+        path.line(to: point(0.260, 0.310))
+        path.curve(to: point(0.138, 0.420), controlPoint1: point(0.197, 0.310), controlPoint2: point(0.145, 0.358))
+        path.lineWidth = 1
+        path.lineJoinStyle = .round
+        badge.color.setStroke()
+        path.stroke()
     }
 
     private func drawHEADArrow(in frame: NSRect, color: NSColor, filled: Bool) {
@@ -2780,7 +2858,7 @@ final class RevisionMessageCellView: NSTableCellView {
 
     static func referenceColor(for kind: RevisionReference.Kind) -> NSColor {
         switch kind {
-        case .bisectGood, .bisectBad: ApplicationColors.color("OtherTag", fallback: dynamic(light: 0x808080, dark: 0xCFB3B3))
+        case .bisectGood, .bisectBad, .bisect, .other: ApplicationColors.color("OtherTag", fallback: dynamic(light: 0x808080, dark: 0xCFB3B3))
         case .head, .currentBranch, .localBranch: ApplicationColors.color("Branch", fallback: dynamic(light: 0x008000, dark: 0x7FE28A))
         case .remoteBranch: ApplicationColors.color("RemoteBranch", fallback: dynamic(light: 0x8B0009, dark: 0xFD9797))
         case .tag: ApplicationColors.color("Tag", fallback: dynamic(light: 0x00008B, dark: 0x40BAF7))

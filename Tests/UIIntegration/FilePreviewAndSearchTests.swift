@@ -272,6 +272,21 @@ extension UIIntegrationTests {
 
         @Test("Preview lifecycle") static func previewLifecycle() async throws {
             let counter = PreviewCounter()
+            defer { FilePreviewLimit.megabytes = FilePreviewLimit.defaultMegabytes }
+            #expect(FilePreview<String>.threshold == 5 * 1024 * 1024, "5 MB by default")
+            for (value, stored) in [(-5, 0), (0, 0), (100, 100), (101, 100)] {
+                FilePreviewLimit.megabytes = value
+                #expect(FilePreviewLimit.megabytes == stored, "size limit is clamped")
+            }
+            FilePreviewLimit.megabytes = 0
+            #expect(FilePreview<String>.threshold == .max, "0 disables the size limit")
+            FilePreviewLimit.megabytes = FilePreviewLimit.defaultMegabytes
+            var viewer = FileViewerPreferences()
+            viewer.maxDiffFileSizeMegabytes = 400
+            #expect(viewer.maxDiffFileSizeMegabytes == 100)
+            #expect(
+                try JSONDecoder().decode(FileViewerPreferences.self, from: Data(#"{"maxDiffFileSizeMegabytes":-3}"#.utf8)).maxDiffFileSizeMegabytes == 0,
+                "a persisted out-of-range limit is clamped")
             for length in [FilePreview<String>.threshold - 1, FilePreview<String>.threshold, FilePreview<String>.threshold + 1] {
                 let before = await counter.count
                 let preview = try await FilePreview<String>.prepare(length: length) {
@@ -417,6 +432,215 @@ extension UIIntegrationTests {
             editor.updateHighlighting()
             undo.redo()
             #expect(editor.text == after, "redo survives highlighting")
+        }
+
+        @Test("Diff width follows its longest line") static func diffWidthFollowsLongestLine() throws {
+            let file = file("wide.txt")
+            func diff(_ id: String, _ texts: [String]) -> FileDiff {
+                FileDiff(
+                    id: id, fileID: file.id,
+                    lines: texts.enumerated().map {
+                        DiffLine(id: "\(id)\($0.offset)", oldLineNumber: nil, newLineNumber: $0.offset + 1, kind: .addition, text: $0.element)
+                    })
+            }
+            func table(in view: NSView) -> NSTableView? {
+                (view as? NSTableView) ?? view.subviews.lazy.compactMap { table(in: $0) }.first
+            }
+            let short = diff("short", ["short"])
+            let long = diff("long", ["short", String(repeating: "wide ", count: 400) + "end"])
+            let tabbed = diff("tabbed", [String(repeating: "x", count: 60), String(repeating: "\t", count: 50) + "end"])
+            let viewer = DiffContentViewController()
+            let commitView = CommitDiffView()
+            let viewers: [(String, NSView, (FileDiff) -> Void)] = [
+                ("Diff viewer", viewer.view, { viewer.apply(file: file, diff: $0) }),
+                ("Commit viewer", commitView, { commitView.apply(file: file, diff: $0, direction: .stage) }),
+            ]
+            for (name, view, show) in viewers {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 300), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = view
+                window.setContentSize(NSSize(width: 640, height: 300))
+                defer { window.close() }
+                let table = try #require(table(in: view))
+                let clip = try #require(table.enclosingScrollView?.contentView)
+                func textField(_ row: Int) throws -> NSTextField {
+                    let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+                    cell.layoutSubtreeIfNeeded()
+                    return try #require((cell.subviews.first as? NSStackView)?.arrangedSubviews.last as? NSTextField)
+                }
+                show(short)
+                window.layoutIfNeeded()
+                #expect(table.frame.width <= clip.bounds.width + 0.5, "\(name): short lines leave nothing to scroll: \(table.frame.width) in \(clip.bounds.width)")
+                for wide in [long, tabbed] {
+                    show(wide)
+                    window.layoutIfNeeded()
+                    let field = try textField(1)
+                    #expect(table.frame.width > clip.bounds.width, "\(name): a long line can be scrolled")
+                    #expect(
+                        field.frame.width >= field.attributedStringValue.size().width,
+                        "\(name): the end of \(wide.id) is reachable: \(field.frame.width) of \(field.attributedStringValue.size().width)")
+                }
+                show(short)
+                window.setContentSize(NSSize(width: 1300, height: 300))
+                window.layoutIfNeeded()
+                #expect(abs(table.frame.width - clip.bounds.width) <= 0.5, "\(name): rows fill a wider window")
+                window.setContentSize(NSSize(width: 560, height: 300))
+                window.layoutIfNeeded()
+                #expect(table.frame.width <= clip.bounds.width + 0.5, "\(name): narrowing leaves nothing to scroll")
+            }
+        }
+
+        @Test("Tabs align to four columns") static func tabsAlignToFourColumns() throws {
+            let character = ("0" as NSString).size(withAttributes: [.font: AppSettingsStore.shared.codeFont]).width
+            let text = "a\tb" + String(repeating: "\t", count: 40) + "end"
+            let line = DiffLine(id: "tab", oldLineNumber: 1, newLineNumber: 1, kind: .context, text: text)
+            let rendered = DiffSyntaxHighlighter.attributedText(for: line, displayText: text, enabled: false, filePath: nil)
+            #expect(abs(rendered.attributedSubstring(from: NSRange(location: 0, length: 2)).size().width - 4 * character) < 0.1, "a tab reaches column four")
+            #expect(abs(rendered.size().width - 167 * character) < 0.5, "every tab stays on the line: \(rendered.size().width / character)")
+
+            let content = RevisionFileContentViewController()
+            _ = content.view
+            content.apply(content: RepositoryFileContent(path: "tab.txt", kind: .text, text: text), revisionLabel: "HEAD")
+            let editor = EditableFileTextView()
+            editor.text = text
+            #expect(editor.textView.font == AppSettingsStore.shared.codeFont, "the editor uses the configured code font")
+            for (name, view) in [("File content", content.textView as NSTextView), ("Editor", editor.textView as NSTextView)] {
+                let layout = try #require(view.layoutManager)
+                let container = try #require(view.textContainer)
+                layout.ensureLayout(for: container)
+                let last = layout.glyphIndexForCharacter(at: (text as NSString).length - 3)
+                #expect(abs(layout.location(forGlyphAt: last).x - container.lineFragmentPadding - 164 * character) < 0.5, "\(name): tabs align to four columns")
+                #expect(layout.lineFragmentRect(forGlyphAt: last, effectiveRange: nil).minY == 0, "\(name): tabs do not wrap the line")
+            }
+        }
+
+        @Test("File content toolbar appears on hover") static func fileContentToolbarOnHover() throws {
+            let store = AppSettingsStore.shared
+            let saved = store.fileViewerPreferences
+            defer { store.updateFileViewerPreferences(saved) }
+            let viewer = RevisionFileContentViewController()
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = viewer.view
+            window.setContentSize(NSSize(width: 640, height: 300))
+            defer { window.close() }
+            let root = try #require(viewer.view as? DiffTrackingView)
+            viewer.apply(content: RepositoryFileContent(path: "note.txt", kind: .text, text: "one\n"), revisionLabel: "HEAD")
+            window.layoutIfNeeded()
+            let scroll = try #require(viewer.textView.enclosingScrollView)
+            #expect(scroll.frame == root.bounds, "the text fills the viewer without a permanent header")
+            let toolbar = try #require(root.subviews.compactMap { $0 as? DiffViewerToolbar }.first)
+            #expect(toolbar.isHidden)
+            root.onPointerPresenceChanged?(true)
+            #expect(!toolbar.isHidden, "the toolbar appears under the pointer")
+            func controls(_ view: NSView) -> [NSButton] {
+                view.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? controls($0) }.filter { !$0.isHidden }
+            }
+            #expect(controls(toolbar).map(\.toolTip) == ["Show nonprinting characters", "Encoding", "Settings"])
+            var reloads = 0
+            viewer.onEncodingChanged = { reloads += 1 }
+            toolbar.onAction?("Encoding:" + RepositoryTextEncoding.utf8.rawValue, .off)
+            #expect(viewer.selectedEncoding == .utf8 && reloads == 1, "choosing an encoding reloads the file")
+            root.onPointerPresenceChanged?(false)
+            #expect(toolbar.isHidden)
+            viewer.apply(content: RepositoryFileContent(path: "a.png", kind: .image, text: ""), revisionLabel: "HEAD")
+            root.onPointerPresenceChanged?(true)
+            #expect(toolbar.isHidden, "images have no text toolbar")
+        }
+
+        @Test("Find scrolls sideways to the match") static func findScrollsSideways() async throws {
+            let file = file("wide.txt")
+            let diff = FileDiff(
+                id: "wide", fileID: file.id,
+                lines: ["start short", String(repeating: "wide\t", count: 300) + "needle " + String(repeating: "wide ", count: 100)].enumerated().map {
+                    DiffLine(id: "l\($0.offset)", oldLineNumber: nil, newLineNumber: $0.offset + 1, kind: .addition, text: $0.element)
+                })
+            func table(in view: NSView) -> FileViewerTableView? {
+                (view as? FileViewerTableView) ?? view.subviews.lazy.compactMap { table(in: $0) }.first
+            }
+            let viewer = DiffContentViewController()
+            let commitView = CommitDiffView()
+            let viewers: [(String, NSView, FileViewerSearchState, () -> Void)] = [
+                ("Diff viewer", viewer.view, viewer.searchState, { viewer.apply(file: file, diff: diff) }),
+                ("Commit viewer", commitView, commitView.searchState, { commitView.apply(file: file, diff: diff, direction: .stage) }),
+            ]
+            for (name, view, search, show) in viewers {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = view
+                window.setContentSize(NSSize(width: 640, height: 300))
+                defer { window.close() }
+                show()
+                window.layoutIfNeeded()
+                let table = try #require(table(in: view))
+                let clip = try #require(table.enclosingScrollView?.contentView)
+                func find(_ query: String) async throws {
+                    search.query = query
+                    #expect(table.onShortcut?(.findNext) == true)
+                    try await RepositoryWorkflowTests.waitUntil("\(name) finds \(query)") {
+                        search.currentMatch.map { (search.text as NSString).substring(with: $0) } == query
+                    }
+                    for _ in 0..<5 { await Task.yield() }
+                }
+                try await find("needle")
+                let cell = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
+                cell.layoutSubtreeIfNeeded()
+                let field = try #require((cell.subviews.first as? NSStackView)?.arrangedSubviews.last as? NSTextField)
+                let text = field.attributedStringValue
+                let start = field.convert(NSPoint.zero, to: table).x
+                    + text.attributedSubstring(from: NSRange(location: 0, length: (text.string as NSString).range(of: "needle").location)).size().width
+                #expect(
+                    clip.bounds.minX <= start && start + 40 <= clip.bounds.maxX, "\(name): match at \(start) is visible in \(clip.bounds)")
+                try await find("start")
+                #expect(clip.bounds.minX == 0, "\(name): a match near the start shows the line start: \(clip.bounds.minX)")
+            }
+        }
+
+        @Test("Unchanged words are dimmed") static func unchangedWordsAreDimmed() throws {
+            let file = file("f.txt")
+            func colored(_ code: Int, _ text: String) -> String { "\u{1b}[7;\(code)m\(text)\u{1b}[m\n" }
+            func patch(plusSplit: Bool) -> Data {
+                let added = plusSplit
+                    ? "\u{1b}[7;32m+\u{1b}[m\u{1b}[7;32mname\tVALUE\tend\u{1b}[m\n" : colored(32, "+name\tVALUE\tend")
+                return Data(("\u{1b}[1mdiff --git a/f.txt b/f.txt\u{1b}[m\n\u{1b}[1m--- a/f.txt\u{1b}[m\n\u{1b}[1m+++ b/f.txt\u{1b}[m\n"
+                    + "\u{1b}[36m@@ -1 +1 @@\u{1b}[m\n" + colored(31, "-name\tvalue\tend") + added).utf8)
+            }
+            for split in [false, true] {
+                let diff = try #require(GitDiffAppearance.parseColoredPatch(patch(plusSplit: split), file: file))
+                let presentations = DiffLinePresentation.build(from: diff.lines).filter { $0.line.isChange }
+                #expect(presentations.count == 2)
+                for presentation in presentations {
+                    #expect(!presentation.line.isMovedLine && presentation.inlineRanges != nil, "\(presentation.line)")
+                    let cell = DiffLineCellView(frame: NSRect(x: 0, y: 0, width: 400, height: 18))
+                    cell.appearance = NSAppearance(named: .darkAqua)
+                    cell.apply(
+                        presentation: presentation, gutterMetrics: .empty, showsNonPrintingCharacters: false, showsSyntaxHighlighting: true,
+                        filePath: "f.txt")
+                    cell.layoutSubtreeIfNeeded()
+                    let field = try #require((cell.subviews.first as? NSStackView)?.arrangedSubviews.last as? NSTextField)
+                    let text = field.attributedStringValue
+                    for name in [NSAppearance.Name.aqua, .darkAqua] {
+                        func distance(_ column: Int) throws -> CGFloat {
+                            let color = try #require(text.attribute(.backgroundColor, at: column, effectiveRange: nil) as? NSColor)
+                            var result: CGFloat = 0
+                            try #require(NSAppearance(named: name)).performAsCurrentDrawingAppearance {
+                                guard let fill = color.usingColorSpace(.sRGB),
+                                    let background = ApplicationColors.color("EditorBackground", fallback: .textBackgroundColor).usingColorSpace(.sRGB)
+                                else { return }
+                                result = [
+                                    fill.redComponent - background.redComponent, fill.greenComponent - background.greenComponent,
+                                    fill.blueComponent - background.blueComponent,
+                                ].map { abs($0) * fill.alphaComponent }.max() ?? 0
+                            }
+                            return result
+                        }
+                        let unchanged = try distance(0), changed = try distance(6)
+                        #expect(
+                            unchanged > 0 && unchanged < changed * 0.7,
+                            "\(name.rawValue) \(presentation.line.kind): unchanged \(unchanged) is fainter than changed \(changed)")
+                    }
+                }
+            }
         }
 
         @Test("Repository previews") static func repositoryPreviews() async throws {

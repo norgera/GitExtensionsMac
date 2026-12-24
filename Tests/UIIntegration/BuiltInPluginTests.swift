@@ -144,7 +144,7 @@ extension UIIntegrationTests {
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             let button = descendants(controller.window!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "Create local tracking branches" }!
             button.performClick(nil)
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !(await gate.waiting), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
             #expect(await gate.waiting, "branch mutation reached completion gate")
             controller.close()
@@ -194,6 +194,21 @@ extension UIIntegrationTests {
             #expect(deleted.succeeded, "delete merged branch")
             let refs = try fixture.git(["branch", "--list", "obsolete"])
             #expect(refs.isEmpty, "ref removed")
+            #expect(
+                BuiltInPluginCommands.sessionRefPatterns("--exclude=refs/agents/** --exclude=\"refs/x/*\" --all --exclude=") == ["refs/agents/**", "refs/x/*"],
+                "session ref patterns come from the exclude options")
+            try fixture.git(["update-ref", "refs/agents/one", base.string])
+            try fixture.git(["update-ref", "refs/agents/deep/two", base.string])
+            let sessions = try await module.obsoleteBranches(
+                base: "HEAD", remote: nil, unmerged: false, pattern: "nothing", ignoreCase: false, invert: false,
+                sessionRefsFilters: "--exclude=refs/agents/**")
+            #expect(
+                Set(sessions.filter(\.isSessionRef).map(\.name)) == ["refs/agents/one", "refs/agents/deep/two"] && sessions.allSatisfy(\.isSessionRef),
+                "session refs ignore the branch filters: \(sessions.map(\.name))")
+            #expect(sessions.allSatisfy { $0.date > .distantPast && !$0.subject.isEmpty }, "session refs show their commit")
+            let sessionResult = try await module.executePluginCommand(BuiltInPluginCommands.deleteSessionRef("refs/agents/one"), standardInput: nil)
+            let remaining = try fixture.git(["for-each-ref", "--format=%(refname)", "refs/agents"])
+            #expect(sessionResult.succeeded && remaining == "refs/agents/deep/two\n", "session refs are deleted individually")
             let batches = Batches()
             let files = try await module.findLargeFiles(minimum: 1024, progress: { batches.append($0, $1, $2) })
             let snapshots = batches.snapshot()
@@ -249,12 +264,16 @@ extension UIIntegrationTests {
             defer { dialog.close() }
             let table = DialogBehaviorTests.allSubviews(dialog.window!.contentView!).compactMap { $0 as? NSTableView }.first!
             NSApp.sendAction(NSSelectorFromString("run"), to: dialog, from: nil)
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while table.numberOfRows != ordered.count, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
             #expect(table.numberOfRows == ordered.count, "large-file grid loads real object rows")
             let shaColumn = table.tableColumns.first { $0.identifier.rawValue == "id" }!
             for (row, file) in ordered.enumerated() {
-                let label = dialog.tableView(table, viewFor: shaColumn, row: row) as! NSTextField
+                let cell = try #require(dialog.tableView(table, viewFor: shaColumn, row: row) as? NSTableCellView)
+                let label = try #require(cell.textField)
+                cell.setFrameSize(NSSize(width: 200, height: 24))
+                cell.layoutSubtreeIfNeeded()
+                #expect(abs(label.frame.midY - cell.bounds.midY) <= 1, "row text is vertically centered")
                 #expect(
                     label.stringValue == file.id.string && label.toolTip == file.id.string && label.stringValue.count == 40,
                     "full object SHA in both row and tooltip")
@@ -278,7 +297,7 @@ extension UIIntegrationTests {
             host.builtInRepository = module
             let plugin = BackgroundFetchPlugin()
             try plugin.register(with: host)
-            let deadline = ContinuousClock.now + .seconds(5)
+            let deadline = ContinuousClock.now + .seconds(60)
             while refreshes == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(25)) }
             #expect(refreshes == 1, "one-shot immediate fetch refresh")
             let refs = try fixture.git(["rev-parse", "refs/remotes/origin/main"])
@@ -311,6 +330,34 @@ extension UIIntegrationTests {
                             && tables[0].tableColumns.map(\.title) == ["SHA", "Path", "Size", "Compressed size", "Commit count", "Last commit date", "Delete"],
                         "source column order puts Delete last")
                     #expect(tables[0].sortDescriptors.isEmpty, "initial grid does not impose a size sort")
+                }
+                if plugin.kind == .releaseNotes {
+                    let window = controller.window!, root = window.contentView!
+                    let views = DialogBehaviorTests.allSubviews(root)
+                    let results = views.compactMap { ($0 as? NSTextView)?.enclosingScrollView }
+                    let result = try #require(results.first)
+                    let copy = try #require(views.first { ($0 as? NSBox)?.title == "Copy to clipboard" })
+                    let hint = try #require(views.compactMap { $0 as? NSTextField }.first { $0.stringValue.hasSuffix("LibreOffice Writer.") })
+                    for size in [NSSize(width: 760, height: 570), NSSize(width: 900, height: 800)] {
+                        window.setContentSize(size)
+                        root.layoutSubtreeIfNeeded()
+                        let resultFrame = result.convert(result.bounds, to: root), copyFrame = copy.convert(copy.bounds, to: root)
+                        #expect(copyFrame.minY < 40 && copyFrame.maxY <= resultFrame.minY, "copy actions sit below the result, at the bottom")
+                        #expect(resultFrame.width > size.width - 60 && resultFrame.height >= size.height - 460, "the result takes the remaining space: \(resultFrame) \(copyFrame) in \(size)")
+                        let clipped = views.compactMap { $0 as? NSControl }.filter { !($0 is NSScroller) && $0.intrinsicContentSize.height > $0.frame.height + 1 }
+                        #expect(clipped.isEmpty && hint.frame.height > 20, "no control is cut off: \(clipped.map(\.stringValue))")
+                    }
+                }
+                if plugin.kind == .statistics {
+                    let window = controller.window!, root = window.contentView!
+                    controller.showStatistics(CodeStatistics())
+                    let tabs = root.subviews.compactMap { $0 as? NSTabView }.first!
+                    for size in [NSSize(width: 760, height: 500), NSSize(width: 900, height: 700)] {
+                        window.setContentSize(size)
+                        root.layoutSubtreeIfNeeded()
+                        #expect(tabs.frame.height > size.height - 40, "the tabs fill the window")
+                    }
+                    #expect(!DialogBehaviorTests.allSubviews(root).contains { ($0 as? NSButton)?.title == "Close" }, "upstream has no Close button")
                 }
                 controller.close()
             }

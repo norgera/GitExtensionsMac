@@ -89,7 +89,6 @@ struct AppPreferences: Codable, Equatable, Sendable {
     var renderGraphWithDiagonals = true
     var diffContextLines = 3
     var ignoreWhitespace = false
-    var defaultSignOff = false
     var defaultAllowEmpty = false
     var autoStashDuringRebase = false
     var gitExecutablePath = "/usr/bin/git"
@@ -116,7 +115,7 @@ struct AppPreferences: Codable, Equatable, Sendable {
 
     init() {}
     private enum CodingKeys: String, CodingKey {
-        case reopenLastRepository, maximumRecentRepositories, theme, mergeCommonParentLanes, straightenGraphDiagonals, renderGraphWithDiagonals, diffContextLines, ignoreWhitespace, defaultSignOff, defaultAllowEmpty, autoStashDuringRebase, gitExecutablePath, editorPath, shellPath, externalDiffToolPath, externalMergeToolPath, signingKey, openSubmoduleDiffInSeparateWindow, automaticContinuousScroll, automaticContinuousScrollDelay, outputHistoryDepth, showOutputHistoryAsTab, outputHistoryPanelVisible
+        case reopenLastRepository, maximumRecentRepositories, theme, mergeCommonParentLanes, straightenGraphDiagonals, renderGraphWithDiagonals, diffContextLines, ignoreWhitespace, defaultAllowEmpty, autoStashDuringRebase, gitExecutablePath, editorPath, shellPath, externalDiffToolPath, externalMergeToolPath, signingKey, openSubmoduleDiffInSeparateWindow, automaticContinuousScroll, automaticContinuousScrollDelay, outputHistoryDepth, showOutputHistoryAsTab, outputHistoryPanelVisible
         case showConsoleTab, provideAutocompletion, showErrorsWhenStagingFiles, dontShowHelpImages, truncatePathMethod, composeCommitMessages, sshPath, defaultShell
     }
 
@@ -132,7 +131,6 @@ struct AppPreferences: Codable, Equatable, Sendable {
         renderGraphWithDiagonals = value(.renderGraphWithDiagonals, defaults.renderGraphWithDiagonals)
         diffContextLines = value(.diffContextLines, defaults.diffContextLines)
         ignoreWhitespace = value(.ignoreWhitespace, defaults.ignoreWhitespace)
-        defaultSignOff = value(.defaultSignOff, defaults.defaultSignOff)
         defaultAllowEmpty = value(.defaultAllowEmpty, defaults.defaultAllowEmpty)
         autoStashDuringRebase = value(.autoStashDuringRebase, defaults.autoStashDuringRebase)
         gitExecutablePath = value(.gitExecutablePath, defaults.gitExecutablePath)
@@ -218,7 +216,6 @@ struct PullPreferences: Codable, Equatable, Sendable {
     var helpExpanded = true
     var closeProcessOnSuccess = false
     var confirmFetchAndPruneAll = true
-    var updateSubmodulesAfterPull: Bool? = nil
 }
 
 struct RepositoryCreationPreferences: Codable, Equatable, Sendable {
@@ -284,6 +281,7 @@ struct RevisionGridPreferences: Codable, Equatable, Sendable {
     var maxStashesWithUntrackedFiles = 10
     var showGitNotes = false
     var showSessionRefs = false
+    var sessionRefsFilters = RevisionReadOptions.defaultSessionRefsFilters
     var showOnlyFirstParent = false
     var hideMergeCommits = false
     var showSimplifyByDecoration = false
@@ -325,6 +323,7 @@ struct RevisionGridPreferences: Codable, Equatable, Sendable {
         maxStashesWithUntrackedFiles = try value(.maxStashesWithUntrackedFiles, fallback.maxStashesWithUntrackedFiles)
         showGitNotes = try value(.showGitNotes, fallback.showGitNotes)
         showSessionRefs = try value(.showSessionRefs, fallback.showSessionRefs)
+        sessionRefsFilters = try value(.sessionRefsFilters, fallback.sessionRefsFilters)
         showOnlyFirstParent = try value(.showOnlyFirstParent, fallback.showOnlyFirstParent)
         hideMergeCommits = try value(.hideMergeCommits, fallback.hideMergeCommits)
         showSimplifyByDecoration = try value(.showSimplifyByDecoration, fallback.showSimplifyByDecoration)
@@ -528,7 +527,6 @@ struct BrowserLayoutPreferences: Codable, Equatable, Sendable {
 
 struct RemoteManagementPreferences: Codable, Equatable, Sendable {
     var recentURLs: [String] = []
-    var showAdvancedOptions = false
     var windowWidth = 950.0
     var windowHeight = 470.0
 }
@@ -539,7 +537,6 @@ struct MergePreferences: Codable, Equatable, Sendable {
     var addLogMessages = false
     var logMessagesCount = 20
     var helpExpanded = true
-    var closeProcessOnSuccess = false
 }
 
 enum CheckoutLocalChangesPreference: String, Codable, CaseIterable, Sendable {
@@ -693,7 +690,6 @@ struct FileStatusListPreferences: Codable, Equatable, Sendable {
     var isTreeMode = true
     var usesDenseTree = false
     var showsGroupNodesInFlatList = false
-    var showsUntrackedFiles = true
 
     var showDiffForAllParents = true
 
@@ -711,14 +707,12 @@ struct FileStatusListPreferences: Codable, Equatable, Sendable {
         grouping: FileStatusGrouping = .path,
         isTreeMode: Bool = true,
         usesDenseTree: Bool = false,
-        showsGroupNodesInFlatList: Bool = false,
-        showsUntrackedFiles: Bool = true
+        showsGroupNodesInFlatList: Bool = false
     ) {
         self.grouping = grouping
         self.isTreeMode = isTreeMode
         self.usesDenseTree = usesDenseTree
         self.showsGroupNodesInFlatList = showsGroupNodesInFlatList
-        self.showsUntrackedFiles = showsUntrackedFiles
     }
 
     var grepOptions: GitGrepOptions {
@@ -726,7 +720,7 @@ struct FileStatusListPreferences: Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case grouping, isTreeMode, usesDenseTree, showsGroupNodesInFlatList, showsUntrackedFiles, showDiffForAllParents,
+        case grouping, isTreeMode, usesDenseTree, showsGroupNodesInFlatList, showDiffForAllParents,
              showFindInCommitFilesGitGrep, findInFilesGitGrepTypeIndex, gitGrepUserArguments, gitGrepIgnoreCase,
              gitGrepMatchWholeWord, hiddenToolbarItems
     }
@@ -739,7 +733,6 @@ struct FileStatusListPreferences: Codable, Equatable, Sendable {
         isTreeMode = value(.isTreeMode, defaults.isTreeMode)
         usesDenseTree = value(.usesDenseTree, defaults.usesDenseTree)
         showsGroupNodesInFlatList = value(.showsGroupNodesInFlatList, defaults.showsGroupNodesInFlatList)
-        showsUntrackedFiles = value(.showsUntrackedFiles, defaults.showsUntrackedFiles)
         showDiffForAllParents = value(.showDiffForAllParents, defaults.showDiffForAllParents)
         showFindInCommitFilesGitGrep = value(.showFindInCommitFilesGitGrep, defaults.showFindInCommitFilesGitGrep)
         findInFilesGitGrepTypeIndex = value(.findInFilesGitGrepTypeIndex, defaults.findInFilesGitGrepTypeIndex)
@@ -765,12 +758,15 @@ struct FileViewerPreferences: Codable, Equatable, Sendable {
     var verticalRulerPosition = 0
     var omitUninterestingDiff = false
     var showAvailableDiffTools = true
+    var maxDiffFileSizeMegabytes = FilePreviewLimit.defaultMegabytes {
+        didSet { maxDiffFileSizeMegabytes = FilePreviewLimit.clamped(maxDiffFileSizeMegabytes) }
+    }
 
     init() {}
     private enum CodingKeys: String, CodingKey {
         case usesHistogram, whitespace, contextLines, showsEntireFile, treatsAllFilesAsText
         case showsNonPrintingCharacters, showsSyntaxHighlighting, textEncoding, diffAppearance, useGitColoring, reverseGitColoring
-        case verticalRulerPosition, omitUninterestingDiff, showAvailableDiffTools
+        case verticalRulerPosition, omitUninterestingDiff, showAvailableDiffTools, maxDiffFileSizeMegabytes
     }
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -788,6 +784,8 @@ struct FileViewerPreferences: Codable, Equatable, Sendable {
         verticalRulerPosition = min(1000, max(0, try values.decodeIfPresent(Int.self, forKey: .verticalRulerPosition) ?? 0))
         omitUninterestingDiff = try values.decodeIfPresent(Bool.self, forKey: .omitUninterestingDiff) ?? false
         showAvailableDiffTools = try values.decodeIfPresent(Bool.self, forKey: .showAvailableDiffTools) ?? true
+        maxDiffFileSizeMegabytes = FilePreviewLimit.clamped(
+            try values.decodeIfPresent(Int.self, forKey: .maxDiffFileSizeMegabytes) ?? FilePreviewLimit.defaultMegabytes)
     }
 
     func availableDiffTools(_ loaded: [String]) -> [String] {
@@ -834,23 +832,20 @@ struct FileViewerRememberPreferences: Codable, Equatable, Sendable {
 
 enum CommitMessageValidationIssue: Equatable, Sendable {
     case subjectTooLong(actual: Int, maximum: Int)
-    case lineTooLong(line: Int, actual: Int, maximum: Int)
+    case lineTooLong(String)
     case secondLineMustBeEmpty
     case regularExpressionMismatch(String)
-    case invalidRegularExpression(String)
 
     var localizedDescription: String {
         switch self {
-        case .subjectTooLong(let actual, let maximum):
-            "The first line contains \(actual) characters; the configured maximum is \(maximum)."
-        case .lineTooLong(let line, let actual, let maximum):
-            "Line \(line) contains \(actual) characters; the configured maximum is \(maximum)."
+        case .subjectTooLong:
+            "First line of commit message contains too many characters.\nDo you want to continue?"
+        case .lineTooLong(let line):
+            "The following line of commit message contains too many characters:\n\n\(line)\n\nDo you want to continue?"
         case .secondLineMustBeEmpty:
-            "The second line of the commit message must be empty."
-        case .regularExpressionMismatch(let expression):
-            "The commit message does not match the configured regular expression: \(expression)"
-        case .invalidRegularExpression(let expression):
-            "The configured commit-message regular expression is invalid: \(expression)"
+            "Second line of commit message is not empty.\nDo you want to continue?"
+        case .regularExpressionMismatch:
+            "Commit message does not match RegEx.\nDo you want to continue?"
         }
     }
 }
@@ -870,8 +865,8 @@ enum CommitMessageValidator {
             result.append(.subjectTooLong(actual: subject.count, maximum: preferences.maximumSubjectLength))
         }
         if preferences.maximumLineLength > 0 {
-            for (offset, line) in lines.enumerated() where line.count > preferences.maximumLineLength {
-                result.append(.lineTooLong(line: offset + 1, actual: line.count, maximum: preferences.maximumLineLength))
+            for line in lines where line.count > preferences.maximumLineLength {
+                result.append(.lineTooLong(line))
             }
         }
         if preferences.requireEmptySecondLine, lines.count > 2, !lines[1].isEmpty {
@@ -1004,6 +999,7 @@ final class AppSettingsStore {
         static let browserLayoutPreferences = "GitExtensionsMac.browserLayoutPreferences.v1"
         static let mergePreferences = "GitExtensionsMac.mergePreferences.v1"
         static let unsetDetailedSettings = "GitExtensionsMac.detailedSettings.unset.v1"
+        static let aiDiffPrompts = "GitExtensionsMac.detailedSettings.aiDiffPrompts.v1"
         static let checkoutBranchPreferences = "GitExtensionsMac.checkoutBranchPreferences.v1"
         static let confirmationPreferences = "GitExtensionsMac.confirmationPreferences.v1"
         static let legacyDontConfirmSwitchWorktree = "GitExtensionsMac.DontConfirmSwitchWorktree"
@@ -1023,8 +1019,15 @@ final class AppSettingsStore {
         set { defaults.set(newValue.sorted(), forKey: Key.unsetDetailedSettings) }
     }
 
+    var aiDiffPrompts: [String: String] { defaults.dictionary(forKey: Key.aiDiffPrompts) as? [String: String] ?? [:] }
+
     func saveDetailedSetting(_ key: String, value: String?) {
         switch key {
+        case DistributedSettings.aiDiffPrefix, DistributedSettings.aiDiffSuffix:
+            var prompts = aiDiffPrompts
+            prompts[key] = value
+            defaults.set(prompts, forKey: Key.aiDiffPrompts)
+            return
         case DistributedSettings.remoteBranches:
             var preferences = pushPreferences
             preferences.loadRemoteBranchesDirectly = value?.lowercased() == "true"
@@ -1136,7 +1139,9 @@ final class AppSettingsStore {
     private(set) var processDialogPreferences: ProcessDialogPreferences
     private(set) var fileStatusListPreferences: FileStatusListPreferences
     private(set) var blamePreferences: BlamePreferences
-    private(set) var fileViewerPreferences: FileViewerPreferences
+    private(set) var fileViewerPreferences: FileViewerPreferences {
+        didSet { FilePreviewLimit.megabytes = fileViewerPreferences.maxDiffFileSizeMegabytes }
+    }
     private(set) var fileViewerDefaults: FileViewerPreferences
     private(set) var fileViewerRemember: FileViewerRememberPreferences
     private(set) var rebasePreferences: RebasePreferences
@@ -1219,6 +1224,7 @@ final class AppSettingsStore {
             .flatMap { try? decoder.decode(BrowseDisplayPreferences.self, from: $0) }
             ?? BrowseDisplayPreferences()
         fileViewerDefaults = fileViewerPreferences
+        FilePreviewLimit.megabytes = fileViewerPreferences.maxDiffFileSizeMegabytes
         fileViewerRemember = defaults.data(forKey: Key.fileViewerRemember)
             .flatMap { try? decoder.decode(FileViewerRememberPreferences.self, from: $0) }
             ?? FileViewerRememberPreferences()
@@ -1397,6 +1403,17 @@ final class AppSettingsStore {
     }
 
     var codeFont: NSFont { fontPreferences.font(.code, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular)) }
+    var codeParagraphStyle: NSParagraphStyle { codeParagraphStyle(lineBreakMode: .byWordWrapping) }
+    var codeTextAttributes: [NSAttributedString.Key: Any] {
+        [.font: codeFont, .paragraphStyle: codeParagraphStyle(lineBreakMode: .byClipping)]
+    }
+    private func codeParagraphStyle(lineBreakMode: NSLineBreakMode) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.tabStops = []
+        style.defaultTabInterval = 4 * ("0" as NSString).size(withAttributes: [.font: codeFont]).width
+        style.lineBreakMode = lineBreakMode
+        return style
+    }
     var diffGutterFont: NSFont { fontPreferences.font(.code, fallback: .monospacedDigitSystemFont(ofSize: 10, weight: .regular)) }
     var diffLineHeight: CGFloat {
         guard fontPreferences.fonts[.code] != nil else { return BrowserMetrics.diffRowHeight }

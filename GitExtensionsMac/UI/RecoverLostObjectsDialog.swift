@@ -20,6 +20,7 @@ final class RecoverLostObjectsWindowController: NSWindowController, NSWindowDele
         static let selectToRestore = "Select objects to restore."
         static let selectToRestoreCaption = "Restore lost objects"
         static let seemingly = "seemingly"
+        static let unreadable = "Object could not be read. It may be corrupted or no longer available."
         static func tagsCreated(_ count: Int) -> String { "\(count) Tags created.\n\nDo not forget to delete these tags when finished." }
     }
 
@@ -290,7 +291,7 @@ final class RecoverLostObjectsWindowController: NSWindowController, NSWindowDele
         Task { @MainActor [weak self] in
             guard let self else { return }
             for blob in blobs {
-                guard let data = try? await source.showObject(blob.objectID) else { continue }
+                let data = await content(of: blob.objectID)
                 let suffix = " (\(Strings.seemingly): \(LostObjectsCommands.guessFileType(data)))"
                 for index in lostObjects.indices where lostObjects[index].objectID == blob.objectID { lostObjects[index].rawType += suffix }
                 for index in displayed.indices where displayed[index].objectID == blob.objectID { displayed[index].rawType += suffix }
@@ -344,11 +345,16 @@ final class RecoverLostObjectsWindowController: NSWindowController, NSWindowDele
 
     private static let patchFile = ChangedFile(id: "commit.patch", path: "commit.patch", oldPath: nil, changeType: .modified, additions: 0, deletions: 0)
 
+    private func content(of id: ObjectID) async -> Data {
+        do { return try await source.showObject(id) }
+        catch { return Data("\(Strings.unreadable)\n\n\(error.localizedDescription)".utf8) }
+    }
+
     func previewCurrentItem() async {
         defaultFileName = nil
         guard let item = currentItem, item.objectID != previewedID else { return }
         previewedID = item.objectID
-        let data = (try? await source.showObject(item.objectID)) ?? Data()
+        let data = await content(of: item.objectID)
         guard currentItem?.objectID == item.objectID else { return }
         switch item.objectType {
         case .commit, .tag:
@@ -397,7 +403,7 @@ final class RecoverLostObjectsWindowController: NSWindowController, NSWindowDele
         case "parent": text = object.parent?.string ?? String(repeating: "0", count: object.objectID.string.count)
         default: text = ""
         }
-        let field = NSTextField(labelWithString: text)
+        let field = TableLabel(labelWithString: text)
         field.lineBreakMode = .byTruncatingTail
         field.toolTip = text
         return field
@@ -489,7 +495,9 @@ final class RecoverLostObjectsWindowController: NSWindowController, NSWindowDele
     func viewCurrentItem() {
         guard let item = currentItem else { return }
         Task { @MainActor [weak self] in
-            guard let self, let data = try? await source.showObject(item.objectID), !data.isEmpty else { return }
+            guard let self else { return }
+            let data = await content(of: item.objectID)
+            guard !data.isEmpty else { return }
             let text = String(decoding: data, as: UTF8.self)
             let filename = item.objectType == .commit || item.objectType == .tag ? "commit.patch"
                 : item.objectType == .blob ? LostObjectsCommands.guessFileName(data, id: item.objectID) : "file.txt"

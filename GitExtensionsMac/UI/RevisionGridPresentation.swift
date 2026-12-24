@@ -148,11 +148,11 @@ enum RevisionGridPresentation {
     private static func rank(_ reference: RevisionReference) -> Int {
         if reference.isSelectedHeadMergeSource { return 2 }
         return switch reference.kind {
-        case .bisectGood, .bisectBad: 0
+        case .bisectGood, .bisectBad, .bisect: 0
         case .currentBranch, .head: 1
         case .localBranch: 3
         case .remoteBranch: 4
-        case .tag, .stash: 5
+        case .tag, .stash, .other: 5
         }
     }
 

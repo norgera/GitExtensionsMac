@@ -62,7 +62,7 @@ enum RevisionGridMenuModel {
                 .init(id: "revision.view.artificial", title: "Show artificial commits", checked: preferences.showArtificialCommits),
                 .init(id: "revision.view.stashes", title: "Show stashes", checked: preferences.showStashes),
                 .init(id: "revision.view.gitNotes", title: "Show git notes", checked: preferences.showGitNotes),
-                .init(id: "revision.view.sessionRefs", title: "Show session checkpoints", checked: preferences.showSessionRefs),
+                .init(id: "revision.view.sessionRefs", title: "Show agentic sessions", checked: preferences.showSessionRefs),
                 .separator,
                 .header("Grid labels"),
                 .init(id: "revision.view.remoteBranches", title: "Show remote branches", checked: preferences.showRemoteBranches),
@@ -121,7 +121,7 @@ enum RevisionGridMenuModel {
                 item.representedObject = command.id
                 item.isEnabled = command.enabled
                 item.state = command.checked == true ? .on : .off
-                if let image = images[command.id] { item.image = AppKitFactory.resourceImage(image) }
+                if let image = images[command.id] { AppKitFactory.setMenuImage(image, for: item) }
                 if let chord = ApplicationHotkeys.shared.chord(for: command.id), let equivalent = chord.key.first {
                     item.keyEquivalent = String(equivalent)
                     item.keyEquivalentModifierMask = NSEvent.ModifierFlags(rawValue: chord.modifiers)

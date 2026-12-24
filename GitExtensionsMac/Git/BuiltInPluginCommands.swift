@@ -7,6 +7,7 @@ package struct ObsoleteBranch: Identifiable, Sendable {
     package let date: Date
     package let author: String
     package let subject: String
+    package var isSessionRef = false
 }
 
 package struct LargeGitFile: Identifiable, Sendable {
@@ -93,6 +94,19 @@ package enum CodeLineCounter {
 }
 
 package enum BuiltInPluginCommands {
+    package static func sessionRefPatterns(_ filters: String) -> [String] {
+        let option = "--exclude="
+        return filters.split(separator: " ").compactMap { filter in
+            guard filter.hasPrefix(option) else { return nil }
+            let pattern = filter.dropFirst(option.count).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+            return pattern.isEmpty ? nil : pattern
+        }
+    }
+
+    package static func deleteSessionRef(_ name: String) -> GitCommand {
+        GitCommand(arguments: ["update-ref", "-d", name], accessesRemote: false, changesRepositoryState: true)
+    }
+
     package static let releaseArguments = "--pretty=\"format:%h@%s%b\" --abbrev-commit {0}..{1}"
 
     package static func backgroundFetch(_ value: String, submodules: Bool = false) -> GitCommand {
@@ -185,7 +199,7 @@ package enum BuiltInPluginCommands {
 
 package protocol RepositoryBuiltInPluginDataSource: RepositoryPluginDataSource {
     func createTrackingBranches(remote: String) async throws -> (references: Int, created: Int)
-    func obsoleteBranches(base: String, remote: String?, unmerged: Bool, pattern: String?, ignoreCase: Bool, invert: Bool) async throws -> [ObsoleteBranch]
+    func obsoleteBranches(base: String, remote: String?, unmerged: Bool, pattern: String?, ignoreCase: Bool, invert: Bool, sessionRefsFilters: String?) async throws -> [ObsoleteBranch]
     func findLargeFiles(minimum: Int64, progress: @escaping @Sendable (Int, Int, [LargeGitFile]) -> Void) async throws -> [LargeGitFile]
     func removeLargeFiles(_ paths: [String]) async throws -> BuiltInMutationOutcome
     func gourceAuthors() async throws -> [(String, String)]
@@ -228,7 +242,7 @@ extension GitRepositoryModule: RepositoryBuiltInPluginDataSource {
         }
     }
 
-    package func obsoleteBranches(base: String, remote: String?, unmerged: Bool, pattern: String?, ignoreCase: Bool, invert: Bool) async throws -> [ObsoleteBranch] {
+    package func obsoleteBranches(base: String, remote: String?, unmerged: Bool, pattern: String?, ignoreCase: Bool, invert: Bool, sessionRefsFilters: String? = nil) async throws -> [ObsoleteBranch] {
         var arguments = ["branch", "--list"]
         if remote != nil { arguments.append("-r") }
         if !unmerged { arguments += ["--merged", base] }
@@ -237,12 +251,16 @@ extension GitRepositoryModule: RepositoryBuiltInPluginDataSource {
             base: base, remote: remote, pattern: pattern, ignoreCase: ignoreCase, invert: invert)
         let formatter = DateFormatter(); formatter.locale = Locale(identifier: "en_US_POSIX"); formatter.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
         var branches: [ObsoleteBranch] = []
-        for name in candidates {
-            let fields = try await builtInRead(["log", "--pretty=format:%ci\n%an\n%s", "--max-count=1", name, "--"]).components(separatedBy: "\n")
-            if fields.count >= 3 {
-                branches.append(ObsoleteBranch(name: name, date: formatter.date(from: fields[0]) ?? .distantPast,
-                    author: fields[1], subject: fields[2]))
-            }
+        let patterns = sessionRefsFilters.map(BuiltInPluginCommands.sessionRefPatterns) ?? []
+        let sessionRefs = patterns.isEmpty ? [] : try await builtInRead(["for-each-ref", "--format=%(refname)"] + patterns)
+            .split(separator: "\n").map(String.init)
+        for (name, isSessionRef) in candidates.map({ ($0, false) }) + sessionRefs.map({ ($0, true) }) {
+            try Task.checkCancellation()
+            let log = GitCommand(arguments: ["log", "--pretty=format:%ci\n%an\n%s", "--max-count=1", name, "--"], accessesRemote: false, changesRepositoryState: false)
+            let result = try await executePluginCommand(log, standardInput: nil)
+            let fields = result.standardOutputString.components(separatedBy: "\n")
+            branches.append(ObsoleteBranch(name: name, date: result.succeeded ? formatter.date(from: fields[0]) ?? .distantPast : .distantPast,
+                author: fields.count > 1 ? fields[1] : "", subject: fields.count > 2 ? fields[2] : "", isSessionRef: isSessionRef))
         }
         return branches
     }

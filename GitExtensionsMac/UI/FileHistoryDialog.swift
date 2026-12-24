@@ -17,6 +17,7 @@ final class FileHistoryWindowController: NSWindowController, NSWindowDelegate {
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 748, height: 444))
         window.minSize = NSSize(width: 299, height: 198)
+        if !window.setFrameUsingName("GitExtensionsMac.FileHistory") { OwnedModalWindow.center(window, over: OwnedModalWindow.defaultOwner) }
         window.setFrameAutosaveName("GitExtensionsMac.FileHistory")
         window.isReleasedWhenClosed = false
         super.init(window: window)
@@ -24,7 +25,7 @@ final class FileHistoryWindowController: NSWindowController, NSWindowDelegate {
         window.difftool = { [weak controller] in controller?.openDiffTool($0) ?? false }
     }
     required init?(coder: NSCoder) { nil }
-    func windowWillClose(_ notification: Notification) { controller.cancel(); onClose?() }
+    func windowWillClose(_ notification: Notification) { controller.saveSplitters(); controller.cancel(); onClose?() }
 }
 
 private final class FileHistoryWindow: NSWindow {
@@ -117,7 +118,9 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
     private var commandTab: NSTabViewItem!
     private var diffTab: NSTabViewItem!
     private var viewTab: NSTabViewItem!
+    static let blameSplitterPrefix = "FormFileHistory.Blame"
     private var blameTab: NSTabViewItem!
+    private var blameSplit: RetainingSplitViewController!
     private var reportTab: NSTabViewItem!
     var selectedTab: String { tabs.tabViewItems.indices.contains(tabs.selectedTabViewItemIndex) ? tabs.tabViewItems[tabs.selectedTabViewItemIndex].identifier as? String ?? "" : "" }
 
@@ -223,7 +226,7 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
                 self?.blameInfo.apply(commit: commit, children: [])
             }
         }
-        func pane(_ first: NSViewController, _ second: NSViewController) -> NSViewController {
+        func pane(_ first: NSViewController, _ second: NSViewController) -> RetainingSplitViewController {
             let split = RetainingSplitViewController(resizeBehavior: .fixedLeadingPane)
             split.splitView.isVertical = false
 
@@ -241,7 +244,9 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
         commandTab = tab("commit", "Commit", pane(info, commitDiff))
         diffTab = tab("diff", "Diff", diff)
         viewTab = tab("view", "View", fileView)
-        blameTab = tab("blame", "Blame", pane(blameInfo, blame))
+        blameSplit = pane(blameInfo, blame)
+        blame.restoreSplitters(Self.blameSplitterPrefix, infoSplit: blameSplit)
+        blameTab = tab("blame", "Blame", blameSplit)
         reportTab = tab("build", "Build Report", report)
         tabs.tabStyle = .unspecified
         tabs.tabView.tabViewType = .topTabsBezelBorder
@@ -271,6 +276,8 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
         if preferences.loadFileHistoryOnShow || (startsWithBlame && preferences.loadBlameOnShow) { reload() }
         else { grid.view.isHidden = true }
     }
+
+    func saveSplitters() { blame.saveSplitters(Self.blameSplitterPrefix, infoSplit: blameSplit) }
 
     func cancel() {
         generation += 1; viewGeneration += 1

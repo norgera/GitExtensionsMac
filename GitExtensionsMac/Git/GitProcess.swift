@@ -157,6 +157,9 @@ package extension GitCommandRunning {
         standardInput: Data? = nil,
         environment: [String: String] = [:]
     ) async throws -> GitCommandResult {
+        if command.changesRepositoryState, let output = ProcessOutputHistory.presentedOutput.wrappedValue {
+            return try await runStreaming(command, in: directory, standardInput: standardInput, environment: environment, output: output)
+        }
         let logID = CommandLog.shared.start(command, directory: directory,
             recordsOutput: ProcessOutputHistory.recordsOutput && command.changesRepositoryState, environment: environment)
         do {
@@ -566,35 +569,47 @@ private final class GitProcessExecution: @unchecked Sendable {
     }
 
     private static func terminateProcessTree(_ process: Process) {
-        let processID = process.processIdentifier
-        for child in descendantProcessIDs(of: processID).reversed() {
-            _ = Darwin.kill(child, SIGTERM)
+        let root = process.processIdentifier
+        guard process.isRunning else { return }
+        let ownsGroup = getpgid(root) == root
+        var signalled = Set<pid_t>()
+        let members = descendantProcessIDs(of: root).reversed() + (ownsGroup ? processIDs("proc_listpgrppids", root) : []) + [root]
+        for member in members where signalled.insert(member).inserted { _ = Darwin.kill(member, SIGTERM) }
+        guard ownsGroup else { return }
+        DispatchQueue.global(qos: .userInitiated).async { [signalled] in
+            var signalled = signalled
+            for _ in 0..<400 {
+                let late = processIDs("proc_listpgrppids", root)
+                if late.isEmpty { return }
+                for member in late where signalled.insert(member).inserted { _ = Darwin.kill(member, SIGTERM) }
+                usleep(5_000)
+            }
         }
-        if process.isRunning { process.terminate() }
     }
 
     private static func descendantProcessIDs(of root: pid_t) -> [pid_t] {
-        typealias ListChildren = @convention(c) (pid_t, UnsafeMutableRawPointer?, Int32) -> Int32
-        guard let library = dlopen("/usr/lib/libproc.dylib", RTLD_LAZY),
-              let symbol = dlsym(library, "proc_listchildpids")
-        else { return [] }
-        defer { dlclose(library) }
-        let listChildren = unsafeBitCast(symbol, to: ListChildren.self)
         var descendants: [pid_t] = []
         var pending = [root]
         var visited = Set<pid_t>([root])
         while let parent = pending.popLast() {
-            var children = [pid_t](repeating: 0, count: 256)
-            let returned = children.withUnsafeMutableBytes {
-                listChildren(parent, $0.baseAddress, Int32($0.count))
-            }
-            guard returned > 0 else { continue }
-            for child in children.prefix(min(Int(returned), children.count)) where child > 0 && visited.insert(child).inserted {
+            for child in processIDs("proc_listchildpids", parent) where visited.insert(child).inserted {
                 descendants.append(child)
                 pending.append(child)
             }
         }
         return descendants
+    }
+
+    private static func processIDs(_ listing: String, _ id: pid_t) -> [pid_t] {
+        typealias ListProcesses = @convention(c) (pid_t, UnsafeMutableRawPointer?, Int32) -> Int32
+        guard let library = dlopen("/usr/lib/libproc.dylib", RTLD_LAZY) else { return [] }
+        defer { dlclose(library) }
+        guard let symbol = dlsym(library, listing) else { return [] }
+        let list = unsafeBitCast(symbol, to: ListProcesses.self)
+        var ids = [pid_t](repeating: 0, count: 4096)
+        let returned = ids.withUnsafeMutableBytes { list(id, $0.baseAddress, Int32($0.count)) }
+        guard returned > 0 else { return [] }
+        return ids.prefix(min(Int(returned), ids.count)).filter { $0 > 0 }
     }
 
     private static func read(

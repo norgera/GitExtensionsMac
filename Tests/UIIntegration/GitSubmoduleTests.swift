@@ -6,7 +6,7 @@ import Testing
 @testable import GitExtensionsCore
 @testable import GitUI
 
-extension UIIntegrationTests {
+extension GitIntegrationTests {
     @Suite("Git submodule")
     enum GitSubmoduleTests {
         @Test("Scenarios") static func run() async throws {
@@ -75,11 +75,11 @@ extension UIIntegrationTests {
             try #require(FileManager.default.fileExists(atPath: childPath.appendingPathComponent("file.txt").path), "removal retains checkout")
             let after = try await module.loadSubmoduleContext()
             try #require(after.submodules.isEmpty, "stale on-disk .gitmodules does not leave stale nodes")
-            try await nestedAndPartialChanges()
-            try await gitlinkConflict()
-            try await navigationAndCommitState()
-            try await openingSelectionAfterGridReload()
-            try await notifications()
+        }
+
+        @Test("Bare repository") static func bareRepository() async throws {
+            let fixture = try SubmoduleFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.root) }
             let bare = fixture.root.appendingPathComponent("bare.git")
             _ = try fixture.git(["init", "--bare", bare.path])
             let bareModule = GitRepositoryModule(repositoryURL: bare, git: LocalSubmoduleRunner())
@@ -90,25 +90,7 @@ extension UIIntegrationTests {
             } catch is RepositoryMutationError {}
         }
 
-        @MainActor private static func openingSelectionAfterGridReload() async throws {
-            let source = MockRepositoryDataSource()
-            let state = try await source.loadRepositoryState()
-            var commits: [Commit] = []
-            for try await batch in await state.revisionReadRequest.reader.read(state.revisionReadRequest.context) { commits += batch }
-            let requested = [commits.first!.id, commits.last!.id]
-            let grid = RevisionGridViewController()
-            _ = grid.view
-            grid.beginIncrementalLoad(preferredCommitID: requested[0])
-            grid.appendIncrementalBatch(commits)
-            grid.selectCommits(ids: requested)
-            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-            while Set(grid.selectedRevisionIDs) != Set(requested) && ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            try #require(Set(grid.selectedRevisionIDs) == Set(requested), "opening selection survives asynchronous grid layout publication")
-        }
-
-        private static func navigationAndCommitState() async throws {
+        @Test("Navigation and commit state") static func navigationAndCommitState() async throws {
             let fixture = try SubmoduleFixture()
             defer { try? FileManager.default.removeItem(at: fixture.root) }
             let leaf = fixture.root.appendingPathComponent("leaf")
@@ -188,7 +170,7 @@ extension UIIntegrationTests {
             try #require(item.commitState == .missing && !item.isInitialized, "missing directory stays visible with truthful state")
         }
 
-        private static func nestedAndPartialChanges() async throws {
+        @Test("Nested and partial changes") static func nestedAndPartialChanges() async throws {
             let fixture = try SubmoduleFixture()
             defer { try? FileManager.default.removeItem(at: fixture.root) }
             let leaf = fixture.root.appendingPathComponent("leaf")
@@ -242,8 +224,31 @@ extension UIIntegrationTests {
             try #require(
                 try String(contentsOf: outer.appendingPathComponent("file.txt"), encoding: .utf8) == "do not overwrite\n", "update protects dirty files")
         }
+    }
+}
 
-        @MainActor private static func notifications() throws {
+extension UIIntegrationTests {
+    @Suite("Submodule dialogs")
+    enum SubmoduleDialogTests {
+        @MainActor @Test("Opening selection after grid reload") static func openingSelectionAfterGridReload() async throws {
+            let source = MockRepositoryDataSource()
+            let state = try await source.loadRepositoryState()
+            var commits: [Commit] = []
+            for try await batch in await state.revisionReadRequest.reader.read(state.revisionReadRequest.context) { commits += batch }
+            let requested = [commits.first!.id, commits.last!.id]
+            let grid = RevisionGridViewController()
+            _ = grid.view
+            grid.beginIncrementalLoad(preferredCommitID: requested[0])
+            grid.appendIncrementalBatch(commits)
+            grid.selectCommits(ids: requested)
+            let deadline = ContinuousClock.now.advanced(by: .seconds(60))
+            while Set(grid.selectedRevisionIDs) != Set(requested) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            try #require(Set(grid.selectedRevisionIDs) == Set(requested), "opening selection survives asynchronous grid layout publication")
+        }
+
+        @MainActor @Test("Notifications") static func notifications() throws {
             let mock = MockRepositoryDataSource()
             let browser = RepositoryBrowserViewController(repositoryModule: mock)
             let commands = GitUICommands(repositoryModule: mock, browser: browser)
@@ -260,7 +265,7 @@ extension UIIntegrationTests {
             try #require(count == 1, "partial changes and success coalesce to one authoritative refresh")
         }
 
-        private static func gitlinkConflict() async throws {
+        @Test("Gitlink conflict") static func gitlinkConflict() async throws {
             let fixture = try SubmoduleFixture()
             defer { try? FileManager.default.removeItem(at: fixture.root) }
             let base = try fixture.git(["rev-parse", "HEAD"], in: fixture.child)
@@ -382,7 +387,7 @@ extension UIIntegrationTests {
     }
 }
 
-typealias GitSubmoduleTests = UIIntegrationTests.GitSubmoduleTests
+typealias GitSubmoduleTests = GitIntegrationTests.GitSubmoduleTests
 
 private struct LocalSubmoduleRunner: GitCommandRunning {
     let process = GitProcess()

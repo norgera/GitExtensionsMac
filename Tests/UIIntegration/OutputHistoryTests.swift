@@ -38,6 +38,11 @@ extension UIIntegrationTests {
             #expect(journal.outputHistorySnapshot().count == 2)
             #expect(journal.outputHistorySnapshot().first!.command.id == cancelled)
             #expect(journal.outputHistorySnapshot().last!.output.contains("launch error"))
+            let progress = CommandLog()
+            let fetching = progress.start(command, directory: directory, recordsOutput: true)
+            progress.appendOutput(fetching, event: .init(stream: .standardError, data: Data("Counting: 50%\rCounting: 100%, done.\nFrom origin\r\n".utf8)))
+            progress.finish(fetching, result: .init(arguments: [], standardOutput: Data(), standardError: Data(), exitStatus: 0))
+            #expect(progress.outputHistorySnapshot().last?.output == "Counting: 100%, done.\nFrom origin\n", "transient progress is not recorded")
             let view = OutputHistoryViewController(journal: journal)
             _ = view.view
             #expect(view.textView.string.hasSuffix("###\n"))
@@ -48,7 +53,7 @@ extension UIIntegrationTests {
             let ansiID = journal.start(command, directory: directory, recordsOutput: true)
             journal.finish(
                 ansiID,
-                result: .init(arguments: [], standardOutput: Data("\u{1b}[31mred\u{1b}[0m\rprogress\u{000B}done\n".utf8), standardError: Data(), exitStatus: 0))
+                result: .init(arguments: [], standardOutput: Data("\u{1b}[31mred\u{1b}[0m\r\nprogress\u{000B}done\n".utf8), standardError: Data(), exitStatus: 0))
             #expect(OutputHistoryViewController.format(journal.outputHistorySnapshot()).contains("red\nprogress\ndone"))
             journal.clearOutputHistory()
             view.reload()
@@ -131,7 +136,8 @@ extension UIIntegrationTests {
             defer { AppSettingsStore.shared.savePullPreferences(previousPull) }
             let beforeDialog = shared.outputHistorySnapshot().count
             let succeeded = await HostingProcessDialog.run("Output fixture", window) { output in
-                try await git.runStreaming(version, in: fixture.repo, output: output).succeeded
+                #expect(ProcessOutputHistory.presentsCommands.wrappedValue, "Every process window shows the command it runs")
+                return try await git.runStreaming(version, in: fixture.repo, output: output).succeeded
             }
             #expect(succeeded && shared.outputHistorySnapshot().count == beforeDialog + 1)
             browser.uiCommands.startOutputHistory()
@@ -172,6 +178,54 @@ extension UIIntegrationTests {
             store.save(saved)
             #expect(AppSettingsStore(defaults: defaults).preferences == saved)
             #expect(ApplicationHotkeys.definitions.contains { $0.id == "focus.output" && $0.defaultChord == .init("9", .control) })
+        }
+
+        @MainActor
+        @Test("Script process window") private static func testScriptProcessWindow() async throws {
+            let previous = AppSettingsStore.shared.pullPreferences
+            var keepOpen = previous
+            keepOpen.closeProcessOnSuccess = false
+            AppSettingsStore.shared.savePullPreferences(keepOpen)
+            defer { AppSettingsStore.shared.savePullPreferences(previous) }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func window(_ title: String) -> NSWindow? { NSApp.windows.first { $0.title == title && $0.isVisible } }
+            func text(_ window: NSWindow) -> String {
+                descendants(window.contentView!).compactMap { $0 as? NSTextView }.first { !$0.isEditable && !$0.isFieldEditor }?.string ?? ""
+            }
+            func wait(_ label: String, _ predicate: () -> Bool) async throws {
+                let deadline = ContinuousClock.now + .seconds(30)
+                while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+                try #require(predicate(), Comment(rawValue: label))
+            }
+            func run(_ title: String, _ script: String, closes: Bool = false) -> Task<GitCommandResult, Error> {
+                let invocation = ScriptInvocation(
+                    executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], workingDirectory: FileManager.default.temporaryDirectory,
+                    environment: [:])
+                return Task { @MainActor in
+                    try await HostingProcessDialog.readInWindow(title, owner: nil, closesWhenFinished: closes, succeeded: { $0.succeeded }) { output in
+                        try await ScriptExecution.run(invocation, output: output)
+                    }
+                }
+            }
+            let title = "Script fixture " + UUID().uuidString
+            let finished = run(title, "echo script-output")
+            try await wait("the finished script stays on screen") {
+                window(title).map { candidate in
+                    descendants(candidate.contentView!).contains { ($0 as? NSTextField)?.stringValue == "Completed successfully" }
+                        && text(candidate).contains("script-output\n")
+                } ?? false
+            }
+            #expect(text(window(title)!).hasPrefix("/bin/sh -c"), "the window starts with the command")
+            descendants(window(title)!.contentView!).compactMap { $0 as? NSButton }.first { $0.title == "OK" }!.performClick(nil)
+            #expect(try await finished.value.succeeded)
+            #expect(window(title) == nil)
+            #expect(try await run(title, "exit 3", closes: true).value.exitStatus == 3, "console-style commands close when they end")
+            #expect(window(title) == nil)
+            let aborted = run(title, "sleep 30")
+            try await wait("the running script appears") { window(title) != nil }
+            window(title)!.performClose(nil)
+            _ = await aborted.result
+            #expect(window(title) == nil, "closing the window ends the script")
         }
     }
 }

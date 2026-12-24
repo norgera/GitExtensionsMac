@@ -154,6 +154,7 @@ package protocol RepositoryCheckoutBranchDataSource: RepositoryMutationStateData
     func isValidBranchName(_ name: String) async throws -> Bool
     func isValidRevision(_ revision: String) async throws -> Bool
     func isAncestor(_ ancestor: ObjectID, of descendant: ObjectID) async throws -> Bool
+    func mergeBase(_ first: ObjectID, _ second: ObjectID) async throws -> ObjectID?
     func divergence(from revision: ObjectID, to target: ObjectID) async throws -> RepositoryRevisionDivergence
     func updateSubmodulesAfterCheckout() async throws -> RepositoryMutationResult
 }
@@ -228,7 +229,7 @@ package extension GitRepositoryModule {
         if state.currentBranch == nil {
             mergedNames = []
         } else {
-            let merged = try await rawMutation(
+            let merged = try await rawRead(
                 ["branch", "--merged", "HEAD", "--format=%(refname:short)"],
                 in: repository
             )
@@ -277,10 +278,9 @@ package extension GitRepositoryModule {
         if request.removeLinkedWorktrees {
             for candidate in linked {
                 guard let path = candidate.worktreePath else { continue }
-                _ = try await checkedMutation(["worktree", "remove", "--force", path], in: repository)
-            }
-            if !linked.isEmpty {
-                _ = try await checkedMutation(["worktree", "prune"], in: repository)
+                if let failure = try await removeWorktree(path: path, in: repository.rootURL) {
+                    throw RepositoryWorktreeError.removalFailed(failure)
+                }
             }
         }
 
@@ -327,12 +327,12 @@ package extension GitRepositoryModule {
         guard let repository = resolvedRepository else { throw RepositoryMutationError.unavailable }
         let normalized = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !normalized.isEmpty else { return false }
-        return try await rawMutation(["check-ref-format", "--branch", normalized], in: repository).succeeded
+        return try await rawRead(["check-ref-format", "--branch", normalized], in: repository).succeeded
     }
 
     func isValidRevision(_ revision: String) async throws -> Bool {
         guard let repository = resolvedRepository else { throw RepositoryMutationError.unavailable }
-        let result = try await rawMutation(
+        let result = try await rawRead(
             ["rev-parse", "--verify", "--quiet", "\(revision)^{commit}"],
             in: repository
         )
@@ -342,7 +342,7 @@ package extension GitRepositoryModule {
 
     func isAncestor(_ ancestor: ObjectID, of descendant: ObjectID) async throws -> Bool {
         let repository = try mutationRepository()
-        let result = try await rawMutation(
+        let result = try await rawRead(
             ["merge-base", "--is-ancestor", ancestor.string, descendant.string],
             in: repository
         )
@@ -351,9 +351,17 @@ package extension GitRepositoryModule {
         throw commandError(from: result)
     }
 
+    func mergeBase(_ first: ObjectID, _ second: ObjectID) async throws -> ObjectID? {
+        let repository = try mutationRepository()
+        let result = try await rawRead(["merge-base", first.string, second.string], in: repository)
+        if result.exitStatus == 1 { return nil }
+        guard result.succeeded else { throw commandError(from: result) }
+        return try ObjectID.parse(result.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
     func divergence(from revision: ObjectID, to target: ObjectID) async throws -> RepositoryRevisionDivergence {
         let repository = try mutationRepository()
-        let result = try await rawMutation(
+        let result = try await rawRead(
             ["rev-list", "--count", "--left-right", "\(revision.string)...\(target.string)"],
             in: repository
         )
@@ -374,7 +382,7 @@ package extension GitRepositoryModule {
     }
 
     private func resolvedCommit(_ revision: String, repository: ResolvedGitRepository) async throws -> ObjectID {
-        let result = try await rawMutation(
+        let result = try await rawRead(
             ["rev-parse", "--verify", "--quiet", "\(revision)^{commit}"],
             in: repository
         )
@@ -386,7 +394,7 @@ package extension GitRepositoryModule {
     }
 
     private func localBranchNames(repository: ResolvedGitRepository) async throws -> Set<String> {
-        let result = try await checkedMutation(
+        let result = try await checkedRead(
             ["for-each-ref", "--format=%(refname:short)", "refs/heads"],
             in: repository
         )
@@ -397,7 +405,7 @@ package extension GitRepositoryModule {
         active: [String: (path: String, isMain: Bool)],
         prunableBranches: Set<String>
     ) {
-        let result = try await checkedMutation(["worktree", "list", "--porcelain"], in: repository)
+        let result = try await checkedRead(["worktree", "list", "--porcelain"], in: repository)
         var worktreePath: String?
         var branchName: String?
         var isPrunable = false

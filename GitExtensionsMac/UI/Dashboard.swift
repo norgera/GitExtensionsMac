@@ -941,7 +941,7 @@ final class DashboardTileView: NSView {
 
 @MainActor
 final class DashboardCategoryTitleDialog: NSViewController, NSTextFieldDelegate {
-    private let field = NSTextField()
+    private let field = NSTextField(string: "")
     private let okButton = NSButton(title: "OK", target: nil, action: nil)
     private let existing: [String]
     private let originalName: String?

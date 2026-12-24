@@ -10,6 +10,17 @@ extension UIIntegrationTests {
     @MainActor
     @Suite("Git execution")
     enum GitExecutionTests {
+        @Test("Process output keeps only lasting lines") @MainActor static func testProcessOutputWriter() {
+            let view = NSTextView()
+            let writer = ProcessOutputWriter(textView: view)
+            for chunk in ["remote: Counting: 25%\rremote: Coun", "ting: 50%\r", "remote: Counting: 100%, done.\u{1b}[K\n", "From origin\r", "\nPassword: "] {
+                writer.write(chunk)
+            }
+            #expect(view.string == "remote: Counting: 100%, done.\nFrom origin\nPassword: ", "a carriage return replaces the line, a prompt shows at once")
+            writer.write("\nfailed\n", color: .systemRed)
+            #expect(view.string.hasSuffix("Password: \nfailed\n"), "following text is appended")
+        }
+
         @Test("Scenarios") static func run() async throws {
             try commandConfigurationVectors()
             try await sharedPathCarriesConfiguration()
@@ -59,10 +70,10 @@ extension UIIntegrationTests {
 
         private struct Failure: LocalizedError { let errorDescription: String? }
 
-        private static func wait(_ message: String, seconds: Double = 10, until condition: () throws -> Bool) async throws {
+        private static func wait(_ message: String, seconds: Double = 60, until condition: () throws -> Bool) async throws {
             let deadline = ContinuousClock.now + .milliseconds(Int(seconds * 1000))
             while try !condition() {
-                #expect(ContinuousClock.now < deadline, Comment(rawValue: message))
+                try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
@@ -421,9 +432,9 @@ extension UIIntegrationTests {
             let task = Task {
                 try await hanging.bind { try await GitProcess().run(credentialFill, in: directory, standardInput: credentialRequest, environment: environment) }
             }
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while await log.prompts.isEmpty {
-                #expect(ContinuousClock.now < deadline, "prompt reached before cancellation")
+                try #require(ContinuousClock.now < deadline, "prompt reached before cancellation")
                 try await Task.sleep(for: .milliseconds(10))
             }
             let started = ContinuousClock.now

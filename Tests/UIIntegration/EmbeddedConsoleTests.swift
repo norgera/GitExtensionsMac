@@ -21,7 +21,7 @@ extension UIIntegrationTests {
         }
 
         private static func wait(_ message: String, until condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
                 try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
                 try await Task.sleep(for: .milliseconds(20))

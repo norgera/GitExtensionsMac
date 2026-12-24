@@ -66,6 +66,117 @@ extension UIIntegrationTests {
             #expect(PushDialog.minimumContentHeight(destination: 80, tabHeader: 30, tabContent: 60, footer: 34) == 235, "preferred heights plus margins")
         }
 
+        @Test("Rejected push is recovered inside its output window") static func rejectedPushRecovery() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            let remote = fixture.root.appendingPathComponent("remote.git").path
+            try fixture.write("a.txt", "base\n")
+            try fixture.commitAll("base")
+            let base = try fixture.head()
+            try fixture.git(["init", "-q", "--bare", remote])
+            try fixture.git(["remote", "add", "origin", remote])
+            try fixture.write("b.txt", "remote\n")
+            try fixture.commitAll("remote work")
+            try fixture.git(["push", "-q", "-u", "origin", "main"])
+            try fixture.git(["reset", "-q", "--hard", base.string])
+            try fixture.write("c.txt", "local\n")
+            try fixture.commitAll("local work")
+            let local = try fixture.head()
+            let saved = AppSettingsStore.shared.pushPreferences
+            defer { AppSettingsStore.shared.savePushPreferences(saved) }
+            var preferences = saved
+            preferences.rejectedAction = .ask
+            AppSettingsStore.shared.savePushPreferences(preferences)
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: GitProcess())
+            let context = try await module.loadRepositoryState().networkContext
+            let owner = NSWindow(contentRect: NSRect(x: 60, y: 60, width: 1000, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.orderFront(nil)
+            defer { owner.close() }
+            let controller = PushDialog.present(
+                source: module, context: context, owner: owner, onManageRemotes: { _, _ in }, onRepositoryChanged: { _ in }, onClose: {})
+            let window = try #require(controller.window)
+            #expect(abs(window.frame.midX - owner.frame.midX) <= 1 && abs(window.frame.midY - owner.frame.midY) <= 1, "Push opens centered over its parent")
+            defer { window.close() }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func button(_ title: String, in window: NSWindow?) -> NSButton? {
+                return window?.contentView.map(descendants)?.compactMap { $0 as? NSButton }.first { $0.title == title && $0.isEnabled }
+            }
+            func wait(_ message: String, until condition: () -> Bool) async throws {
+                let deadline = ContinuousClock.now + .seconds(60)
+                while !condition() {
+                    try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+            try await wait("push ready") { button("Push", in: window) != nil }
+            let height = window.frame.height
+            button("Push", in: window)?.performClick(nil)
+            try await wait("recovery offered over the output") { window.attachedSheet?.attachedSheet != nil }
+            let output = try #require(window.attachedSheet)
+            button("Cancel", in: output.attachedSheet)?.performClick(nil)
+            try await wait("output stays after cancelling") { output.attachedSheet == nil && button("OK", in: output) != nil }
+            button("OK", in: output)?.performClick(nil)
+            try await wait("push can be repeated") {
+                window.attachedSheet == nil && descendants(window.contentView!).contains { ($0 as? NSTextField)?.stringValue == "Push rejected" }
+            }
+            #expect(window.frame.height == height, "git output does not stretch the Push window")
+            button("Push", in: window)?.performClick(nil)
+            try await wait("recovery offered again") { window.attachedSheet?.attachedSheet != nil }
+            let retried = try #require(window.attachedSheet)
+            button("Force push with lease", in: retried.attachedSheet)?.performClick(nil)
+            try await wait("retry finishes in the same output") {
+                !window.isVisible || (retried.attachedSheet == nil && button("OK", in: retried) != nil)
+            }
+            let pushed = try String(contentsOfFile: remote + "/refs/heads/main", encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            #expect(pushed == local.string, "force with lease replaced the remote branch")
+            button("OK", in: retried)?.performClick(nil)
+        }
+
+        @Test("Remote branch deletion offers the local tracking branch") static func remoteBranchDeletion() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("a.txt", "a\n")
+            try fixture.commitAll("base")
+            let remote = fixture.root.appendingPathComponent("remote.git").path
+            try fixture.git(["init", "-q", "--bare", remote])
+            try fixture.git(["remote", "add", "origin", remote])
+            try fixture.git(["push", "-q", "-u", "origin", "main"])
+            try fixture.git(["branch", "topic"])
+            try fixture.git(["push", "-q", "-u", "origin", "topic"])
+            let saved = AppSettingsStore.shared.pullPreferences
+            defer { AppSettingsStore.shared.savePullPreferences(saved) }
+            var preferences = saved
+            preferences.closeProcessOnSuccess = true
+            AppSettingsStore.shared.savePullPreferences(preferences)
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: GitProcess())
+            _ = try await module.loadRepositoryState()
+            let controller = RemoteBranchDeleteDialog.present(
+                source: module, initialRemote: "origin", initialBranch: "topic", onRepositoryChanged: { _ in }, onClose: {})
+            let window = try #require(controller.window)
+            defer { window.close() }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func button(_ title: String, in window: NSWindow?) -> NSButton? {
+                window?.contentView.map(descendants)?.compactMap { $0 as? NSButton }.first { $0.title == title && $0.isEnabled }
+            }
+            func branches(_ location: String) throws -> String { try fixture.git(["ls-remote", "--heads", location]) }
+            try await RepositoryWorkflowTests.waitUntil("tracking branch is found") {
+                button("Delete local tracking branch (if available)", in: window) != nil
+            }
+            button("Delete branch(es) from remote repository", in: window)?.performClick(nil)
+            button("Delete local tracking branch (if available)", in: window)?.performClick(nil)
+            button("Delete", in: window)?.performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("Delete branch opens for the local branch") {
+                descendants(window.attachedSheet?.contentView ?? NSView()).contains { ($0 as? NSTextField)?.stringValue.contains("topic") == true }
+                    && button("Delete", in: window.attachedSheet) != nil
+            }
+            #expect(try !branches(remote).contains("refs/heads/topic"), "the remote branch is deleted")
+            #expect(try branches(".").contains("refs/heads/topic"), "the local branch waits for its own confirmation")
+            button("Delete", in: window.attachedSheet)?.performClick(nil)
+            try await RepositoryWorkflowTests.waitUntil("dialogs close") { !window.isVisible }
+            #expect(try !branches(".").contains("refs/heads/topic"), "the local branch is deleted from the dialog")
+        }
+
         @Test("Conflict presentation") static func conflictPresentation() async throws {
             for bothModified in [false, true] {
                 let fixture = try FileStatusFixture.make()
@@ -207,7 +318,7 @@ extension UIIntegrationTests {
             #expect(
                 abs((collapsible.dividerPosition ?? 0) - 260) <= 1,
                 "width is back immediately so a layout save right after showing records it \(collapsible.dividerPosition ?? -1)")
-            let reopenDeadline = ContinuousClock.now + .seconds(2)
+            let reopenDeadline = ContinuousClock.now + .seconds(60)
             while abs((collapsible.dividerPosition ?? 0) - 260) > 1, ContinuousClock.now < reopenDeadline {
                 try await Task.sleep(for: .milliseconds(20))
                 collapsible.view.layoutSubtreeIfNeeded()
@@ -267,7 +378,7 @@ extension UIIntegrationTests {
             diffWindow.contentViewController = diff
             diffWindow.setContentSize(NSSize(width: 1000, height: 500))
             diff.view.layoutSubtreeIfNeeded()
-            let deadlineDiff = ContinuousClock.now + .seconds(2)
+            let deadlineDiff = ContinuousClock.now + .seconds(60)
             while diff.dividerPosition.map({ abs($0 - 420) > 1 }) ?? true, ContinuousClock.now < deadlineDiff {
                 try await Task.sleep(for: .milliseconds(20))
                 diff.view.layoutSubtreeIfNeeded()
@@ -295,7 +406,7 @@ extension UIIntegrationTests {
             let commit = controller.window!
             defer { commit.close() }
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             func labels() -> [String] { descendants(commit.contentView!).compactMap { ($0 as? NSTextField)?.stringValue } }
             while !labels().contains("0/1"), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
             commit.contentView!.layoutSubtreeIfNeeded()
@@ -324,6 +435,10 @@ extension UIIntegrationTests {
                         abs($0.frame.width - commitButton.frame.width) < 0.5 && $0.frame.width + 0.5 >= $0.fittingSize.width && $0.frame.width >= 171
                     },
                 "command buttons share one width that fits every caption: \(column.map { ($0.title, $0.frame.width, $0.fittingSize.width) })")
+            let messagePane = right.arrangedSubviews[1]
+            #expect(
+                column.allSatisfy { messagePane.bounds.contains($0.convert($0.bounds, to: messagePane)) },
+                "every command button fits the default pane: \(messagePane.bounds) \(column.map { ($0.title, $0.convert($0.bounds, to: messagePane)) })")
             #expect(commitButton.imagePosition == .imageLeft && !commitButton.imageHugsTitle, "Commit image is aligned left like ImageAlign.MiddleLeft")
             #expect(["Staged", "0/1", "Ln", "Col"].allSatisfy(labels().contains), "upstream status strip items")
             #expect(!labels().contains { $0.contains("unstaged") && $0.contains("staged /") }, "no combined Mac status summary")

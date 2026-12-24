@@ -28,6 +28,7 @@ final class FileViewerLineNumberRuler: NSRulerView {
         self.textView = textView
         super.init(scrollView: scrollView, orientation: .verticalRuler)
         clientView = textView
+        clipsToBounds = true
         observers.append(NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: textView.textStorage, queue: .main) { [weak self] notification in
             MainActor.assumeIsolated {
                 if (notification.object as? NSTextStorage)?.editedMask.contains(.editedCharacters) == true { self?.refresh() }
@@ -126,7 +127,7 @@ final class EditableFileTextView: NSView, NSTextViewDelegate {
         textView.isContinuousSpellCheckingEnabled = false
         textView.isAutomaticLinkDetectionEnabled = false
         textView.smartInsertDeleteEnabled = false
-        textView.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        applyCodeFont()
         textView.textColor = .textColor
         textView.backgroundColor = .textBackgroundColor
         textView.delegate = self
@@ -225,7 +226,15 @@ final class EditableFileTextView: NSView, NSTextViewDelegate {
         updateHighlighting()
     }
 
+    private func applyCodeFont() {
+        let font = AppSettingsStore.shared.codeFont
+        guard textView.font != font else { return }
+        textView.font = font
+        textView.defaultParagraphStyle = AppSettingsStore.shared.codeParagraphStyle
+    }
+
     @objc func updateHighlighting() {
+        applyCodeFont()
         if viewerToolbar != nil {
             viewerPreferences.showsNonPrintingCharacters = AppSettingsStore.shared.fileViewerPreferences.showsNonPrintingCharacters
             textView.layoutManager?.showsInvisibleCharacters = viewerPreferences.showsNonPrintingCharacters
@@ -1133,7 +1142,7 @@ final class AddToGitIgnoreWindowController: NSWindowController, NSTableViewDataS
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = tableView.makeView(withIdentifier: .init("previewCell"), owner: nil) as? NSTextField
-            ?? NSTextField(labelWithString: "")
+            ?? TableLabel(labelWithString: "")
         cell.identifier = .init("previewCell")
         cell.stringValue = previewItems[row]
         cell.textColor = isPreviewEnabled ? .labelColor : .disabledControlTextColor

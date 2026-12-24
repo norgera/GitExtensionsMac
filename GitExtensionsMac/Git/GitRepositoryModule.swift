@@ -70,6 +70,19 @@ package actor RevisionReader {
         filePaths = paths
     }
 
+    private static func otherReferences(git: any GitCommandRunning, directory: URL,
+                                        options: RevisionReadOptions) async throws -> [ObjectID: [RevisionReference]] {
+        let result = try await git.run(RevisionLogCommands.otherReferences(options: options), in: directory)
+        guard result.succeeded else { return [:] }
+        var references: [ObjectID: [RevisionReference]] = [:]
+        for line in result.standardOutputString.split(separator: "\n") {
+            let fields = line.split(separator: " ", maxSplits: 1).map(String.init)
+            guard fields.count == 2, let id = try? ObjectID.parse(fields[0]) else { continue }
+            references[id, default: []].append(RevisionReference(id: fields[1], name: String(fields[1].dropPrefix("refs/")), kind: .other))
+        }
+        return references
+    }
+
     private enum Source: Sendable {
         case repository(git: any GitCommandRunning, directory: URL)
         case revisions([Commit])
@@ -113,6 +126,9 @@ package actor RevisionReader {
                                 for stash in candidates { prepared.untrackedByStashID[stash.objectID] = revisions[stash.parentIDs[2]] }
                             }
                         }
+                        for (id, references) in try await Self.otherReferences(git: git, directory: directory, options: context.options) {
+                            prepared.referencesByCommit[id, default: []] += references
+                        }
                         try Task.checkCancellation()
                         session.prepare(prepared)
                         let options = prepared.options
@@ -131,7 +147,7 @@ package actor RevisionReader {
                             revisionArguments: options.filter.revisionArguments(
                                 currentCheckout: context.headID, defaultCommitsLimit: maximumCount,
                                 showStashes: options.showStashes, showGitNotes: options.showGitNotes,
-                                showSessionRefs: options.showSessionRefs),
+                                showSessionRefs: options.showSessionRefs, sessionRefsFilters: options.sessionRefsFilters),
                             paths: paths, notes: options.loadNotes)
                         session.outputEncoding = await git.logOutputEncoding(in: directory)
                         let result = try await git.runStreaming(command, in: directory) { event in
@@ -389,6 +405,8 @@ package struct RevisionReadOptions: Sendable, Equatable {
     package var maxStashesWithUntrackedFiles = 10
     package var showGitNotes = false
     package var showSessionRefs = false
+    package static let defaultSessionRefsFilters = "--exclude=refs/agents/** --exclude=refs/sessions/** --exclude=refs/*/checkpoints/** --exclude=refs/copilot/** --exclude=refs/jj/keep/**"
+    package var sessionRefsFilters = RevisionReadOptions.defaultSessionRefsFilters
     package var showArtificialCommits = true
 
     package var loadNotes = false
@@ -403,7 +421,7 @@ package struct RevisionReadContext: Sendable {
     package let stashes: [GitStashRecord]
     package var untrackedByStashID: [ObjectID: Commit] = [:]
     package var autostash: Commit?
-    package let referencesByCommit: [ObjectID: [RevisionReference]]
+    package var referencesByCommit: [ObjectID: [RevisionReference]]
     package let headID: ObjectID?
     package let includeArtificial: Bool
     package private(set) var options: RevisionReadOptions
@@ -644,17 +662,7 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
             directory: repository.rootURL,
             acceptedStatuses: [0, 128]
         )
-        async let refsOutput = checked(
-            GitCommand(
-                arguments: [
-                    "--no-optional-locks", "for-each-ref",
-                    "--format=%(objectname)%00%(refname)%00%(*objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)%00%(authordate:unix)%00%(committerdate:unix)%00%(creatordate:unix)%00%(taggerdate:unix)%00%(objectsize)%00"
-                ],
-                accessesRemote: false,
-                changesRepositoryState: false
-            ),
-            directory: repository.rootURL
-        )
+        async let refsOutput = checked(Self.referencesCommand(), directory: repository.rootURL)
         async let remotesOutput = checked(
             GitCommand(arguments: ["remote", "-v"], accessesRemote: false, changesRepositoryState: false),
             directory: repository.rootURL
@@ -758,6 +766,10 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
         try Task.checkCancellation()
         statusRecords = parsedStatus
         sharedStatus[repository.rootURL] = parsedStatus
+        for id in [RevisionID.workingDirectory, .index] {
+            detailsCache[id] = nil
+            treeCache[id] = nil
+        }
         return Self.statusSummary(parsedStatus)
     }
 
@@ -839,6 +851,7 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
             )
             if commit.kind != .revision, let record = statusRecords.first(where: { $0.path == path.path }) {
                 file.isConflict = (commit.kind == .index ? record.indexStatus : record.worktreeStatus) == "U"
+                file.isTracked = !record.isUntracked
             }
             return file
         }
@@ -861,6 +874,13 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
         let tree = try await loadTree(for: commit, repository: repository)
         treeCache[commit.id] = tree
         return tree
+    }
+
+    package func showsUntrackedFiles() async -> Bool {
+        guard let repository = resolvedRepository else { return true }
+        let command = GitCommand(arguments: ["config", "--get", "status.showuntrackedfiles"], accessesRemote: false, changesRepositoryState: false)
+        guard let result = try? await git.run(command, in: repository.rootURL), result.succeeded else { return true }
+        return result.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines) != "no"
     }
 
     package func isDifftasticEnabled() async -> Bool {
@@ -991,7 +1011,7 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
 
     private func diffPreview(for commit: Commit, file: ChangedFile, options: FileDiffOptions, defersLargeContent: Bool) async throws -> FilePreview<FileDiff?> {
         let cacheKey = "\(commit.id.description)\u{0}\(file.id)\u{0}\(options.hashValue)"
-        if let cached = diffCache[cacheKey] {
+        if commit.kind == .revision, let cached = diffCache[cacheKey] {
             return try await FilePreview.prepare(length: diffCacheLengths[cacheKey] ?? 0, defersLargeContent: defersLargeContent) { cached }
         }
         guard let repository = resolvedRepository else {
@@ -1362,6 +1382,29 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
         return result
     }
 
+    private static func referencesCommand(pointingAt objectID: ObjectID? = nil) -> GitCommand {
+        GitCommand(
+            arguments: [
+                "--no-optional-locks", "for-each-ref",
+                "--format=%(objectname)%00%(refname)%00%(*objectname)%00%(upstream:remotename)%00%(upstream:remoteref)%00%(upstream:track,nobracket)%00%(authordate:unix)%00%(committerdate:unix)%00%(creatordate:unix)%00%(taggerdate:unix)%00%(objectsize)%00",
+                "refs/heads", "refs/remotes", "refs/tags", "refs/bisect"
+            ] + (objectID.map { ["--points-at", $0.string] } ?? []),
+            accessesRemote: false,
+            changesRepositoryState: false
+        )
+    }
+
+    package func references(pointingAt objectID: ObjectID) async throws -> [RevisionReference] {
+        guard let repository = resolvedRepository else { throw RepositoryDataSourceError.unavailable }
+        async let branchOutput = checked(
+            GitCommand(arguments: ["branch", "--show-current"], accessesRemote: false, changesRepositoryState: false),
+            directory: repository.rootURL
+        )
+        let records = try GitOutputParser.parseRefs(try await checked(Self.referencesCommand(pointingAt: objectID), directory: repository.rootURL).standardOutput)
+        let currentBranch = try await branchOutput.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines)
+        return makeRefs(records: records, currentBranch: currentBranch, headID: nil).referencesByCommit[objectID] ?? []
+    }
+
     private func makeRefs(records: [GitRefRecord], currentBranch: String, headID: ObjectID?) -> (
         localBranches: [Branch], remoteBranches: [Branch], tags: [Tag], referencesByCommit: [ObjectID: [RevisionReference]]
     ) {
@@ -1414,10 +1457,11 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
                 tags.append(Tag(id: record.fullName, name: name, commitID: target, sortMetadata: record.sortMetadata))
                 references[target, default: []].append(RevisionReference(id: record.fullName, name: name, kind: .tag,
                                                                          isAnnotated: record.peeledObjectID != nil))
-            } else if record.fullName.hasPrefix("refs/bisect/bad") || record.fullName.hasPrefix("refs/bisect/good") {
+            } else if record.fullName.hasPrefix("refs/bisect/") {
                 references[record.objectID, default: []].append(RevisionReference(
-                    id: record.fullName, name: String(record.fullName.dropFirst("refs/bisect/".count)),
-                    kind: record.fullName.hasPrefix("refs/bisect/bad") ? .bisectBad : .bisectGood))
+                    id: record.fullName, name: String(record.fullName.dropFirst("refs/".count)),
+                    kind: record.fullName.hasPrefix("refs/bisect/bad") ? .bisectBad
+                        : record.fullName.hasPrefix("refs/bisect/good") ? .bisectGood : .bisect))
             }
         }
 
@@ -1523,7 +1567,8 @@ package actor GitRepositoryModule: RepositoryOpeningDataSource {
                 selector: record.selector,
                 subject: record.subject,
                 branchName: branch,
-                commitID: record.objectID
+                commitID: record.objectID,
+                parentID: record.parentIDs.first
             )
         }
     }

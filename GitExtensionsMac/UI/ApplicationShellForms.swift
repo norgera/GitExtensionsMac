@@ -12,11 +12,11 @@ final class RecentRepositoriesSettingsDialog: NSViewController, NSTableViewDataS
     private var recentRepos: [RecentRepoInfo] = []
     private let topList = NSTableView()
     private let recentList = NSTableView()
-    private let maxTop = NSTextField()
+    private let maxTop = NSTextField(string: "")
     private let maxTopStepper = NSStepper()
-    private let historySize = NSTextField()
+    private let historySize = NSTextField(string: "")
     private let historySizeStepper = NSStepper()
-    private let comboWidth = NSTextField()
+    private let comboWidth = NSTextField(string: "")
     private let comboWidthStepper = NSStepper()
     private let hideTop = NSButton(checkboxWithTitle: "Hide top repositories from recent repositories list", target: nil, action: nil)
     private let sortTop = NSButton(checkboxWithTitle: "Sort top repositories alphabetically", target: nil, action: nil)
@@ -230,7 +230,7 @@ final class RecentRepositoriesSettingsDialog: NSViewController, NSTableViewDataS
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let info = repos(for: tableView)[row]
-        let label = NSTextField(labelWithString: info.caption ?? info.repo.path)
+        let label = TableLabel(labelWithString: info.caption ?? info.repo.path)
         label.lineBreakMode = .byClipping
 
         let anchored = tableView === topList ? info.repo.anchor == .anchoredInTop : info.repo.anchor == .anchoredInRecent
@@ -484,7 +484,7 @@ final class DonateWindowController: NSWindowController {
             stack.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 18, right: 18)
             stack.spacing = 16
             text.widthAnchor.constraint(equalToConstant: 420).isActive = true
-            let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            let window = FormWindow(contentRect: .zero, styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.title = "Donate"
             let container = NSView()
             stack.translatesAutoresizingMaskIntoConstraints = false
@@ -527,7 +527,7 @@ final class AboutWindowController: NSWindowController {
     }
 
     convenience init() {
-        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let window = FormWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "About GitExtensionsMac"
         window.isReleasedWhenClosed = false
         self.init(window: window)
@@ -650,7 +650,7 @@ final class ContributorsWindowController: NSWindowController {
                 item.view = scroll
                 tabs.addTabViewItem(item)
             }
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 624, height: 442), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 624, height: 442), styleMask: [.titled, .closable], backing: .buffered, defer: false)
             window.title = "The application would not be possible without..."
             window.contentView = tabs
             window.isReleasedWhenClosed = false
@@ -698,12 +698,32 @@ enum OwnedModalWindow {
         window.setFrameOrigin(NSPoint(x: (owner.frame.midX - size.width / 2).rounded(), y: (owner.frame.midY - size.height / 2).rounded()))
     }
 
+    private static var releases: [(modal: ObjectIdentifier, child: () -> NSWindow?)] = []
+
+    static func release(_ window: NSWindow, whileOpen child: NSWindow) {
+        releases.append((ObjectIdentifier(window), { [weak child] in child }))
+    }
+
+    private static func openChild(of window: NSWindow) -> NSWindow? {
+        releases.removeAll { $0.child().map { !$0.isVisible && !$0.isMiniaturized } ?? true }
+        return releases.last { $0.modal == ObjectIdentifier(window) }?.child()
+    }
+
     static func runAsync(_ window: NSWindow, owner: NSWindow?) async {
         center(window, over: owner)
         window.makeKeyAndOrderFront(nil)
         while window.isVisible, !Task.isCancelled {
+            if let child = openChild(of: window) {
+                child.makeKeyAndOrderFront(nil)
+                while window.isVisible, !Task.isCancelled, openChild(of: window) != nil {
+                    do { try await Task.sleep(for: .milliseconds(20)) }
+                    catch { break }
+                }
+                if window.isVisible, !Task.isCancelled { window.makeKeyAndOrderFront(nil) }
+                continue
+            }
             let session = NSApp.beginModalSession(for: window)
-            while window.isVisible, !Task.isCancelled {
+            while window.isVisible, !Task.isCancelled, openChild(of: window) == nil {
                 if RunLoop.main.currentMode != .eventTracking, NSApp.runModalSession(session) != .continue { break }
                 do { try await Task.sleep(for: .milliseconds(20)) }
                 catch { break }
@@ -854,7 +874,7 @@ final class AvailableEncodingsDialog: NSViewController, NSTableViewDataSource, N
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let values = tableView === selectedList ? selection.selected : selection.available
-        let label = NSTextField(labelWithString: values[row].title)
+        let label = TableLabel(labelWithString: values[row].title)
         label.lineBreakMode = .byTruncatingTail
         return label
     }

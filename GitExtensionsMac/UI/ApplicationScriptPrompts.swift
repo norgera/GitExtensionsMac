@@ -25,7 +25,7 @@ final class ScriptPromptPanel: NSPanel {
 
 @MainActor
 final class ScriptInputWindow: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
-    let input = NSTextField()
+    let input = NSTextField(string: "")
     let label = NSTextField(labelWithString: "")
     let accept = NSButton(title: "OK", target: nil, action: nil)
     let browse = NSButton(title: "Browse...", target: nil, action: nil)
@@ -193,7 +193,7 @@ final class ScriptChoiceWindow: NSWindowController, NSTableViewDataSource, NSTab
     required init?(coder: NSCoder) { nil }
     func numberOfRows(in tableView: NSTableView) -> Int { presentation.rows.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let text = NSTextField(labelWithString: presentation.rows[row].label)
+        let text = TableLabel(labelWithString: presentation.rows[row].label)
         text.lineBreakMode = .byTruncatingTail
         return text
     }

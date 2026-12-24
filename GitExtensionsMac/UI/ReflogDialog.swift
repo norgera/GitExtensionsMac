@@ -74,6 +74,7 @@ private final class ReflogViewController: NSViewController, NSWindowDelegate, NS
     private let headButton = NSButton(title: "HEAD", target: nil, action: nil)
     private let table = ReflogTableView()
     private let status = NSTextField(labelWithString: "Loading reflog…")
+    private lazy var statusRow = NSStackView(views: [progress, status])
     private let progress = NSProgressIndicator()
     private var context: RepositoryReflogContext?
     private var entries: [RepositoryReflogEntry] = []
@@ -139,7 +140,6 @@ private final class ReflogViewController: NSViewController, NSWindowDelegate, NS
         progress.controlSize = .small
         progress.startAnimation(nil)
         status.textColor = .secondaryLabelColor
-        let statusRow = NSStackView(views: [progress, status])
         statusRow.orientation = .horizontal
         statusRow.alignment = .centerY
         statusRow.spacing = 7
@@ -187,7 +187,7 @@ private final class ReflogViewController: NSViewController, NSWindowDelegate, NS
         case "ref": entry.selector.rawValue
         default: entry.action
         }
-        let cell = NSTextField(labelWithString: text)
+        let cell = TableLabel(labelWithString: text)
         cell.lineBreakMode = .byTruncatingTail
         cell.toolTip = text
         return cell
@@ -285,7 +285,7 @@ private final class ReflogViewController: NSViewController, NSWindowDelegate, NS
                 } else if !loaded.isEmpty {
                     table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
                 }
-                setLoading(false, text: loaded.isEmpty ? "No reflog entries." : "\(loaded.count) reflog entries")
+                setLoading(false, text: loaded.isEmpty ? "No reflog entries." : "")
             } catch is CancellationError {
                 return
             } catch {
@@ -354,6 +354,7 @@ private final class ReflogViewController: NSViewController, NSWindowDelegate, NS
 
     private func setLoading(_ loading: Bool, text: String) {
         status.stringValue = text
+        statusRow.isHidden = !loading && text.isEmpty
         if loading { progress.startAnimation(nil) } else { progress.stopAnimation(nil) }
         progress.isHidden = !loading
         referenceSelector.isEnabled = !loading

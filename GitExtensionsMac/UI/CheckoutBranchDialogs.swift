@@ -93,11 +93,13 @@ enum CheckoutBranchDialogs {
     static func deleteBranches(
         availableBranches: [Branch],
         initiallySelected: [String],
-        owner: NSWindow
-    ) async -> [String]? {
+        owner: NSWindow,
+        delete: @escaping @MainActor ([String], NSWindow) async -> Bool
+    ) async -> Bool {
         let controller = DeleteBranchViewController(
             branches: availableBranches.filter { !$0.isRemote },
-            initiallySelected: initiallySelected
+            initiallySelected: initiallySelected,
+            delete: delete
         )
         return await present(
             controller,
@@ -105,7 +107,7 @@ enum CheckoutBranchDialogs {
             size: NSSize(width: AppSettingsStore.shared.checkoutBranchPreferences.deleteWindowWidth, height: 91),
             minimumSize: NSSize(width: 420, height: 130),
             owner: owner
-        )
+        ) != nil
     }
 
     static func renameBranch(
@@ -142,6 +144,7 @@ enum CheckoutBranchDialogs {
         controller.panel = panel
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 owner.endSheet(panel)
                 continuation.resume(returning: result)
             }
@@ -171,6 +174,14 @@ private class BranchFormViewController<Result>: NSViewController, NSWindowDelega
     }
 
     override func cancelOperation(_ sender: Any?) { finish(nil) }
+
+    func reject(_ message: String, restoring button: NSButton) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await MutationDialogs.showValidationError(message, caption: panel?.title ?? "Error", window: panel)
+            button.isEnabled = true
+        }
+    }
 
     func configurePanel() {
         panel?.delegate = self
@@ -226,7 +237,6 @@ private final class CheckoutBranchViewController: BranchFormViewController<Check
     private let forceChanges = NSButton(radioButtonWithTitle: "Reset", target: nil, action: nil)
     private let setDefault = NSButton(checkboxWithTitle: "Set as default", target: nil, action: nil)
     private let checkoutButton = NSButton(title: "Checkout", target: nil, action: nil)
-    private let validation = NSTextField(labelWithString: "")
     private let aheadBehind = NSTextField(labelWithString: "")
     private let contentStack = NSStackView()
     private var divergenceTask: Task<Void, Never>?
@@ -312,12 +322,10 @@ private final class CheckoutBranchViewController: BranchFormViewController<Check
         changesGroup.isHidden = !state.isDirty
             && AppSettingsStore.shared.checkoutBranchPreferences.checkForUncommittedChanges
 
-        validation.textColor = .systemRed
-        validation.lineBreakMode = .byTruncatingTail
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         checkoutButton.target = self; checkoutButton.action = #selector(checkout)
         checkoutButton.keyEquivalent = "\r"
-        let buttons = NSStackView(views: [validation, spacer, checkoutButton])
+        let buttons = NSStackView(views: [spacer, checkoutButton])
         buttons.orientation = .horizontal; buttons.alignment = .centerY; buttons.spacing = 8
 
         [branchTypeRow, selectorRow, separator, remoteOptions, changesGroup, buttons].forEach {
@@ -397,22 +405,21 @@ private final class CheckoutBranchViewController: BranchFormViewController<Check
 
     @objc private func validateForm() {
         checkoutButton.isEnabled = true
-        validation.stringValue = ""
     }
 
     @objc private func checkout() {
         if remoteRadio.state == .on {
             guard selectedRemote != nil else {
-                validation.stringValue = "Select an existing branch."
+                reject("An existing branch must be selected.", restoring: checkoutButton)
                 return
             }
             if customRemote.state == .on,
                customName.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                validation.stringValue = "Enter a custom local branch name."
+                reject("Custom branch name is empty.\nEnter valid branch name or select predefined value.", restoring: checkoutButton)
                 return
             }
         } else if !localBranches.contains(where: { $0.name == branches.stringValue }) {
-            validation.stringValue = "Select an existing branch."
+            reject("An existing branch must be selected.", restoring: checkoutButton)
             return
         }
         if remoteRadio.state == .on,
@@ -427,14 +434,12 @@ private final class CheckoutBranchViewController: BranchFormViewController<Check
                 guard let self else { return }
                 do {
                     guard try await source.isValidBranchName(localName) else {
-                        validation.stringValue = "‘\(localName)’ is not a valid local branch name."
-                        checkoutButton.isEnabled = true
+                        reject("“\(localName)” is not valid branch name.\nEnter valid branch name or select predefined value.", restoring: checkoutButton)
                         return
                     }
                     completeCheckout()
                 } catch {
-                    validation.stringValue = error.localizedDescription
-                    checkoutButton.isEnabled = true
+                    reject(error.localizedDescription, restoring: checkoutButton)
                 }
             }
             return
@@ -568,8 +573,7 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
     private let updateSubmodules: Bool
     private let revision: CommitPickerSmallControl
     private let force = NSButton(checkboxWithTitle: "Force (reset local changes)", target: nil, action: nil)
-    private let checkout = NSButton(title: "Checkout", target: nil, action: nil)
-    private let validation = NSTextField(labelWithString: "")
+    private let checkout = LeadingImageButton(title: "Checkout", target: nil, action: nil)
 
     init(
         commit: Commit?,
@@ -592,16 +596,16 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
         checkout.target = self
         checkout.action = #selector(accept)
         checkout.keyEquivalent = "\r"
-        validation.textColor = .systemRed
-        validation.lineBreakMode = .byTruncatingTail
+        checkout.image = AppKitFactory.resourceImage("Checkout", accessibilityDescription: "Checkout")
+        checkout.imagePosition = .imageLeft
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [validation, spacer, checkout])
+        let buttons = NSStackView(views: [spacer, checkout])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 8
         let content = NSStackView(views: [
-            labeled("Checkout this revision:", revision),
+            labeled("Checkout this revision", revision),
             force,
             buttons
         ])
@@ -611,7 +615,6 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
         pin(content, in: root, inset: 14)
         buttons.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         view = root
-        validateForm()
     }
 
     override func viewDidAppear() {
@@ -622,7 +625,6 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
     }
 
     @objc private func accept() {
-        validateForm()
         guard checkout.isEnabled else { return }
         checkout.isEnabled = false
         Task { @MainActor [weak self] in
@@ -635,8 +637,7 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
             }
             do {
                 guard try await source.isValidRevision(selected) else {
-                    validation.stringValue = "Select an existing revision."
-                    checkout.isEnabled = true
+                    reject("Select 1 revision to checkout.", restoring: checkout)
                     return
                 }
                 finish(RepositoryCheckoutRequest(
@@ -645,15 +646,9 @@ private final class CheckoutRevisionViewController: BranchFormViewController<Rep
                     updateSubmodulesAfterCheckout: updateSubmodules
                 ))
             } catch {
-                validation.stringValue = error.localizedDescription
-                checkout.isEnabled = true
+                reject(error.localizedDescription, restoring: checkout)
             }
         }
-    }
-
-    private func validateForm() {
-        checkout.isEnabled = true
-        validation.stringValue = ""
     }
 
 }
@@ -671,12 +666,11 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
     private let couldBeOrphan: Bool
     private let name: NSTextField
     private let source: CommitPickerSmallControl
-    private let sourceCaption = NSTextField(labelWithString: "Create branch at this revision:")
+    private let sourceCaption = NSTextField(labelWithString: "Create branch at this revision")
     private let checkout = NSButton(checkboxWithTitle: "Checkout after create", target: nil, action: nil)
     private let orphan = NSButton(checkboxWithTitle: "Create orphan", target: nil, action: nil)
     private let clear = NSButton(checkboxWithTitle: "Clear working directory and index", target: nil, action: nil)
-    private let create = NSButton(title: "Create branch", target: nil, action: nil)
-    private let validation = NSTextField(labelWithString: "")
+    private let create = LeadingImageButton(title: "Create branch", target: nil, action: nil)
     private let summary = CommitSummaryView()
 
     init(context: RepositoryBranchContext, revisions: [Commit], source: any RepositoryCheckoutBranchDataSource, sourceRevision: Commit?, suggestedPrefix: String?, isUnbornRepository: Bool, updateSubmodules: Bool, checkoutAfterCreation: Bool?, userCanChangeRevision: Bool, couldBeOrphan: Bool) {
@@ -697,6 +691,8 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
         source.isEnabled = userCanChangeRevision
         source.widthAnchor.constraint(greaterThanOrEqualToConstant: 360).isActive = true
         checkout.state = (initialCheckoutAfterCreation ?? true) ? .on : .off
+        orphan.toolTip = "New branch will have NO parents"
+        clear.toolTip = "Remove files from the working directory and from the index"
         orphan.target = self; orphan.action = #selector(orphanChanged)
         clear.state = .on; clear.isEnabled = false
         orphan.isEnabled = couldBeOrphan
@@ -711,25 +707,38 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
             checkout.isEnabled = false
         }
         create.target = self; create.action = #selector(accept); create.keyEquivalent = "\r"
+        create.image = AppKitFactory.resourceImage("BranchCreate", accessibilityDescription: "Create branch"); create.imagePosition = .imageLeft
         name.delegate = self
-        validation.textColor = .systemRed
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [validation, spacer, create]); buttons.orientation = .horizontal; buttons.spacing = 8
-        let orphanBox = NSBox(); orphanBox.title = "Orphan branch"
-        let orphanStack = NSStackView(views: [orphan, clear]); orphanStack.orientation = .vertical; orphanStack.alignment = .leading; orphanStack.spacing = 5
+        let buttons = NSStackView(views: [spacer, create]); buttons.orientation = .horizontal; buttons.spacing = 8
+        let orphanBox = NSBox(); orphanBox.title = "Orphan"
+        let orphanStack = NSStackView(views: [orphan, clear]); orphanStack.orientation = .horizontal; orphanStack.alignment = .centerY; orphanStack.spacing = 6
         orphanBox.contentView = padded(orphanStack, x: 10, y: 8)
-        let sourceRow = NSStackView(views: [sourceCaption, source])
-        sourceRow.orientation = .horizontal; sourceRow.alignment = .centerY; sourceRow.spacing = 8
+        let fields = NSGridView(views: [
+            [NSTextField(labelWithString: "Branch name"), name],
+            [sourceCaption, source],
+            [NSGridCell.emptyContentView, checkout]
+        ])
+        fields.rowAlignment = .none
+        fields.rowSpacing = 0
+        fields.columnSpacing = 8
+        for row in 0..<fields.numberOfRows {
+            fields.row(at: row).yPlacement = .center
+            fields.row(at: row).height = 28
+        }
+        fields.column(at: 0).xPlacement = .leading
+        fields.column(at: 1).xPlacement = .fill
+        fields.cell(for: checkout)?.xPlacement = .leading
+        if isUnbornRepository { fields.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: 1, length: 1)) }
         let content = NSStackView(views: [
-            labeled("Branch name:", name),
-            sourceRow,
-            checkout,
+            fields,
             summary,
             orphanBox,
             buttons
         ])
         content.orientation = .vertical; content.alignment = .leading; content.spacing = 12
         pin(content, in: root, inset: 14)
+        fields.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         summary.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
         summary.heightAnchor.constraint(greaterThanOrEqualToConstant: 122).isActive = true
         orphanBox.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
@@ -737,9 +746,13 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
         view = root
         updateSummary()
         if source.selectedCommit == nil, let head = context.headID, !isUnbornRepository {
-            Task { [weak self] in await self?.source.setSelectedCommitHash(head.string) }
+            Task { [weak self] in
+                await self?.source.setSelectedCommitHash(head.string)
+                guard let self, name.stringValue.isEmpty else { return }
+                name.stringValue = Self.suggestedName(from: source.selectedCommit)
+                if name.currentEditor() != nil { name.selectText(nil) }
+            }
         }
-        validateForm()
     }
     override func viewDidAppear() { super.viewDidAppear(); configurePanel(); panel?.makeFirstResponder(name); name.selectText(nil) }
     @objc private func orphanChanged() {
@@ -751,49 +764,47 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
         } else {
             checkout.isEnabled = true
         }
-        validateForm()
     }
-    @objc private func validateForm() {
+    func controlTextDidEndEditing(_ obj: Notification) {
+        guard obj.object as? NSTextField === name, !name.stringValue.isEmpty else { return }
+        name.stringValue = normalized(name.stringValue)
+    }
+    private func normalized(_ value: String) -> String {
+        let preferences = AppSettingsStore.shared.checkoutBranchPreferences
+        guard preferences.autoNormaliseBranchName else { return value }
+        return RepositoryBranchNameNormalizer.normalize(value, replacementToken: preferences.branchNameReplacement)
+    }
+    private func reject(_ message: String) async {
+        await MutationDialogs.showValidationError(message, caption: "Create branch", window: panel)
         create.isEnabled = true
-        validation.stringValue = ""
     }
     @objc private func accept() {
-        validateForm()
-        var branchName = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !branchName.isEmpty else {
-            Task { @MainActor [weak self] in await MutationDialogs.showValidationError("Enter branch name.", caption: "Create branch", window: self?.panel) }
-            return
-        }
-        let preferences = AppSettingsStore.shared.checkoutBranchPreferences
-        if preferences.autoNormaliseBranchName {
-            branchName = RepositoryBranchNameNormalizer.normalize(
-                branchName,
-                replacementToken: preferences.branchNameReplacement
-            )
-        }
-        if context.branches.contains(where: { !$0.isRemote && $0.name == branchName }) {
-            validation.stringValue = "A local branch named ‘\(branchName)’ already exists."
-            return
-        }
+        name.stringValue = normalized(name.stringValue)
+        let branchName = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         create.isEnabled = false
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                guard try await sourceCapability.isValidBranchName(branchName) else {
-                    validation.stringValue = "‘\(branchName)’ is not a valid local branch name."
-                    create.isEnabled = true
-                    return
-                }
                 if orphan.state != .on { await source.validateInput() }
                 if orphan.state != .on && source.selectedCommit?.objectID == nil {
-                    await MutationDialogs.showValidationError("Select 1 revision to create the branch on.", caption: "Create branch", window: panel)
-                    create.isEnabled = true
+                    await reject("Select 1 revision to create the branch on.")
+                    return
+                }
+                guard !branchName.isEmpty else {
+                    await reject("Enter branch name.")
+                    return
+                }
+                guard try await sourceCapability.isValidBranchName(branchName) else {
+                    await reject("“\(branchName)” is not valid branch name.")
+                    return
+                }
+                if context.branches.contains(where: { !$0.isRemote && $0.name == branchName }) {
+                    await reject("A branch named '\(branchName)' already exists.")
                     return
                 }
                 if let revision = selectedRevision,
                    !(try await sourceCapability.isValidRevision(revision)) {
-                    validation.stringValue = "Select an existing revision."
-                    create.isEnabled = true
+                    await reject("Select an existing revision.")
                     return
                 }
                 finish(RepositoryCreateBranchRequest(
@@ -804,31 +815,31 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
                     updateSubmodulesAfterCheckout: updateSubmodules
                 ))
             } catch {
-                validation.stringValue = error.localizedDescription
-                create.isEnabled = true
+                await reject(error.localizedDescription)
             }
         }
     }
-    func controlTextDidChange(_ obj: Notification) { validateForm() }
     private var selectedRevision: String? { orphan.state == .on ? nil : source.selectedCommit?.objectID?.string }
     private func updateSummary() { summary.apply(source.selectedCommit) }
     private static func suggestedName(from commit: Commit?) -> String {
-        commit?.references.first(where: {
-            $0.kind == .currentBranch || $0.kind == .localBranch || $0.kind == .remoteBranch || $0.kind == .tag
-        })?.localName ?? ""
+        let references = commit?.references ?? []
+        let branch = references.first { $0.kind == .currentBranch || $0.kind == .localBranch || $0.kind == .remoteBranch }
+        return (branch ?? references.first { $0.kind == .tag })?.localName ?? ""
     }
 }
 
 @MainActor
-private final class DeleteBranchViewController: BranchFormViewController<[String]>, NSComboBoxDelegate {
+private final class DeleteBranchViewController: BranchFormViewController<Void> {
     private let branches: [Branch]
     private let selector = NSComboBox()
     private let deleteButton = NSButton(title: "Delete", target: nil, action: nil)
-    private let validation = NSTextField(labelWithString: "")
+    private let delete: @MainActor ([String], NSWindow) async -> Bool
+    private var deleteTask: Task<Void, Never>?
     private var multipleSelectionPanel: NSPanel?
     private var multipleSelectionController: MultipleBranchSelectionViewController?
 
-    init(branches: [Branch], initiallySelected: [String]) {
+    init(branches: [Branch], initiallySelected: [String], delete: @escaping @MainActor ([String], NSWindow) async -> Bool) {
+        self.delete = delete
         self.branches = branches.sorted {
             $0.name.localizedStandardCompare($1.name) == .orderedAscending
         }
@@ -842,14 +853,10 @@ private final class DeleteBranchViewController: BranchFormViewController<[String
         let root = NSView()
         selector.addItems(withObjectValues: branches.map(\.name))
         selector.completes = true
-        selector.delegate = self
         selector.widthAnchor.constraint(greaterThanOrEqualToConstant: 250).isActive = true
 
         let chooseMultiple = NSButton(
-            image: NSImage(
-                systemSymbolName: "list.bullet.rectangle",
-                accessibilityDescription: "Select multiple branches"
-            ) ?? NSImage(),
+            image: AppKitFactory.resourceImage("SelectBranch", accessibilityDescription: "Select multiple branches") ?? NSImage(),
             target: self,
             action: #selector(selectMultiple)
         )
@@ -863,16 +870,14 @@ private final class DeleteBranchViewController: BranchFormViewController<[String
         deleteButton.target = self
         deleteButton.action = #selector(accept)
         deleteButton.keyEquivalent = "\r"
-        validation.textColor = .systemRed
-        validation.lineBreakMode = .byTruncatingTail
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let buttons = NSStackView(views: [validation, spacer, deleteButton])
+        let buttons = NSStackView(views: [spacer, deleteButton])
         buttons.orientation = .horizontal
         buttons.alignment = .centerY
         buttons.spacing = 8
         let content = NSStackView(views: [
-            labeled("Select branches:", selectorControls),
+            labeled("Select branches", selectorControls),
             buttons
         ])
         content.orientation = .vertical
@@ -889,19 +894,30 @@ private final class DeleteBranchViewController: BranchFormViewController<[String
         panel?.makeFirstResponder(selector)
     }
 
-    func controlTextDidChange(_ obj: Notification) { validation.stringValue = "" }
-    func comboBoxSelectionDidChange(_ notification: Notification) { validation.stringValue = "" }
+    override func finish(_ result: Void?) {
+        guard result != nil || deleteTask == nil else { return }
+        super.finish(result)
+    }
 
     @objc private func accept() {
-        let names = selectedNames
-        guard !names.isEmpty else { return }
-        let available = Set(branches.map(\.name))
-        let invalid = names.filter { !available.contains($0) }
-        guard invalid.isEmpty else {
-            validation.stringValue = "Branch ‘\(invalid[0])’ is not selectable."
-            return
+        guard let panel, deleteTask == nil else { return }
+        deleteButton.isEnabled = false
+        deleteTask = Task { @MainActor [self] in
+            let available = Set(branches.map(\.name))
+            var names: [String] = []
+            for name in selectedNames {
+                if available.contains(name) {
+                    names.append(name)
+                } else {
+                    await MutationDialogs.showValidationError(
+                        "Branch '\(name)' is not selectable, this branch has been removed from the selection.", caption: "Error", window: panel)
+                }
+            }
+            let deleted = names.isEmpty ? false : await delete(names, panel)
+            deleteTask = nil
+            deleteButton.isEnabled = true
+            if deleted { finish(()) }
         }
-        finish(branches.map(\.name).filter(Set(names).contains))
     }
 
     @objc private func selectMultiple() {
@@ -922,7 +938,6 @@ private final class DeleteBranchViewController: BranchFormViewController<[String
             panel.endSheet(child)
             if let selected {
                 self.selector.stringValue = selected.joined(separator: " ")
-                self.validation.stringValue = ""
             }
             self.multipleSelectionPanel = nil
             self.multipleSelectionController = nil
@@ -1040,13 +1055,12 @@ final class MultipleBranchSelectionViewController:
     }
 }
 @MainActor
-private final class RenameBranchViewController: BranchFormViewController<RepositoryRenameBranchRequest>, NSTextFieldDelegate {
+private final class RenameBranchViewController: BranchFormViewController<RepositoryRenameBranchRequest> {
     private let oldName: String
     private let existingNames: Set<String>
     private let source: any RepositoryCheckoutBranchDataSource
     private let name: NSTextField
     private let renameButton = NSButton(title: "Rename", target: nil, action: nil)
-    private let validation = NSTextField(labelWithString: "")
     init(name: String, existingNames: Set<String>, source: any RepositoryCheckoutBranchDataSource) {
         oldName = name; self.existingNames = existingNames; self.source = source
         self.name = NSTextField(string: name); super.init(nibName: nil, bundle: nil)
@@ -1055,14 +1069,8 @@ private final class RenameBranchViewController: BranchFormViewController<Reposit
     override func loadView() {
         let root = NSView()
         renameButton.target = self; renameButton.action = #selector(accept); renameButton.keyEquivalent = "\r"
-        name.delegate = self
-        validation.textColor = .systemRed
-        validation.lineBreakMode = .byTruncatingTail
-        validation.isHidden = true
         let row = NSStackView(views: [NSTextField(labelWithString: "New name:"), name, renameButton]); row.orientation = .horizontal; row.alignment = .centerY; row.spacing = 8
-        let content = NSStackView(views: [row, validation]); content.orientation = .vertical; content.alignment = .leading; content.spacing = 4
-        pin(content, in: root, inset: 10); name.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
-        row.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        pin(row, in: root, inset: 10); name.widthAnchor.constraint(greaterThanOrEqualToConstant: 220).isActive = true
         view = root
     }
     override func viewDidAppear() { super.viewDidAppear(); configurePanel(); panel?.makeFirstResponder(name); name.selectText(nil) }
@@ -1075,9 +1083,10 @@ private final class RenameBranchViewController: BranchFormViewController<Reposit
                 replacementToken: preferences.branchNameReplacement
             )
         }
+        name.stringValue = value
         guard value != oldName else { finish(nil); return }
         guard !existingNames.contains(value) else {
-            showValidation("A local branch named ‘\(value)’ already exists.")
+            reject("A branch named '\(value)' already exists.", restoring: renameButton)
             return
         }
         renameButton.isEnabled = false
@@ -1085,28 +1094,14 @@ private final class RenameBranchViewController: BranchFormViewController<Reposit
             guard let self else { return }
             do {
                 guard try await source.isValidBranchName(value) else {
-                    showValidation("‘\(value)’ is not a valid local branch name.")
-                    renameButton.isEnabled = true
+                    reject("“\(value)” is not valid branch name.", restoring: renameButton)
                     return
                 }
                 finish(RepositoryRenameBranchRequest(oldName: oldName, newName: value))
             } catch {
-                showValidation(error.localizedDescription)
-                renameButton.isEnabled = true
+                reject(error.localizedDescription, restoring: renameButton)
             }
         }
-    }
-    func controlTextDidChange(_ obj: Notification) {
-        validation.stringValue = ""
-        validation.isHidden = true
-        renameButton.isEnabled = true
-        panel?.setContentSize(NSSize(width: panel?.contentView?.bounds.width ?? 484, height: 42))
-    }
-
-    private func showValidation(_ message: String) {
-        validation.stringValue = message
-        validation.isHidden = false
-        panel?.setContentSize(NSSize(width: panel?.contentView?.bounds.width ?? 484, height: 70))
     }
 }
 

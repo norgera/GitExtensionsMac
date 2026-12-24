@@ -15,7 +15,7 @@ final class CommandLineHelpWindow: NSWindowController {
         let scroll = NSScrollView()
         scroll.documentView = text
         scroll.hasVerticalScroller = true
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 394, height: 662), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 394, height: 662), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Commandline usage"
         window.minSize = NSSize(width: 410, height: 700)
         window.contentView = scroll
@@ -45,7 +45,7 @@ final class CommandLineAddFilesWindow: NSWindowController {
     private final class AddFilesController: NSViewController {
         let source: any RepositoryAddingFilesDataSource
         let changed: () -> Void
-        let filter = NSTextField()
+        let filter = NSTextField(string: "")
         let force = NSButton(checkboxWithTitle: "Force", target: nil, action: nil)
         var task: Task<Void, Never>?
         init(source: any RepositoryAddingFilesDataSource, paths: [String], changed: @escaping () -> Void) {

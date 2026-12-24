@@ -179,7 +179,7 @@ final class TeamCityBuildChooserController: NSViewController, NSOutlineViewDataS
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? Node)?.project != nil }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? Node else { return nil }
-        let field = NSTextField(labelWithString: node.title); if node.build != nil { field.textColor = .selectedContentBackgroundColor }; return field
+        let field = TableLabel(labelWithString: node.title); if node.build != nil { field.textColor = .selectedContentBackgroundColor }; return field
     }
     func outlineViewItemDidExpand(_ notification: Notification) {
         guard let node = notification.userInfo?["NSObject"] as? Node else { return }

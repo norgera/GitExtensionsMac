@@ -34,6 +34,25 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
         guard hasSizedAuthorPane, let panes = authorScroll.superview as? NSSplitView, panes.bounds.width > 0 else { return nil }
         return (authorScroll.frame.width, panes.bounds.width)
     }
+
+    static func splitterDistance(_ name: String, size: CGFloat, fixed: RetainingSplitViewController.ResizeBehavior) -> CGFloat? {
+        BrowserLayoutPreferences.restoredDistance(AppSettingsStore.shared.splitterSetting(name), size: Double(size), fixed: fixed).map { CGFloat($0) }
+    }
+
+    func restoreSplitters(_ prefix: String, infoSplit: RetainingSplitViewController) {
+        let distance = Self.splitterDistance("\(prefix).splitContainer1", size: infoSplit.primaryLength, fixed: .fixedLeadingPane)
+        infoSplit.setRetainedPosition(distance.flatMap { $0 > Self.authorPanelMinSize ? $0 : nil } ?? Self.authorPanelMinSize + 1)
+        defaultAuthorDistance = Self.authorPanelMinSize + 1
+        restoredAuthorDistance = { Self.splitterDistance("\(prefix).splitContainer2", size: $0, fixed: .proportional) }
+    }
+
+    func saveSplitters(_ prefix: String, infoSplit: RetainingSplitViewController) {
+        guard let authorSplitter, let distance = infoSplit.dividerPosition, infoSplit.primaryLength > 0 else { return }
+        let store = AppSettingsStore.shared
+        store.saveSplitterSetting(SplitterSetting(distance: distance, size: infoSplit.primaryLength), for: "\(prefix).splitContainer1")
+        store.saveSplitterSetting(SplitterSetting(distance: authorSplitter.distance, size: authorSplitter.size), for: "\(prefix).splitContainer2")
+    }
+
     private var synchronizing = false
     private var scrollObservers: [NSObjectProtocol] = []
     private let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -277,8 +296,8 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
         let selection = table.selectedRowIndexes
         table.reloadData()
         authorTable.reloadData()
-        let font = AppSettingsStore.shared.codeFont
-        widestContentLine = blame?.lines.reduce(0) { max($0, ceil(($1.text as NSString).size(withAttributes: [.font: font]).width)) } ?? 0
+        let attributes = AppSettingsStore.shared.codeTextAttributes
+        widestContentLine = blame?.lines.reduce(0) { max($0, ceil(($1.text as NSString).size(withAttributes: attributes).width)) } ?? 0
         updateContentColumnWidth()
         let restored = selection.intersection(IndexSet(integersIn: 0..<table.numberOfRows))
         table.selectRowIndexes(restored, byExtendingSelection: false)
@@ -390,7 +409,7 @@ final class BlameViewController: NSViewController, NSTableViewDataSource, NSTabl
         }
 
         table.tableColumn(withIdentifier: .init("content"))?.width = max(800, result.lines.map {
-            ($0.text as NSString).size(withAttributes: [.font: font]).width + 16
+            ($0.text as NSString).size(withAttributes: AppSettingsStore.shared.codeTextAttributes).width + 16
         }.max() ?? 0)
         reloadLines()
         goToLine(min(line, result.lines.count))

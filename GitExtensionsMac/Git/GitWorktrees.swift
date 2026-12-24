@@ -29,11 +29,13 @@ package enum RepositoryWorktreeError: LocalizedError {
     case invalidPath
     case invalidBranch
     case protectedWorktree
+    case removalFailed(String)
     package var errorDescription: String? {
         switch self {
         case .invalidPath: "Choose a new or empty worktree directory."
         case .invalidBranch: "Choose an existing branch or a valid, unused new branch name."
         case .protectedWorktree: "The main, current, or missing worktree cannot be deleted."
+        case .removalFailed(let message): message
         }
     }
 }
@@ -54,6 +56,9 @@ package extension RepositoryWorktreeManagingDataSource {
 package enum GitWorktreeCommands {
     package static let list = GitCommand(arguments: ["worktree", "list", "--porcelain", "-z"], accessesRemote: false, changesRepositoryState: false)
     package static let prune = GitCommand(arguments: ["worktree", "prune"], accessesRemote: false, changesRepositoryState: true)
+    package static func remove(path: String) -> GitCommand {
+        GitCommand(arguments: ["worktree", "remove", "--force", path], accessesRemote: false, changesRepositoryState: true)
+    }
     package static func create(relativePath: String, branch: String, newBranch: Bool, defaultRelativePaths: Bool) -> GitCommand {
         GitCommand(
             arguments: (defaultRelativePaths ? ["-c", "worktree.useRelativePaths=true"] : [])
@@ -148,17 +153,28 @@ extension GitRepositoryModule: RepositoryWorktreeManagingDataSource {
               !protected.contains(where: { $0 == target.path || $0.hasPrefix(target.path + "/") }),
               (try URL(fileURLWithPath: path).resourceValues(forKeys: [.isSymbolicLinkKey])).isSymbolicLink != true else { throw RepositoryWorktreeError.protectedWorktree }
         let beforePaths = Set(try FileManager.default.subpathsOfDirectory(atPath: target.path))
-        do { try FileManager.default.removeItem(at: target) }
-        catch {
-            let afterPaths = (try? Set(FileManager.default.subpathsOfDirectory(atPath: target.path))) ?? []
-            let changed = !FileManager.default.fileExists(atPath: target.path) || beforePaths != afterPaths
-            return RepositoryWorktreeResult(changed: changed, succeeded: false, output: error.localizedDescription)
-        }
         do {
-            let result = try await pruneWorktrees()
-            return RepositoryWorktreeResult(changed: true, succeeded: result.succeeded, output: result.output)
+            if let failure = try await removeWorktree(path: target.path, in: context.repositoryURL) {
+                let afterPaths = (try? Set(FileManager.default.subpathsOfDirectory(atPath: target.path))) ?? []
+                let changed = !FileManager.default.fileExists(atPath: target.path) || beforePaths != afterPaths
+                return RepositoryWorktreeResult(changed: changed, succeeded: false, output: failure)
+            }
+            return RepositoryWorktreeResult(changed: true, succeeded: true, output: "")
         } catch {
             return RepositoryWorktreeResult(changed: true, succeeded: false, output: error.localizedDescription)
         }
+    }
+
+    func removeWorktree(path: String, in directory: URL) async throws -> String? {
+        let removal = try await git.run(GitWorktreeCommands.remove(path: path), in: directory)
+        if removal.succeeded { return nil }
+        let refusal = removal.standardErrorString.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            if FileManager.default.fileExists(atPath: path) { try FileManager.default.removeItem(atPath: path) }
+        } catch {
+            return "\(refusal)\n\(error.localizedDescription)".trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let prune = try await git.run(GitWorktreeCommands.prune, in: directory)
+        return prune.succeeded ? nil : prune.standardErrorString.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

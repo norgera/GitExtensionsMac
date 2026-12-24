@@ -48,6 +48,9 @@ extension UIIntegrationTests {
                     writes += 1
                 })
             host.update(context: ["WorkingDir": ["/fixture"]], owner: nil)
+            let savedScope = PluginSettingsViewController.lastScope
+            defer { PluginSettingsViewController.lastScope = savedScope }
+            PluginSettingsViewController.lastScope = "effective"
             let controller = PluginSettingsViewController(settings: settings, host: host)
             _ = controller.view
             #expect(controller.fields.map { $0.1.stringValue } == settings.map(\.defaultValue), "effective integer defaults")

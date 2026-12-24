@@ -11,18 +11,20 @@ final class PatchWindowController: NSWindowController, NSWindowDelegate {
     var onViewRevisions: (([Commit]) -> Void)? { didSet { content.onViewRevisions = onViewRevisions } }
 
     init(mode: PatchDialogMode, source: (any RepositoryPatchingDataSource)?, revisions: [Commit],
-         selected: [RevisionID], currentBranch: String? = nil, initialFile: URL? = nil, viewPatch: @escaping (URL) -> Void, changed: @escaping () -> Void,
-         conflicts: @escaping (NSWindow) async -> Bool,
+         selected: [RevisionID], currentBranch: String? = nil, workingDirectory: String? = nil, initialFile: URL? = nil, viewPatch: @escaping (URL) -> Void, changed: @escaping () -> Void,
+         conflicts: @escaping (NSWindow) async -> Bool, addFiles: @escaping (@escaping () -> Void) -> Void = { _ in },
          closed: @escaping () -> Void) {
         self.closed = closed
         content = PatchViewController(mode: mode, source: source, revisions: revisions, selected: selected,
-                                      currentBranch: currentBranch, initialFile: initialFile, viewPatch: viewPatch, changed: changed, conflicts: conflicts)
-        let window = NSWindow(contentViewController: content)
-        window.title = mode == .format ? "Format patch" : mode == .apply ? "Apply patch" : "View patch file"
+                                      currentBranch: currentBranch, workingDirectory: workingDirectory, initialFile: initialFile,
+                                      viewPatch: viewPatch, changed: changed, conflicts: conflicts, addFiles: addFiles)
+        let window = FormWindow(contentViewController: content)
+        window.title = mode == .format ? "Format patch" : mode == .apply ? "Apply patch" + (workingDirectory.map { " (\($0))" } ?? "") : "View patch file"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(mode == .format ? NSSize(width: 1030, height: 665) : NSSize(width: 760, height: 520))
-        window.minSize = NSSize(width: 640, height: 410)
+        window.setContentSize(mode == .format ? NSSize(width: 1030, height: 665) : mode == .apply ? NSSize(width: 711, height: 436) : NSSize(width: 760, height: 520))
+        window.minSize = NSSize(width: mode == .apply ? 720 : 640, height: 410)
         window.isReleasedWhenClosed = false
+        if !window.setFrameUsingName("Patch.\(mode)") { OwnedModalWindow.center(window, over: OwnedModalWindow.defaultOwner) }
         window.setFrameAutosaveName("Patch.\(mode)")
         super.init(window: window)
         window.delegate = self
@@ -42,20 +44,20 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
     let currentBranch: String?
     let changed: () -> Void
     let conflicts: (NSWindow) async -> Bool
+    let addFiles: (@escaping () -> Void) -> Void
+    let workingDirectory: String?
     let initialFile: URL?
     let viewPatch: (URL) -> Void
     private let path = NSTextField(string: "")
     private let directoryMode = NSButton(radioButtonWithTitle: "Patch directory", target: nil, action: nil)
     private let fileMode = NSButton(radioButtonWithTitle: "Patch file", target: nil, action: nil)
     private let directoryPath = NSTextField(string: "")
-    private let conflictNotice = NSTextField(labelWithString: "There are unresolved merge conflicts")
+    private let conflictNotice = NSButton(title: "There are unresolved merge conflicts", target: nil, action: nil)
     private var showsInitialRecoveryState = true
-    private let ignoreWhitespace = NSButton(checkboxWithTitle: "Ignore whitespace", target: nil, action: nil)
+    private let ignoreWhitespace = NSButton(checkboxWithTitle: "Ignore Wh.spc.", target: nil, action: nil)
     private let signOff = NSButton(checkboxWithTitle: "Sign-Off", target: nil, action: nil)
-    private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
     private let table = NSTableView()
     private let viewer = DiffContentViewController()
-    override func cancelOperation(_ sender: Any?) { close() }
     private var viewPatchSplit: NSSplitView?
     private var didPositionViewPatchSplit = false
 
@@ -66,16 +68,21 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         split.layoutSubtreeIfNeeded()
         split.setPosition(270, ofDividerAt: 0)
     }
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        guard mode == .apply, let width = table.enclosingScrollView?.contentSize.width, width != fittedTableWidth else { return }
+        fittedTableWidth = width
+        table.sizeToFit()
+    }
+    private var fittedTableWidth: CGFloat = 0
     private let revisionGrid = RevisionGridViewController()
-    private let transcript = NSTextView()
-    private let status = NSTextField(wrappingLabelWithString: "")
+    private let status = MessageLabel.make()
     private var buttons: [String: NSButton] = [:]
     private var preview: PatchPreview?
     private var operation: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
     private var previewGeneration = 0
     private var patchState: RepositoryPatchState?
-    private var completedApply = false
     private static var sessionSkippedNumbers: Set<Int> = []
     private var skippedNumbers: Set<Int> {
         get { Self.sessionSkippedNumbers }
@@ -84,11 +91,12 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
     var isBusy: Bool { operation != nil }
 
     init(mode: PatchDialogMode, source: (any RepositoryPatchingDataSource)?, revisions: [Commit], selected: [RevisionID],
-         currentBranch: String?, initialFile: URL?, viewPatch: @escaping (URL) -> Void,
-         changed: @escaping () -> Void, conflicts: @escaping (NSWindow) async -> Bool) {
+         currentBranch: String?, workingDirectory: String?, initialFile: URL?, viewPatch: @escaping (URL) -> Void,
+         changed: @escaping () -> Void, conflicts: @escaping (NSWindow) async -> Bool, addFiles: @escaping (@escaping () -> Void) -> Void) {
         self.mode = mode; self.source = source; self.revisions = revisions; self.selected = selected
         self.currentBranch = currentBranch
-        self.changed = changed; self.conflicts = conflicts
+        self.changed = changed; self.conflicts = conflicts; self.addFiles = addFiles
+        self.workingDirectory = workingDirectory
         self.initialFile = initialFile; self.viewPatch = viewPatch
         super.init(nibName: nil, bundle: nil)
     }
@@ -98,7 +106,7 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         let root = NSView()
         let stack = NSStackView()
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
-        if mode == .view { stack.distribution = .fill }
+        if mode != .format { stack.distribution = .fill }
         stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         NSLayoutConstraint.activate([
@@ -107,10 +115,9 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 12),
             stack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
         ])
-        path.placeholderString = mode == .format ? "Output directory" : "Patch file"
         path.target = self; path.action = #selector(loadPreview)
         path.delegate = self
-        let browse = button(mode == .apply ? "Browse" : "Browse…", key: "browse", action: #selector(browse(_:)))
+        let browse = button("Browse", key: "browse", action: #selector(browse(_:)))
         if mode == .apply {
             ignoreWhitespace.state = UserDefaults.standard.bool(forKey: "ApplyPatchIgnoreWhitespace") ? .on : .off
             signOff.state = (UserDefaults.standard.object(forKey: "ApplyPatchSignOff") as? Bool ?? true) ? .on : .off
@@ -122,14 +129,20 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
             directoryPath.setAccessibilityIdentifier("ApplyPatch.Directory")
             fileMode.setAccessibilityIdentifier("ApplyPatch.FileMode")
             directoryMode.setAccessibilityIdentifier("ApplyPatch.DirectoryMode")
-            path.placeholderString = "Patch file"
-            directoryPath.placeholderString = "Patch directory"
             directoryPath.target = self; directoryPath.delegate = self
             let browseDirectory = button("Browse", key: "browseDir", action: #selector(browse(_:)))
             path.widthAnchor.constraint(greaterThanOrEqualToConstant: 280).isActive = true
             let fileRow = NSStackView(views: [fileMode, path, browse])
             let directoryRow = NSStackView(views: [directoryMode, directoryPath, browseDirectory])
             let left = NSStackView(views: [fileRow, directoryRow]); left.orientation = .vertical; left.alignment = .leading
+            for row in [fileRow, directoryRow] {
+                row.distribution = .fill
+                row.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
+            }
+            for button in [browse, browseDirectory] {
+                button.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
+            }
             let applyButton = button("Apply patch", key: "apply", action: #selector(apply))
             let right = NSStackView(views: [applyButton, ignoreWhitespace, signOff]); right.orientation = .vertical; right.alignment = .leading
             applyButton.widthAnchor.constraint(equalToConstant: 150).isActive = true
@@ -140,7 +153,7 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
             fileMode.widthAnchor.constraint(equalTo: directoryMode.widthAnchor).isActive = true
             directoryPath.widthAnchor.constraint(equalTo: path.widthAnchor).isActive = true
         } else {
-            let pathRow = NSStackView(views: [NSTextField(labelWithString: "Patch:"), path, browse])
+            let pathRow = NSStackView(views: [NSTextField(labelWithString: mode == .view ? "Patch" : "Patch:"), path, browse])
             pathRow.setContentHuggingPriority(.required, for: .vertical)
             pathRow.setAccessibilityIdentifier("ViewPatch.PathRow")
             if mode == .view {
@@ -159,30 +172,30 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
             revisionGrid.selectCommits(ids: selected)
         } else {
             for (key, title, width) in mode == .apply
-                ? [("status", "Status", 80.0), ("number", "File", 45.0), ("subject", "Subject", 300.0), ("author", "Author", 140.0), ("date", "Date", 150.0)]
+                ? [("status", "Status", 70.0), ("number", "Name", 50.0), ("subject", "Subject", 160.0), ("author", "Author", 110.0), ("date", "Date", 120.0)]
                 : [("file", "Filename", 450.0), ("change", "Change", 90.0), ("type", "Type", 65.0)] {
                 let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(key))
                 column.title = title; column.width = width
                 column.sortDescriptorPrototype = NSSortDescriptor(key: key, ascending: true)
+                if mode == .apply {
+                    column.resizingMask = key == "subject" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+                    if key == "subject" { column.minWidth = 80 }
+                }
                 table.addTableColumn(column)
             }
             table.delegate = self; table.dataSource = self
             table.target = self; table.doubleAction = #selector(openSeriesPatch)
             let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true
-            addChild(viewer)
-            viewer.supportedFileCommands = []
-            viewer.toolbarMode = .fixedDiff
-            viewer.showsLocalToolbar = true
-            viewer.onOptionsChanged = { [weak self] _ in
-                guard let self else { return }
-                if mode == .apply, patchState?.isApplying == true {
-                    showSelectedFile()
-                    return
-                }
-                let selected = fileRows.indices.contains(table.selectedRow) ? fileRows[table.selectedRow].id : nil
-                reloadPreview(selecting: selected)
-            }
             if mode == .view {
+                addChild(viewer)
+                viewer.supportedFileCommands = []
+                viewer.toolbarMode = .fixedDiff
+                viewer.showsLocalToolbar = true
+                viewer.onOptionsChanged = { [weak self] _ in
+                    guard let self else { return }
+                    let selected = fileRows.indices.contains(table.selectedRow) ? fileRows[table.selectedRow].id : nil
+                    reloadPreview(selecting: selected)
+                }
                 let split = NSSplitView()
                 split.isVertical = false
                 split.dividerStyle = .thin
@@ -199,12 +212,23 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
                 split.heightAnchor.constraint(greaterThanOrEqualToConstant: 200).isActive = true
                 viewPatchSplit = split
             } else {
-                let left = NSStackView(views: [scroll, viewer.view]); left.orientation = .vertical
-                scroll.heightAnchor.constraint(equalToConstant: 100).isActive = true
-                scroll.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
-                viewer.view.widthAnchor.constraint(equalTo: left.widthAnchor).isActive = true
-                viewer.view.heightAnchor.constraint(greaterThanOrEqualToConstant: 100).isActive = true
-                conflictNotice.textColor = .systemRed
+                scroll.borderType = .bezelBorder
+                scroll.hasHorizontalScroller = true
+                scroll.autohidesScrollers = true
+                scroll.setAccessibilityIdentifier("ApplyPatch.Series")
+                table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+                table.usesAlternatingRowBackgroundColors = true
+                conflictNotice.target = self
+                conflictNotice.action = #selector(resolveConflicts)
+                conflictNotice.isBordered = false
+                conflictNotice.wantsLayer = true
+                conflictNotice.layer?.backgroundColor = NSColor(srgbRed: 230 / 255, green: 99 / 255, blue: 99 / 255, alpha: 1).cgColor
+                (conflictNotice.cell as? NSButtonCell)?.wraps = true
+                conflictNotice.attributedTitle = NSAttributedString(string: conflictNotice.title, attributes: [
+                    .foregroundColor: NSColor.black, .font: AppSettingsStore.shared.applicationFont(size: 12)
+                ])
+                conflictNotice.widthAnchor.constraint(equalToConstant: 150).isActive = true
+                conflictNotice.heightAnchor.constraint(equalToConstant: 78).isActive = true
                 let column = [button("Solve conflicts", key: "conflicts", action: #selector(resolveConflicts)),
                               button("Add files", key: "add", action: #selector(stageFiles)),
                               button("Conflicts resolved", key: "resolved", action: #selector(resolved)),
@@ -213,20 +237,17 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
                 column.forEach { $0.widthAnchor.constraint(equalToConstant: 150).isActive = true }
                 let right = NSStackView(views: column + [conflictNotice]); right.orientation = .vertical; right.alignment = .leading
                 right.setAccessibilityIdentifier("ApplyPatch.Actions")
-                let lower = NSStackView(views: [left, right]); lower.alignment = .top
+                right.setCustomSpacing(18, after: column[0])
+                right.setCustomSpacing(18, after: column[1])
+                let lower = NSStackView(views: [scroll, right]); lower.alignment = .top; lower.distribution = .fill
                 stack.addArrangedSubview(lower)
-                lower.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+                NSLayoutConstraint.activate([
+                    lower.widthAnchor.constraint(equalTo: stack.widthAnchor),
+                    scroll.heightAnchor.constraint(equalTo: lower.heightAnchor),
+                    scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 200)
+                ])
+                lower.setContentHuggingPriority(.init(1), for: .vertical)
             }
-        }
-        if mode == .apply {
-            transcript.isEditable = false; transcript.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))
-            let output = NSScrollView(); output.documentView = transcript; output.hasVerticalScroller = true
-            stack.addArrangedSubview(output)
-            output.heightAnchor.constraint(equalToConstant: 70).isActive = true
-            output.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-            keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
-            keepOpen.target = self; keepOpen.action = #selector(keepOpenChanged)
-            stack.addArrangedSubview(keepOpen)
         }
         stack.addArrangedSubview(status)
         status.maximumNumberOfLines = 2
@@ -234,30 +255,13 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         status.lineBreakMode = .byTruncatingTail
         status.heightAnchor.constraint(lessThanOrEqualToConstant: 34).isActive = true
         status.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        let actions: [NSButton]
-        switch mode {
-        case .format: actions = [button("Create patch(es)", key: "format", action: #selector(format))]
-        case .view: actions = []
-        case .apply: actions = []
-        }
         if mode == .format {
             let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let branchName = NSTextField(labelWithString: currentBranch ?? "(detached HEAD)")
-            branchName.font = AppSettingsStore.shared.applicationFont(size: NSFont.systemFontSize, weight: .bold)
-            let bottom = NSStackView(views: [NSTextField(labelWithString: "Branch"), branchName, spacer] + actions)
+            let branchName = NSTextField(labelWithString: "Current branch: \(currentBranch ?? "(detached HEAD)")")
+            let bottom = NSStackView(views: [branchName, spacer, button("Create patch(es)", key: "format", action: #selector(format))])
             bottom.setAccessibilityIdentifier("FormatPatch.BottomRow")
             stack.addArrangedSubview(bottom)
             bottom.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        } else {
-            for start in stride(from: 0, to: actions.count, by: 3) {
-                let actionRow = NSStackView(views: Array(actions[start..<min(start + 3, actions.count)]))
-                actionRow.distribution = .fillProportionally
-                stack.addArrangedSubview(actionRow)
-            }
-            let close = button("Close", key: "close", action: #selector(close))
-            close.setContentHuggingPriority(.required, for: .vertical)
-            close.keyEquivalent = "\u{1b}"
-            stack.addArrangedSubview(close)
         }
         view = root
         if let initialFile {
@@ -285,9 +289,6 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
     private func updateButtons() {
         let active = patchState?.isApplying == true
         for button in buttons.values { button.isEnabled = !isBusy; button.keyEquivalent = "" }
-        buttons["close"]?.title = isBusy ? "Cancel operation" : "Close"
-        buttons["close"]?.isEnabled = true
-        buttons["close"]?.keyEquivalent = "\u{1b}"
         let usesDirectory = mode == .apply && directoryMode.state == .on
         path.isEnabled = !isBusy && !active && !usesDirectory
         directoryPath.isEnabled = !isBusy && !active && usesDirectory
@@ -304,6 +305,8 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         }
         let defaultKey = mode == .format ? "format" : active ? (patchState?.hasConflicts == true ? "conflicts" : "resolved") : "apply"
         if !isBusy { buttons[defaultKey]?.keyEquivalent = "\r" }
+        buttons["conflicts"]?.title = defaultKey == "conflicts" ? ">Solve conflicts<" : "Solve conflicts"
+        buttons["resolved"]?.title = defaultKey == "resolved" ? ">Conflicts resolved<" : "Conflicts resolved"
     }
     @objc private func optionsChanged(_ sender: NSButton) {
         if sender === fileMode { directoryMode.state = fileMode.state == .on ? .off : .on }
@@ -312,12 +315,6 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         UserDefaults.standard.set(ignoreWhitespace.state == .on, forKey: "ApplyPatchIgnoreWhitespace")
         UserDefaults.standard.set(signOff.state == .on, forKey: "ApplyPatchSignOff")
         updateButtons()
-    }
-    @objc private func keepOpenChanged() {
-        var preferences = AppSettingsStore.shared.pullPreferences
-        preferences.closeProcessOnSuccess = keepOpen.state == .off
-        AppSettingsStore.shared.savePullPreferences(preferences)
-        if completedApply && keepOpen.state == .off { view.window?.close() }
     }
     @objc private func browse(_ sender: NSButton) {
         guard let window = view.window else { return }
@@ -338,9 +335,9 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
     }
 
     private func reloadPreview(selecting selectedFileID: String?) {
-        guard mode != .format, directoryMode.state != .on, !path.stringValue.isEmpty else { return }
+        guard mode == .view, !path.stringValue.isEmpty else { return }
         previewTask?.cancel(); previewGeneration += 1
-        preview = nil; table.reloadData(); viewer.view.isHidden = mode != .view
+        preview = nil; table.reloadData(); viewer.view.isHidden = false
         let generation = previewGeneration
         let url = URL(fileURLWithPath: (path.stringValue as NSString).expandingTildeInPath)
         previewTask = Task { [weak self] in
@@ -415,7 +412,9 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
             case "date": text = entry.date
             default: text = entry.subject
             }
-            return NSTextField(labelWithString: text)
+            let label = TableLabel(labelWithString: text)
+            label.lineBreakMode = .byTruncatingTail
+            return label
         }
         guard fileRows.indices.contains(row) else { return nil }
         let file = fileRows[row]
@@ -425,7 +424,7 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         case "type": text = preview?.metadata[file.id]?.fileType.rawValue ?? ""
         default: text = file.oldPath ?? file.path
         }
-        return NSTextField(labelWithString: text)
+        return TableLabel(labelWithString: text)
     }
     func tableViewSelectionDidChange(_ notification: Notification) { showSelectedFile() }
     @objc private func openSeriesPatch() {
@@ -434,19 +433,6 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         viewPatch(seriesRows[table.selectedRow].file)
     }
     private func showSelectedFile() {
-        if mode == .apply, let state = patchState, state.isApplying, state.series.indices.contains(table.selectedRow) {
-            let entry = seriesRows[table.selectedRow]
-            previewTask?.cancel()
-            previewTask = Task {
-                do {
-                    let content = try await PatchPreviewParser.load(entry.file, encoding: viewer.diffOptions.textEncoding)
-                    guard !Task.isCancelled, let file = content.files.first else { return }
-                    viewer.view.isHidden = false
-                    viewer.apply(file: file, diff: content.diffs[file.id])
-                } catch { if !Task.isCancelled { status.stringValue = error.localizedDescription } }
-            }
-            return
-        }
         guard let preview, preview.files.indices.contains(table.selectedRow) else { return }
         let file = fileRows[table.selectedRow]
         viewer.view.isHidden = false
@@ -473,7 +459,7 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
                 let output = try await source.formatPatches(chosen, outputDirectory: url)
                 operation = nil; updateButtons()
                 guard !output.isEmpty else {
-                    status.stringValue = "Failed to create patch. Select revisions with changes to export."
+                    await MutationDialogs.showValidationError("Unable to create patch file(s)", caption: "Patch error", window: view.window)
                     return
                 }
                 let alert = NSAlert(); alert.messageText = "Patch result"; alert.informativeText = output
@@ -493,10 +479,13 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
             return
         }
         let url = URL(fileURLWithPath: (activePath as NSString).expandingTildeInPath)
-        let input: PatchInput = directoryMode.state == .on ? .directory(url) : .file(url)
+        let directoryModeSelected = directoryMode.state == .on
+        let input: PatchInput = directoryModeSelected ? .directory(url) : .file(url)
         let sign = signOff.state == .on; let ignore = ignoreWhitespace.state == .on
         skippedNumbers = []
-        run(closeOnSuccess: true) { [source] output in try await source.applyPatches(input, signOff: sign, ignoreWhitespace: ignore, output: output) }
+        run(showsProcess: !directoryModeSelected, closesWhenFinished: true) { [source] output in
+            try await source.applyPatches(input, signOff: sign, ignoreWhitespace: ignore, output: output)
+        }
     }
     @objc private func resolved() { continueWith(.resolved) }
     @objc private func skip() { if let next = patchState?.next { skippedNumbers.insert(next) }; continueWith(.skip) }
@@ -505,26 +494,28 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         guard let source else { return }
         run { [source] output in try await source.continuePatches(action, output: output) }
     }
-    private func run(closeOnSuccess: Bool = false, _ action: @escaping (@escaping GitOutputHandler) async throws -> RepositoryPatchResult) {
-        transcript.string = ""
-        completedApply = false
+    private func run(showsProcess: Bool = true, closesWhenFinished: Bool = false,
+                     _ action: @escaping @Sendable (@escaping GitOutputHandler) async throws -> RepositoryPatchResult) {
+        guard let window = view.window else { return }
         showsInitialRecoveryState = false
         operation = Task { [self] in
-            do {
-                let result = try await OutputHistoryRecording.perform {
-                    try await action { [weak self] event in
-                        Task { @MainActor in self?.transcript.textStorage?.append(NSAttributedString(string: event.text,
-                            attributes: [.foregroundColor: NSColor.textColor, .font: AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))])) }
+            var result: RepositoryPatchResult?
+            if showsProcess {
+                let title = workingDirectory.map { "Process (\($0))" } ?? "Process"
+                result = await HostingProcessDialog.read(title, parent: window, succeeded: { $0.succeeded }, operation: action)
+            } else {
+                do {
+                    result = try await OutputHistoryRecording.perform { try await action { _ in } }
+                    if let result, !result.succeeded, !result.state.isApplying {
+                        await MutationDialogs.showValidationError(result.output, caption: "Error", window: window)
                     }
-                }
-                patchState = result.state
-                refreshSeries()
-                status.stringValue = result.output
-                if result.changed { changed() }
-                operation = nil; updateButtons()
-                completedApply = closeOnSuccess && result.succeeded && !result.state.isApplying
-                if completedApply && keepOpen.state == .off { view.window?.close() }
-            } catch { status.stringValue = error.localizedDescription; operation = nil; updateButtons() }
+                } catch { await MutationDialogs.showError(error, title: "Apply patch", window: window) }
+            }
+            if result?.changed != false { changed() }
+            await reloadState()
+            operation = nil
+            updateButtons()
+            if closesWhenFinished, patchState?.isApplying == false, patchState?.hasConflicts == false { window.close() }
         }
         updateButtons()
     }
@@ -539,7 +530,7 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         table.reloadData()
         if let row = seriesRows.firstIndex(where: { $0.status == .applying }) {
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-            showSelectedFile()
+            table.scrollRowToVisible(row)
         }
     }
     @objc private func resolveConflicts() {
@@ -552,38 +543,6 @@ private final class PatchViewController: NSViewController, NSTableViewDataSource
         updateButtons()
     }
     @objc private func stageFiles() {
-        guard let window = view.window, let source else { return }
-        Task {
-            let alert = NSAlert()
-            alert.messageText = "Add files"
-            alert.informativeText = "Enter one path or Git pathspec per line."
-            alert.addButton(withTitle: "Add files")
-            alert.addButton(withTitle: "Show files")
-            alert.addButton(withTitle: "Cancel")
-            let paths = NSTextView(frame: NSRect(x: 0, y: 30, width: 380, height: 85))
-            paths.string = "."
-            paths.isRichText = false
-            let force = NSButton(checkboxWithTitle: "Force", target: nil, action: nil)
-            force.frame = NSRect(x: 0, y: 0, width: 180, height: 24)
-            let content = NSView(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
-            content.addSubview(paths); content.addSubview(force); alert.accessoryView = content
-            while true {
-                let answer = await alert.beginSheetModal(for: window)
-                guard answer == .alertFirstButtonReturn || answer == .alertSecondButtonReturn else { return }
-                do {
-                    let result = try await source.addPatchFiles(paths.string.components(separatedBy: .newlines).filter { !$0.isEmpty },
-                                                               force: force.state == .on, preview: answer == .alertSecondButtonReturn)
-                    status.stringValue = result.output
-                    if result.changed { changed() }
-                    await reloadState()
-                    if answer == .alertFirstButtonReturn && result.succeeded { return }
-                    await MutationDialogs.showInformation(result.output, title: "Add files", window: window)
-                } catch { await MutationDialogs.showError(error, title: "Add files", window: window) }
-            }
-        }
-    }
-    @objc private func close() {
-        if let operation { operation.cancel() }
-        else { previewTask?.cancel(); view.window?.close() }
+        addFiles { [weak self] in Task { await self?.reloadState() } }
     }
 }

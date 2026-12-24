@@ -92,6 +92,15 @@ extension GitIntegrationTests {
             try #require(try fixture.git(["rev-parse", "refs/heads/topic"]) == fixture.head, "deletion preserves branch")
             try #require(try fixture.git(["rev-parse", "HEAD"]) == fixture.head, "current HEAD unchanged")
 
+            let locked = fixture.root.appendingPathComponent("locked")
+            _ = try fixture.git(["worktree", "add", "--detach", locked.path, fixture.head])
+            _ = try fixture.git(["worktree", "lock", locked.path])
+            let lockedDeletion = try await module.deleteWorktree(path: locked.path)
+            try #require(lockedDeletion.changed && lockedDeletion.succeeded, "a worktree Git refuses to remove is deleted directly: \(lockedDeletion.output)")
+            try #require(!FileManager.default.fileExists(atPath: locked.path), "locked worktree directory removed")
+            _ = try fixture.git(["worktree", "unlock", locked.path])
+            _ = try fixture.git(["worktree", "prune"])
+
             let bare = fixture.root.appendingPathComponent("bare.git")
             _ = try fixture.git(["clone", "--bare", fixture.repo.path, bare.path])
             let bareModule = GitRepositoryModule(repositoryURL: bare, git: GitProcess())
@@ -119,6 +128,7 @@ extension GitIntegrationTests {
             try #require(new.arguments == ["worktree", "add", "../new", "-b", "topic"], "exact new branch argument order / config override")
             try #require(!new.accessesRemote && new.changesRepositoryState && !GitWorktreeCommands.list.changesRepositoryState, "command semantics")
             try #require(GitWorktreeCommands.prune.arguments == ["worktree", "prune"], "prune defaults")
+            try #require(GitWorktreeCommands.remove(path: "/a b").arguments == ["worktree", "remove", "--force", "/a b"], "forced removal")
             try #require(RepositoryWorktreePaths.destination(basePath: "/repo", branch: "topic/nested") == "/repo_topic_nested", "default folder derivation")
             let nodes = ["/repos/main", "/repos/main.worktrees/topic-a", "/repos/main.worktrees/topic-b"].map { path in
                 Worktree(id: path, name: path, path: path, branchName: "topic", isCurrent: false)

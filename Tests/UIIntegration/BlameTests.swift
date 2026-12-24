@@ -244,6 +244,12 @@ extension UIIntegrationTests {
         }
 
         private static func standalone(module: GitRepositoryModule, revision: Commit) async throws {
+            let keys = [1, 2].map { BlameWindowController.splitterPrefix + ".splitContainer\($0)" }
+            let store = AppSettingsStore.shared
+            let savedSplitters = keys.map(store.splitterSetting)
+            defer { for (key, setting) in zip(keys, savedSplitters) { if let setting { store.saveSplitterSetting(setting, for: key) } } }
+            store.saveSplitterSetting(SplitterSetting(distance: 160, size: 600), for: keys[0])
+            store.saveSplitterSetting(SplitterSetting(distance: 200, size: 800), for: keys[1])
             let blame = BlameWindowController(
                 source: module, infoSource: module, revision: revision, file: "source.swift",
                 initialLine: 3, hostedRemotes: { [] }, showChanges: { _ in })
@@ -252,7 +258,9 @@ extension UIIntegrationTests {
             try await wait { !blame.blameController.isLoading && blame.blameController.blame != nil }
             blame.window?.contentView?.layoutSubtreeIfNeeded()
             #expect(blame.infoController.view.frame.height >= 100 && blame.blameController.view.frame.height >= 100, "standalone both panes visible")
-            #expect(abs(blame.infoController.view.frame.height - 160) <= 1, "standalone CommitInfo designer distance 160")
+            #expect(abs(blame.infoController.view.frame.height - 160) <= 1, "standalone CommitInfo restores the saved distance")
+            let author = try #require(blame.blameController.authorSplitter)
+            #expect(abs(author.distance / author.size - 0.25) <= 0.01, "standalone author pane restores its share of the width")
             #expect(blame.blameController.currentFileLine == 3, "standalone initial line")
             #expect(blame.infoController.commit?.objectID == revision.objectID, "standalone initially describes requested revision")
             blame.blameController.goToLine(2)

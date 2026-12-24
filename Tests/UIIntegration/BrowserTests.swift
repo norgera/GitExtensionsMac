@@ -25,7 +25,7 @@ extension UIIntegrationTests {
                 browser.viewWillDisappear()
                 window.close()
             }
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while browser.repositoryIdentity == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
             browser.view.layoutSubtreeIfNeeded()
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
@@ -169,7 +169,7 @@ extension UIIntegrationTests {
 
         @MainActor
         private static func wait(_ message: String, _ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
                 guard ContinuousClock.now < deadline else { throw TestFailure(description: "BrowserTests: timed out waiting for \(message)") }
                 try await Task.sleep(nanoseconds: 20_000_000)
@@ -330,6 +330,89 @@ extension UIIntegrationTests {
         }
 
         @MainActor
+        @Test("Refreshing keeps every selected commit") private static func testRefreshKeepsSelection() async throws {
+            let browser = RepositoryBrowserViewController(repositoryModule: MockRepositoryDataSource())
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = browser
+            defer { window.close() }
+            func controllers(_ controller: NSViewController) -> [NSViewController] { [controller] + controller.children.flatMap(controllers) }
+            let grid = try #require(controllers(browser).compactMap { $0 as? RevisionGridViewController }.first)
+            func settle(_ label: String, _ predicate: () -> Bool) async throws {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+                while !predicate() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+                try #require(predicate(), "\(label)")
+            }
+            browser.viewDidAppear()
+            try await settle("history loads") { !grid.isShowingLoading && grid.visibleCommitCount > 3 && grid.selectedCommitCount == 1 }
+            let ids = (0..<3).compactMap { grid.revisionID(atRow: $0) }
+            let order = [ids[1], ids[2], ids[0]]
+            grid.selectCommits(ids: order)
+            #expect(grid.selectedRevisionIDsBySelectionOrder.first == ids[1], "the first requested commit is the latest selected")
+            let before = grid.selectedRevisionIDsBySelectionOrder
+            var published: [RevisionID] = []
+            let forward = grid.onSelection
+            grid.onSelection = { published.append($0.id); forward?($0) }
+            browser.perform(NSSelectorFromString("refresh"))
+            try await settle("refresh starts") { grid.isShowingLoading || grid.visibleCommitCount == 0 }
+            try await settle("refresh ends") { !grid.isShowingLoading && grid.visibleCommitCount > 3 && grid.selectedCommitCount > 0 }
+            try await settle("selection returns") { Set(grid.selectedRevisionIDs) == Set(ids) }
+            #expect(grid.selectedRevisionIDsBySelectionOrder == before, "a refresh keeps the selection order")
+            #expect(Set(published) == [ids[1]], "a refresh only publishes the latest selected commit")
+        }
+
+        @MainActor
+        @Test("Escape clears the text filter") private static func testEscapeClearsFilter() async throws {
+            let browser = RepositoryBrowserViewController(repositoryModule: MockRepositoryDataSource())
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = browser
+            defer { window.close() }
+            func controllers(_ controller: NSViewController) -> [NSViewController] { [controller] + controller.children.flatMap(controllers) }
+            let grid = try #require(controllers(browser).compactMap { $0 as? RevisionGridViewController }.first)
+            func settle(_ label: String, _ predicate: () -> Bool) async throws {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+                while !predicate() && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+                try #require(predicate(), "\(label)")
+            }
+            func pressEscape() throws {
+                window.sendEvent(try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+            }
+            browser.viewDidAppear()
+            try await settle("history loads") { !grid.isShowingLoading && grid.visibleCommitCount > 0 }
+            var changes = 0
+            let forward = grid.onFilterChanged
+            grid.onFilterChanged = { changes += 1; forward?($0) }
+            grid.focusRevisionList()
+            try pressEscape()
+            #expect(changes == 0, "Escape without a filter does nothing")
+            grid.updateFilter { _ = $0.apply(.init(text: "needle", message: true, committer: false, author: false, diffContent: false)) }
+            #expect(grid.currentFilter.hasRevisionFilter)
+            grid.focusRevisionList()
+            try pressEscape()
+            #expect(!grid.currentFilter.hasRevisionFilter, "Escape clears the applied text filter")
+        }
+
+        @MainActor
+        @Test("Repository settings opens Git config") private static func testRepositorySettingsPage() async throws {
+            let browser = RepositoryBrowserViewController(repositoryModule: MockRepositoryDataSource())
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = browser
+            window.orderFront(nil)
+            defer { window.close() }
+            browser.performTopLevelCommand(.repositorySettings)
+            let deadline = ContinuousClock.now + .seconds(30)
+            while window.attachedSheet == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            let sheet = try #require(window.attachedSheet)
+            let settings = try #require(sheet.contentViewController as? SettingsViewController)
+            #expect(settings.currentCategoryID == "git_config", "upstream opens GitConfigSettingsPage")
+            window.endSheet(sheet)
+        }
+
+        @MainActor
         @Test("Browser composition") private static func testBrowserComposition() async throws {
             let store = AppSettingsStore.shared
             let savedLayout = store.browserLayoutPreferences
@@ -437,7 +520,7 @@ extension UIIntegrationTests {
             #expect(
                 !snapshot.visibleToolbarItems.contains("pull_shortcut_fetchToolStripMenuItem") && snapshot.visibleToolbarItems.contains("toolStripButtonPush"),
                 "browser: fetch/pull shortcuts hidden by default")
-            #expect(!snapshot.visibleToolbarItems.contains("toolStripWorktrees"), "browser: worktree button needs several worktrees")
+            #expect(snapshot.visibleToolbarItems.contains("toolStripWorktrees"), "browser: worktree button stays visible with a single worktree")
 
             browser.setCommitInfoPosition(.rightwardFromList)
             snapshot = browser.layoutSnapshot

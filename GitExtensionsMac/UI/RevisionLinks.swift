@@ -81,7 +81,8 @@ struct RevisionLinkDefinition: Equatable {
     struct Link: Equatable { let caption: String; let destination: String }
 
     func links(commitID: ObjectID, message: String, localRefs: [String], remoteRefs: [String], remotes: [RemoteInput]) -> [Link] {
-        guard enabled, !searchPattern.isEmpty, let search = try? NSRegularExpression(pattern: searchPattern) else { return [] }
+        let search = searchPattern.isEmpty ? nil : try? NSRegularExpression(pattern: searchPattern)
+        guard enabled, searchPattern.isEmpty || search != nil else { return [] }
         func matches(_ regex: NSRegularExpression, _ value: String) -> [(String, [String])] {
             regex.matches(in: value, range: NSRange(value.startIndex..., in: value)).map { match in
                 let text = value as NSString
@@ -116,8 +117,8 @@ struct RevisionLinkDefinition: Equatable {
         if searchInParts.contains("LocalBranches") { parts += localRefs }
         if searchInParts.contains("RemoteBranches") { parts += remoteRefs }
         if searchInParts.contains("Message") { parts.append(message) }
-        let revisionGroups = parts.flatMap { part -> [[String]] in
-            matches(search, part).flatMap { text, groups -> [[String]] in
+        let revisionGroups = search == nil ? [[]] : parts.flatMap { part -> [[String]] in
+            matches(search!, part).flatMap { text, groups -> [[String]] in
                 if nestedSearchPattern.isEmpty { return [groups] }
                 guard let nested = try? NSRegularExpression(pattern: nestedSearchPattern) else { return [] }
                 return matches(nested, text).map(\.1)
@@ -448,8 +449,8 @@ final class RevisionLinksSettingsEditor: NSView, NSTableViewDataSource, NSTableV
         let useRow = RevisionLinksOptionsFlow([useRemotes, onlyFirst], fixedWidths: [0: 218])
         let remoteSearch = field(definition?.remoteSearchPattern ?? "", id: "RevisionLinks.RemotePattern") { [weak self] value in self?.change { $0.remoteSearchPattern = value.trimmingCharacters(in: .whitespacesAndNewlines) } }
         var remoteControls: [NSView] = []
-        for part in ["URL", "PushURL"] {
-            remoteControls.append(toggle(part, value: definition?.remoteSearchInParts.contains(part) ?? false) { [weak self] value in
+        for (part, title) in [("URL", "URL"), ("PushURL", "Push URL")] {
+            remoteControls.append(toggle(title, value: definition?.remoteSearchInParts.contains(part) ?? false) { [weak self] value in
                 self?.change { if value { $0.remoteSearchInParts.insert(part) } else { $0.remoteSearchInParts.remove(part) } }
             })
         }
@@ -499,7 +500,7 @@ final class RevisionLinksSettingsEditor: NSView, NSTableViewDataSource, NSTableV
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        if tableView === categories { return NSTextField(labelWithString: definitions[row].name) }
+        if tableView === categories { return TableLabel(labelWithString: definitions[row].name) }
         let formats = definitions[selectedIndex].formats
         let caption = tableColumn?.identifier.rawValue == "Caption"
         let value = row < formats.count ? (caption ? formats[row].caption : formats[row].format) : ""

@@ -1,3 +1,4 @@
+import GitExtensionsCore
 import AppKit
 import SwiftUI
 
@@ -318,6 +319,36 @@ final class FileViewerTableView: NSTableView {
     var onShortcut: ((FileViewerShortcut) -> Bool)?
     var onScrollBoundary: ((Bool) -> Void)?
     private var lastBoundary = -Double.infinity
+    private var widestLine: CGFloat = 0
+
+    func fitColumn(to lines: [DiffLine], gutterMetrics: DiffGutterMetrics, showsNonPrintingCharacters: Bool) {
+        columnAutoresizingStyle = .noColumnAutoresizing
+        widestLine = DiffLineCellView.width(of: lines, gutterMetrics: gutterMetrics, showsNonPrintingCharacters: showsNonPrintingCharacters)
+        fitColumnToViewport()
+    }
+
+    private func fitColumnToViewport() {
+        guard columnAutoresizingStyle == .noColumnAutoresizing, let column = tableColumns.first, let clip = enclosingScrollView?.contentView else { return }
+        let width = max(clip.bounds.width - rect(ofColumn: 0).minX * 2, widestLine, column.minWidth)
+        if abs(column.width - width) > 0.5 { column.width = width }
+    }
+
+    func reveal(_ range: NSRange, of line: DiffLine, row: Int, gutterMetrics: DiffGutterMetrics, showsNonPrintingCharacters: Bool) {
+        scrollRowToVisible(row)
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let span = DiffLineCellView.horizontalSpan(
+            of: range, in: line, gutterMetrics: gutterMetrics, showsNonPrintingCharacters: showsNonPrintingCharacters)
+        let end = min(span.upperBound + 16, frame.width)
+        let start = end <= clip.bounds.width ? 0 : min(span.lowerBound, max(span.lowerBound - 16, end - clip.bounds.width))
+        let row = rect(ofRow: row)
+        scrollToVisible(NSRect(x: start, y: row.minY, width: min(end - start, clip.bounds.width), height: row.height))
+    }
+
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        fitColumnToViewport()
+    }
+
     override func scrollWheel(with event: NSEvent) {
         if let callback = onScrollBoundary, let scroll = enclosingScrollView,
            event.scrollingDeltaX == 0, event.scrollingDeltaY != 0,
@@ -547,7 +578,7 @@ final class HotkeysSettingsEditor: NSView, NSTableViewDataSource, NSTableViewDel
             let command = visibleCommands[row]
             text = tableColumn?.identifier.rawValue == "Command" ? command.title : ApplicationHotkeys.chord(command.id, overrides: overrides).title
         }
-        let label = NSTextField(labelWithString: text)
+        let label = TableLabel(labelWithString: text)
         label.lineBreakMode = .byTruncatingTail
         label.toolTip = text
         return label

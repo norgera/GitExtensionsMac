@@ -190,6 +190,10 @@ extension GitRepositoryModule: RepositoryReflogDataSource {
     }
 
     package func loadReflogRevision(_ objectID: ObjectID) async throws -> Commit {
+        try await loadRevision(objectID, references: [])
+    }
+
+    package func loadRevision(_ objectID: ObjectID, references: [RevisionReference]) async throws -> Commit {
         guard let repository = resolvedRepository else { throw RepositoryReflogError.unavailable }
         let result = try await git.run(GitReflogCommands.revision(objectID), in: repository.rootURL)
         guard result.succeeded else { throw commandError(from: result) }
@@ -197,6 +201,6 @@ extension GitRepositoryModule: RepositoryReflogDataSource {
               record.objectID == objectID else {
             throw RepositoryReflogError.invalidReference(objectID.string)
         }
-        return RevisionCommitBuilder.revision(record, references: [])
+        return RevisionCommitBuilder.revision(record, references: references)
     }
 }

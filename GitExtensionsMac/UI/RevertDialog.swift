@@ -31,6 +31,7 @@ enum RevertDialog {
 
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 owner.endSheet(panel)
                 continuation.resume(returning: result)
             }

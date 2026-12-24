@@ -220,7 +220,6 @@ package struct ScriptInvocation: Sendable {
 package enum ScriptExecutionOutcome: Sendable {
     case completed(GitCommandResult)
     case started(processID: Int32)
-    case pluginCompleted
 }
 
 package enum ScriptExecution {
@@ -371,6 +370,10 @@ package enum ScriptExecution {
 
     package static func run(_ invocation: ScriptInvocation, output: @escaping GitOutputHandler) async throws -> GitCommandResult {
         let process = GitProcess(executableURL: invocation.executable)
+        if ProcessOutputHistory.presentsCommands.wrappedValue {
+            let commandLine = CommandLogEntry.quoted([invocation.executable.path] + CommandLog.redacted(invocation.arguments))
+            output(GitOutputEvent(stream: .standardOutput, data: Data((commandLine + "\n").utf8)))
+        }
 
         guard ProcessOutputHistory.recordsOutput else {
             return try await process.runStreaming(arguments: invocation.arguments, in: invocation.workingDirectory,

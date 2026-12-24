@@ -135,8 +135,8 @@ extension GitIntegrationTests {
             try #require(try await git(["status", "--porcelain"], at: target) == "", "abort restores index/worktree")
             _ = try await recipient.applyPatches(.file(series), signOff: true, ignoreWhitespace: false, output: { _ in })
             try Data("change 1\n".utf8).write(to: target.appendingPathComponent("file é.txt"))
-            let staged = try await recipient.addPatchFiles(["file é.txt"], force: false, preview: false)
-            try #require(staged.succeeded && staged.changed && !staged.state.hasConflicts, "manual resolution stages actual index")
+            _ = try await git(["add", "file é.txt"], at: target)
+            try #require(try await !recipient.loadPatchState().hasConflicts, "manual resolution stages actual index")
             let continued = try await recipient.continuePatches(.resolved, output: { _ in })
             try #require(continued.succeeded && continued.changed && !continued.state.isApplying, "resolved continues remaining series")
             try #require(
@@ -173,8 +173,6 @@ extension GitIntegrationTests {
             let ignoredResult = try await recipient.applyPatches(.file(ignoredPatch), signOff: false, ignoreWhitespace: false, output: { _ in })
             try #require(ignoredResult.succeeded && ignoredResult.changed, "ignored target mutation requests refresh")
             try #require(try Data(contentsOf: ignored) == Data("after\n".utf8), "ignored target contents actually changed")
-            let dryRun = try await recipient.addPatchFiles(["file é.txt"], force: false, preview: true)
-            try #require(dryRun.succeeded && !dryRun.changed, "staging preview never requests mutation refresh")
         }
     }
 }

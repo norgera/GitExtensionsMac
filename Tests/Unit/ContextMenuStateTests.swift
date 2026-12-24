@@ -355,6 +355,29 @@ extension UnitTests {
             }
         }
 
+        @Test("Tree commands use the upstream names and descriptions") private static func treeCommandText() {
+            func titles(_ kind: RepositoryMenuNodeKind, children: Bool = false) -> [String] {
+                var context = RepositoryContextMenuContext(
+                    focused: kind, selected: [kind], selectedHaveChildren: children,
+                    selectedHaveExpandableChildren: children, selectedHaveCollapsibleChildren: children)
+                context.sortByIsGitDefault = true
+                let entries = RepositoryContextMenuBuilder.build(context)
+                for case .command(let id, _, _) in entries where kind != .group(.remotes) && !["repository.remote.fetch", "repository.remote.prune", "repository.remote.enable", "repository.remote.enableFetch", "repository.remote.disable"].contains(id) {
+                    #expect(RepositoryContextMenuBuilder.toolTips[id] != nil, "\(id) has a description")
+                }
+                return entries.compactMap { if case .command(_, let title, _) = $0 { title } else { nil } }
+            }
+            #expect(titles(.remote(enabled: true, hasHTTPURL: true)) == ["Manage…", "Deactivate", "Fetch", "Fetch and prune", "Open remote Url"])
+            #expect(titles(.remote(enabled: false, hasHTTPURL: false)) == ["Manage…", "Activate", "Activate and fetch"])
+            #expect(titles(.branchFolder, children: true) == ["Create Branch…", "Delete All", "Collapse", "Expand"])
+            #expect(titles(.worktree(isCurrent: false, pathExists: true)) == ["Open worktree", "Delete worktree…", "Copy path", "Show in Finder"])
+            #expect(titles(.submodule(isCurrent: true)) == ["Open in new instance", "Manage…", "Update", "Synchronize", "Reset", "Stash", "Commit"])
+            _ = titles(.localBranch(isCurrent: false))
+            _ = titles(.remoteBranch)
+            _ = titles(.tag)
+            _ = titles(.stash)
+        }
+
         @Test("Checkout branch tree commands") private static func testCheckoutBranchTreeCommands() {
             var remoteContext = RepositoryContextMenuContext(
                 focused: .remoteBranch,
@@ -640,6 +663,37 @@ extension UnitTests {
             preferences.rootOrder = [.tags, .branches, .remotes, .worktrees, .submodules, .stashes]
             let roots = RepositoryTreeBuilder.build(references: state, navigation: navigation, preferences: preferences)
             #expect(roots.map(\.title) == ["Tags", "Branches", "Remotes", "Submodules", "Stashes"], "tree: visibility and persisted root order are honored")
+        }
+
+        @Test("Bisect refs lead the repository tree") private static func testRepositoryTreeBisect() {
+            let ids = ["bad", "good-one", "good-two", "skipped"].map(testObjectID)
+            func reference(_ name: String, _ kind: RevisionReference.Kind) -> RevisionReference {
+                .init(id: "refs/bisect/\(name)", name: "bisect/\(name)", kind: kind)
+            }
+            let good = [ids[1], ids[2]].sorted { $0.string < $1.string }
+            let references = RepositoryReferenceState(
+                branches: [], tags: [],
+                referencesByCommit: [
+                    ids[0]: [reference("bad", .bisectBad)], good[0]: [reference("good-\(good[0].string)", .bisectGood)],
+                    good[1]: [reference("good-\(good[1].string)", .bisectGood)], ids[3]: [reference("skip-\(ids[3].string)", .bisect)],
+                ])
+            let navigation = RepositoryNavigationState(remotes: [], stashes: [], worktrees: [], submodules: [])
+            let roots = RepositoryTreeBuilder.build(references: references, navigation: navigation, preferences: .init())
+            #expect(roots.first?.title == "Bisect" && roots.first?.symbolName == "Bisect" && roots.count > 1, "the Bisect tree is the first root")
+            let nodes = roots.first?.children ?? []
+            #expect(
+                nodes.map(\.title) == ["bad", "good-\(good[0].shortString)", "good-\(good[1].shortString)", "skip-\(ids[3].shortString)"],
+                "bad, good and skipped refs show shortened hashes: \(nodes.map(\.title))")
+            #expect(nodes.map(\.symbolName) == ["BisectBad", "BisectGood", "BisectGood", "BisectSkip"], "bisect icons")
+            #expect(nodes.last?.toolTip == "refs/bisect/skip-\(ids[3].string)", "the tooltip shows the complete ref name")
+            let without = RepositoryTreeBuilder.build(
+                references: .init(branches: [], tags: [], referencesByCommit: [:]), navigation: navigation, preferences: .init())
+            #expect(!without.contains { $0.title == "Bisect" }, "the tree is absent without bisect refs")
+            let menu = RepositoryContextMenuBuilder.build(
+                .init(
+                    focused: .group(.bisect), selected: [.group(.bisect)], selectedHaveChildren: true, selectedHaveExpandableChildren: true,
+                    selectedHaveCollapsibleChildren: true))
+            #expect(menu.entry(id: "repository.root.moveUp") == nil && menu.entry(id: "repository.expand") != nil, "the Bisect tree cannot be moved")
         }
 
         @Test("Repository tree ref sorting") private static func testRepositoryTreeRefSorting() {

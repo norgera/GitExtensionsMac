@@ -166,6 +166,25 @@
 		CE900000000000000000000A /* AppearanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE9000000000000000000009 /* AppearanceTests.swift */; };
 		CE90000000000000000000F2 /* DialogBehaviorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000000F1 /* DialogBehaviorTests.swift */; };
 		CE9000000000000000000102 /* EyeClosed.png in Resources */ = {isa = PBXBuildFile; fileRef = CE9000000000000000000101 /* EyeClosed.png */; };
+		CE90000000000000000A0002 /* Renamed.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0001 /* Renamed.png */; };
+		CE90000000000000000A0004 /* BranchDelete.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0003 /* BranchDelete.png */; };
+		CE90000000000000000A0006 /* BisectStop.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0005 /* BisectStop.png */; };
+		CE90000000000000000A0008 /* ResetAnotherBranchToHere.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0007 /* ResetAnotherBranchToHere.png */; };
+		CE90000000000000000A0010 /* TagDelete.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0009 /* TagDelete.png */; };
+		CE90000000000000000A0012 /* ArchiveRevision.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0011 /* ArchiveRevision.png */; };
+		CE90000000000000000A0014 /* Advanced.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0013 /* Advanced.png */; };
+		CE90000000000000000A0016 /* AdvancedSettings.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0015 /* AdvancedSettings.png */; };
+		CE90000000000000000A0018 /* Integration.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0017 /* Integration.png */; };
+		CE90000000000000000A0020 /* PullRequest.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0019 /* PullRequest.png */; };
+		CE90000000000000000A0022 /* ShowThisBranchOnly.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0021 /* ShowThisBranchOnly.png */; };
+		CE90000000000000000A0024 /* PullFetchPrune.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0023 /* PullFetchPrune.png */; };
+		CE90000000000000000A0026 /* Globe.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0025 /* Globe.png */; };
+		CE90000000000000000A0028 /* SortBy.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0027 /* SortBy.png */; };
+		CE90000000000000000A0102 /* GitExtensionsLogo16.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0101 /* GitExtensionsLogo16.png */; };
+		CE90000000000000000A0202 /* StageAllFiltered.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0201 /* StageAllFiltered.png */; };
+		CE90000000000000000A0204 /* UnstageAllFiltered.png in Resources */ = {isa = PBXBuildFile; fileRef = CE90000000000000000A0203 /* UnstageAllFiltered.png */; };
+		CE9000000000000000000202 /* EyeOpened.png in Resources */ = {isa = PBXBuildFile; fileRef = CE9000000000000000000201 /* EyeOpened.png */; };
+		CE9000000000000000000302 /* Checkout.png in Resources */ = {isa = PBXBuildFile; fileRef = CE9000000000000000000301 /* Checkout.png */; };
 		CE9000000000000000000104 /* SelectRevision.png in Resources */ = {isa = PBXBuildFile; fileRef = CE9000000000000000000103 /* SelectRevision.png */; };
 		CF76A732AD3EBBE5AD4EB526 /* MockRepositoryDataSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8649ED182D7CCB2FC9BFEC97 /* MockRepositoryDataSource.swift */; };
 		D178A21E67374AA7F31457B6 /* GitRepositoryMutations.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000004 /* GitRepositoryMutations.swift */; };
@@ -370,6 +389,10 @@
 		FE27E9D34D637D0134B46D37 /* GoToParentCommit.png in Resources */ = {isa = PBXBuildFile; fileRef = FE9E3DDF7C0F0E173D9B85AC /* GoToParentCommit.png */; };
 		FE29AEFCBCD2E5E5B1C592FE /* TreeCollapseAll.png in Resources */ = {isa = PBXBuildFile; fileRef = FE1F3B448DEC4C188AB8E162 /* TreeCollapseAll.png */; };
 		FE2DDD20EAABCA89453EC193 /* BisectGood.png in Resources */ = {isa = PBXBuildFile; fileRef = FEDCA962EA9BF79DB54E4993 /* BisectGood.png */; };
+		FE91F12848A2A11875BC91D5 /* BisectSkip.png in Resources */ = {isa = PBXBuildFile; fileRef = FED070022981DCB0515F6E98 /* BisectSkip.png */; };
+		FE91F12848A2A11875BC91E2 /* BitBucket.png in Resources */ = {isa = PBXBuildFile; fileRef = FED070022981DCB0515F6EA2 /* BitBucket.png */; };
+		FE91F12848A2A11875BC91E1 /* GitCommandLog.png in Resources */ = {isa = PBXBuildFile; fileRef = FED070022981DCB0515F6EA1 /* GitCommandLog.png */; };
+		FE4E6C796D429F6DD0B92FE3 /* Bisect.png in Resources */ = {isa = PBXBuildFile; fileRef = FEF2389FF516B18A996D6A01 /* Bisect.png */; };
 		FE306D59DA771FB804CC501B /* FileStatusUnknown.png in Resources */ = {isa = PBXBuildFile; fileRef = FEC76947C31D66044508B5DA /* FileStatusUnknown.png */; };
 		FE345A213CA257A83C20CCFF /* DollarSign.png in Resources */ = {isa = PBXBuildFile; fileRef = FE41E1D76D4BAF81B1BECEE1 /* DollarSign.png */; };
 		FE3908A0E69A0556C5599C3E /* DashboardBackgroundBlue.png in Resources */ = {isa = PBXBuildFile; fileRef = FE684933AB6D6CB690C1739F /* DashboardBackgroundBlue.png */; };
@@ -657,6 +680,25 @@
 		CE9000000000000000000009 /* AppearanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppearanceTests.swift; sourceTree = "<group>"; };
 		CE90000000000000000000F1 /* DialogBehaviorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DialogBehaviorTests.swift; sourceTree = "<group>"; };
 		CE9000000000000000000101 /* EyeClosed.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = EyeClosed.png; sourceTree = "<group>"; };
+		CE90000000000000000A0001 /* Renamed.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Renamed.png; sourceTree = "<group>"; };
+		CE90000000000000000A0003 /* BranchDelete.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = BranchDelete.png; sourceTree = "<group>"; };
+		CE90000000000000000A0005 /* BisectStop.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = BisectStop.png; sourceTree = "<group>"; };
+		CE90000000000000000A0007 /* ResetAnotherBranchToHere.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = ResetAnotherBranchToHere.png; sourceTree = "<group>"; };
+		CE90000000000000000A0009 /* TagDelete.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = TagDelete.png; sourceTree = "<group>"; };
+		CE90000000000000000A0011 /* ArchiveRevision.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = ArchiveRevision.png; sourceTree = "<group>"; };
+		CE90000000000000000A0013 /* Advanced.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Advanced.png; sourceTree = "<group>"; };
+		CE90000000000000000A0015 /* AdvancedSettings.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = AdvancedSettings.png; sourceTree = "<group>"; };
+		CE90000000000000000A0017 /* Integration.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Integration.png; sourceTree = "<group>"; };
+		CE90000000000000000A0019 /* PullRequest.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = PullRequest.png; sourceTree = "<group>"; };
+		CE90000000000000000A0021 /* ShowThisBranchOnly.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = ShowThisBranchOnly.png; sourceTree = "<group>"; };
+		CE90000000000000000A0023 /* PullFetchPrune.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = PullFetchPrune.png; sourceTree = "<group>"; };
+		CE90000000000000000A0025 /* Globe.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Globe.png; sourceTree = "<group>"; };
+		CE90000000000000000A0027 /* SortBy.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = SortBy.png; sourceTree = "<group>"; };
+		CE90000000000000000A0101 /* GitExtensionsLogo16.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = GitExtensionsLogo16.png; sourceTree = "<group>"; };
+		CE90000000000000000A0201 /* StageAllFiltered.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = StageAllFiltered.png; sourceTree = "<group>"; };
+		CE90000000000000000A0203 /* UnstageAllFiltered.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = UnstageAllFiltered.png; sourceTree = "<group>"; };
+		CE9000000000000000000201 /* EyeOpened.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = EyeOpened.png; sourceTree = "<group>"; };
+		CE9000000000000000000301 /* Checkout.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Checkout.png; sourceTree = "<group>"; };
 		CE9000000000000000000103 /* SelectRevision.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = SelectRevision.png; sourceTree = "<group>"; };
 		CF33F0EB3F8DB1738220F2F0 /* CommitDetailViewController.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = CommitDetailViewController.swift; sourceTree = "<group>"; };
 		D10000000000000000000001 /* GitRevert.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = GitRevert.swift; sourceTree = "<group>"; };
@@ -891,6 +933,10 @@
 		FED3B2A0FEDC5BF0EE06F102 /* DashboardFolderError.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = DashboardFolderError.png; sourceTree = "<group>"; };
 		FEDB5B3D65723EA0CE9299C0 /* Unmerged.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Unmerged.png; sourceTree = "<group>"; };
 		FEDCA962EA9BF79DB54E4993 /* BisectGood.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = BisectGood.png; sourceTree = "<group>"; };
+		FED070022981DCB0515F6E98 /* BisectSkip.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = BisectSkip.png; sourceTree = "<group>"; };
+		FED070022981DCB0515F6EA2 /* BitBucket.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = BitBucket.png; sourceTree = "<group>"; };
+		FED070022981DCB0515F6EA1 /* GitCommandLog.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = GitCommandLog.png; sourceTree = "<group>"; };
+		FEF2389FF516B18A996D6A01 /* Bisect.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Bisect.png; sourceTree = "<group>"; };
 		FEDDC74615927401B68CD4F4 /* FileStatusRemovedOnlyA.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = FileStatusRemovedOnlyA.png; sourceTree = "<group>"; };
 		FEDFF7B33B96A7A594128D34 /* Translate.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = Translate.png; sourceTree = "<group>"; };
 		FEE12F30D325C49D80486797 /* FileStatusModifiedUnequal.png */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = image.png; path = FileStatusModifiedUnequal.png; sourceTree = "<group>"; };
@@ -1133,6 +1179,25 @@
 				6A24413BFF8EB43D5138D596 /* BranchRemote.png */,
 				736BEFF0764DB9636402383B /* BranchRemoteMerged.png */,
 				CE9000000000000000000101 /* EyeClosed.png */,
+				CE90000000000000000A0001 /* Renamed.png */,
+				CE90000000000000000A0003 /* BranchDelete.png */,
+				CE90000000000000000A0005 /* BisectStop.png */,
+				CE90000000000000000A0007 /* ResetAnotherBranchToHere.png */,
+				CE90000000000000000A0009 /* TagDelete.png */,
+				CE90000000000000000A0011 /* ArchiveRevision.png */,
+				CE90000000000000000A0013 /* Advanced.png */,
+				CE90000000000000000A0015 /* AdvancedSettings.png */,
+				CE90000000000000000A0017 /* Integration.png */,
+				CE90000000000000000A0019 /* PullRequest.png */,
+				CE90000000000000000A0021 /* ShowThisBranchOnly.png */,
+				CE90000000000000000A0023 /* PullFetchPrune.png */,
+				CE90000000000000000A0025 /* Globe.png */,
+				CE90000000000000000A0027 /* SortBy.png */,
+				CE90000000000000000A0101 /* GitExtensionsLogo16.png */,
+				CE90000000000000000A0201 /* StageAllFiltered.png */,
+				CE90000000000000000A0203 /* UnstageAllFiltered.png */,
+				CE9000000000000000000201 /* EyeOpened.png */,
+				CE9000000000000000000301 /* Checkout.png */,
 				CE9000000000000000000103 /* SelectRevision.png */,
 				9A1FF8D98ACFB8DA98022E0F /* BrowseFileExplorer.png */,
 				5F52EBD8640BF58DF6B2F2D8 /* CollapseAll.png */,
@@ -1259,6 +1324,10 @@
 				FEE95E7E584D8C7A91CFFCA1 /* StatusBadgeError.png */,
 				FE45062DFE1DF088DAFEF5D1 /* BisectBad.png */,
 				FEDCA962EA9BF79DB54E4993 /* BisectGood.png */,
+				FED070022981DCB0515F6E98 /* BisectSkip.png */,
+				FED070022981DCB0515F6EA2 /* BitBucket.png */,
+				FED070022981DCB0515F6EA1 /* GitCommandLog.png */,
+				FEF2389FF516B18A996D6A01 /* Bisect.png */,
 				FEA9056952C44146831722C4 /* FixupAndSquashMessageMarker.png */,
 				FE2D6BE55F20131DE8D0E8A1 /* Date.png */,
 				FD9100000000000000000006 /* User80.png */,
@@ -1712,6 +1781,25 @@
 				7B38CAF4FFA1A14E8136E98B /* BranchRemote.png in Resources */,
 				A42057411418B499243502D5 /* BranchRemoteMerged.png in Resources */,
 				CE9000000000000000000102 /* EyeClosed.png in Resources */,
+				CE90000000000000000A0002 /* Renamed.png in Resources */,
+				CE90000000000000000A0004 /* BranchDelete.png in Resources */,
+				CE90000000000000000A0006 /* BisectStop.png in Resources */,
+				CE90000000000000000A0008 /* ResetAnotherBranchToHere.png in Resources */,
+				CE90000000000000000A0010 /* TagDelete.png in Resources */,
+				CE90000000000000000A0012 /* ArchiveRevision.png in Resources */,
+				CE90000000000000000A0014 /* Advanced.png in Resources */,
+				CE90000000000000000A0016 /* AdvancedSettings.png in Resources */,
+				CE90000000000000000A0018 /* Integration.png in Resources */,
+				CE90000000000000000A0020 /* PullRequest.png in Resources */,
+				CE90000000000000000A0022 /* ShowThisBranchOnly.png in Resources */,
+				CE90000000000000000A0024 /* PullFetchPrune.png in Resources */,
+				CE90000000000000000A0026 /* Globe.png in Resources */,
+				CE90000000000000000A0028 /* SortBy.png in Resources */,
+				CE90000000000000000A0102 /* GitExtensionsLogo16.png in Resources */,
+				CE90000000000000000A0202 /* StageAllFiltered.png in Resources */,
+				CE90000000000000000A0204 /* UnstageAllFiltered.png in Resources */,
+				CE9000000000000000000202 /* EyeOpened.png in Resources */,
+				CE9000000000000000000302 /* Checkout.png in Resources */,
 				CE9000000000000000000104 /* SelectRevision.png in Resources */,
 				1E181ADEC28E4656CA8BB1A7 /* BrowseFileExplorer.png in Resources */,
 				5F4A5460DF25854231476821 /* CollapseAll.png in Resources */,
@@ -1838,6 +1926,10 @@
 				FE1A412DD047065579D2BCDB /* StatusBadgeError.png in Resources */,
 				FE112011AC49F2C851F67EAC /* BisectBad.png in Resources */,
 				FE2DDD20EAABCA89453EC193 /* BisectGood.png in Resources */,
+				FE91F12848A2A11875BC91D5 /* BisectSkip.png in Resources */,
+				FE91F12848A2A11875BC91E2 /* BitBucket.png in Resources */,
+				FE91F12848A2A11875BC91E1 /* GitCommandLog.png in Resources */,
+				FE4E6C796D429F6DD0B92FE3 /* Bisect.png in Resources */,
 				FEE712842A88B8D6816B97B6 /* FixupAndSquashMessageMarker.png in Resources */,
 				FE05AF3A2AA222D816ADE496 /* Date.png in Resources */,
 				FD9100000000000000000005 /* User80.png in Resources */,

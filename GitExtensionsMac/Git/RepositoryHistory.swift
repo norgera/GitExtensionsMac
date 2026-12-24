@@ -44,7 +44,7 @@ package struct RecentRepositorySettings: Codable, Equatable, Sendable {
     package var sortTopRepos = false
 
     package var sortRecentRepos = false
-    package var shorteningStrategy: ShorteningRecentRepoPathStrategy = .none
+    package var shorteningStrategy: ShorteningRecentRepoPathStrategy = .mostSignDir
 
     package var comboMinWidth = 0
 
@@ -69,7 +69,7 @@ package struct RecentRepositorySettings: Codable, Equatable, Sendable {
         hideTopRepositoriesFromRecentList = (try? values.decodeIfPresent(Bool.self, forKey: .hideTopRepositoriesFromRecentList)) ?? false
         sortTopRepos = (try? values.decodeIfPresent(Bool.self, forKey: .sortTopRepos)) ?? false
         sortRecentRepos = (try? values.decodeIfPresent(Bool.self, forKey: .sortRecentRepos)) ?? false
-        shorteningStrategy = (try? values.decodeIfPresent(ShorteningRecentRepoPathStrategy.self, forKey: .shorteningStrategy)) ?? ShorteningRecentRepoPathStrategy.none
+        shorteningStrategy = (try? values.decodeIfPresent(ShorteningRecentRepoPathStrategy.self, forKey: .shorteningStrategy)) ?? .mostSignDir
         comboMinWidth = (try? values.decodeIfPresent(Int.self, forKey: .comboMinWidth)) ?? 0
         showCurrentBranch = (try? values.decodeIfPresent(Bool.self, forKey: .showCurrentBranch)) ?? true
     }
@@ -172,7 +172,6 @@ package struct RecentRepoSplitter {
             if !suffix.isEmpty { suffix = suffix.trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
 
             info.caption = (info.shortName ?? "") + (suffix.isEmpty ? "" : " (\(suffix))")
-            info.dirInfo = RepositoryHistory.parentDirectory(dirInfo)
         } else {
             info.caption = info.repo.path
         }
@@ -193,7 +192,10 @@ package struct RecentRepoSplitter {
         if info.fullPath || !exists { list.append(info) } else { pending.append(info) }
         ordered.values[caption] = list
 
-        for repo in pending { addToOrderedSignDir(&ordered, repo, shortenPath: shortenPath) }
+        for repo in pending {
+            repo.dirInfo = repo.dirInfo.flatMap(RepositoryHistory.parentDirectory)
+            addToOrderedSignDir(&ordered, repo, shortenPath: shortenPath)
+        }
     }
 
     private func addToOrderedMiddleDots(_ ordered: inout OrderedCaptions, _ info: RecentRepoInfo) {

@@ -181,12 +181,14 @@ enum GitPullCommandBuilder {
     static func arguments(
         for request: RepositoryPullRequest,
         configureFetchParallel: Bool,
-        configureSubmoduleFetchJobs: Bool
+        configureSubmoduleFetchJobs: Bool,
+        configurePullRebase: Bool = false
     ) throws -> [String] {
         try validateShape(request)
         var arguments: [String] = []
         if configureFetchParallel { arguments += ["-c", "fetch.parallel=0"] }
         if configureSubmoduleFetchJobs { arguments += ["-c", "submodule.fetchjobs=0"] }
+        if configurePullRebase, request.mode == .merge { arguments += ["-c", "pull.rebase=false"] }
         if request.mode == .fetch {
             arguments += ["fetch", "--progress", request.source.commandValue]
             if case .allRemotes = request.source {
@@ -378,10 +380,12 @@ extension GitRepositoryModule: RepositoryPullingDataSource {
         try await beforeExecution()
         let fetchParallel = try await optionalConfig("fetch.parallel", repository: repository) == nil
         let submoduleJobs = try await optionalConfig("submodule.fetchjobs", repository: repository) == nil
+        let pullRebase = try await optionalConfig("pull.rebase", repository: repository) == nil
         let arguments = try GitPullCommandBuilder.arguments(
             for: request,
             configureFetchParallel: fetchParallel,
-            configureSubmoduleFetchJobs: submoduleJobs
+            configureSubmoduleFetchJobs: submoduleJobs,
+            configurePullRebase: pullRebase
         )
         let command = try await git.runStreaming(
             GitCommand(arguments: arguments, accessesRemote: true, changesRepositoryState: true),

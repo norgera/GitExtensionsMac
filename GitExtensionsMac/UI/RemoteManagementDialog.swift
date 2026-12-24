@@ -29,6 +29,7 @@ enum RemoteManagementDialog {
         let controller = NSWindowController(window: window)
         content.onClose = onClose
         window.delegate = content
+        OwnedModalWindow.center(window, over: OwnedModalWindow.defaultOwner)
         controller.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         return controller
@@ -106,24 +107,23 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
     private let tabs = NSTabView()
     private let outline = NSOutlineView()
     private let trackingTable = NSTableView()
-    private let nameField = NSTextField()
+    private let nameField = NSTextField(string: "")
     private let urlField = NSComboBox()
     private let separatePushURL = NSButton(checkboxWithTitle: "Separate Push Url", target: nil, action: nil)
     private let pushURLField = NSComboBox()
-    private let prefixField = NSTextField()
+    private let prefixField = NSTextField(string: "")
     private let colorWell = RemoteColorWell()
     private let resetColorButton = NSButton(title: "Default color", target: nil, action: nil)
     private let urlLabel = NSTextField(labelWithString: "Url")
     private var pushURLRow: NSGridRow?
     private var colorRow: NSGridRow?
     private var prefixRow: NSGridRow?
-    private let advancedButton = NSButton()
     private let remoteEditorBox = NSBox()
     private let saveButton = LeadingImageButton()
     private let deleteButton = NSButton()
     private let toggleButton = NSButton()
     private let status = NSTextField(labelWithString: "")
-    private let trackingLocalField = NSTextField()
+    private let trackingLocalField = NSTextField(string: "")
     private let trackingRemoteCombo = NSComboBox()
     private let trackingMergeCombo = NSComboBox()
     private let trackingSaveButton = NSButton(title: "Save changes", target: nil, action: nil)
@@ -209,12 +209,12 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         deleteButton.bezelStyle = .texturedRounded
         deleteButton.target = self
         deleteButton.action = #selector(deleteRemote)
-        deleteButton.toolTip = "Delete remote"
-        toggleButton.image = AppKitFactory.resourceImage("RemoteEnableAndFetch", accessibilityDescription: "Activate or deactivate remote")
+        deleteButton.toolTip = "Delete the selected remote"
+        toggleButton.image = AppKitFactory.resourceImage("EyeOpened", accessibilityDescription: "Activate or deactivate remote")
         toggleButton.bezelStyle = .texturedRounded
         toggleButton.target = self
         toggleButton.action = #selector(toggleRemote)
-        toggleButton.toolTip = "Activate or deactivate remote"
+        toggleButton.toolTip = "Enable or disable the selected remote"
         let actions = NSStackView(views: [add, deleteButton, toggleButton])
         actions.orientation = .vertical
         actions.spacing = 7
@@ -249,58 +249,42 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         box.boxType = .primary
         separatePushURL.target = self
         separatePushURL.action = #selector(separatePushChanged)
-        let browseURL = LeadingImageButton(title: "Browse…", target: self, action: #selector(browseRemoteURL))
-        browseURL.image = AppKitFactory.resourceImage("FolderClosed", accessibilityDescription: "Browse")
-        browseURL.imagePosition = .imageLeft
-        let browsePushURL = LeadingImageButton(title: "Browse…", target: self, action: #selector(browsePushRemoteURL))
-        browsePushURL.image = AppKitFactory.resourceImage("FolderClosed", accessibilityDescription: "Browse")
-        browsePushURL.imagePosition = .imageLeft
-        let urlRow = NSStackView(views: [urlField, browseURL])
-        urlRow.spacing = 8
-        urlField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        browseURL.widthAnchor.constraint(equalToConstant: 105).isActive = true
-        let pushURLStack = NSStackView(views: [pushURLField, browsePushURL])
-        pushURLStack.spacing = 8
-        pushURLField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        browsePushURL.widthAnchor.constraint(equalToConstant: 105).isActive = true
+        let browseURL = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseRemoteURL))
+        let browsePushURL = AppKitFactory.folderBrowseButton(target: self, action: #selector(browsePushRemoteURL))
+        for (field, button) in [(urlField, browseURL), (pushURLField, browsePushURL)] as [(NSView, NSButton)] {
+            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            button.widthAnchor.constraint(equalToConstant: 105).isActive = true
+        }
         urlLabel.alignment = .right
         resetColorButton.target = self
         resetColorButton.action = #selector(resetRemoteColor)
         let colorStack = NSStackView(views: [colorWell, resetColorButton])
         colorStack.spacing = 8
         let grid = NSGridView(views: [
-            [urlLabel, urlRow],
-            [rightLabel("Name"), nameField],
-            [NSView(), separatePushURL],
-            [rightLabel("Push Url"), pushURLStack],
-            [rightLabel("Remote color"), colorStack],
-            [rightLabel("Remote prefix"), prefixField]
+            [urlLabel, urlField, browseURL],
+            [rightLabel("Name"), nameField, NSGridCell.emptyContentView],
+            [rightLabel("Prefix"), prefixField, NSGridCell.emptyContentView],
+            [rightLabel("Color"), colorStack, NSGridCell.emptyContentView],
+            [separatePushURL, NSGridCell.emptyContentView, NSGridCell.emptyContentView],
+            [rightLabel("Push Url"), pushURLField, browsePushURL]
         ])
-        pushURLRow = grid.row(at: 3)
+        grid.yPlacement = .center
+        prefixRow = grid.row(at: 2)
+        colorRow = grid.row(at: 3)
+        grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 3), verticalRange: NSRange(location: 4, length: 1))
+        pushURLRow = grid.row(at: 5)
         pushURLRow?.isHidden = true
-        colorRow = grid.row(at: 4)
-        prefixRow = grid.row(at: 5)
         grid.column(at: 0).width = 112
+        grid.column(at: 2).width = 105
         grid.rowSpacing = 8
         grid.columnSpacing = 8
-        advancedButton.title = AppSettingsStore.shared.remoteManagementPreferences.showAdvancedOptions
-            ? "Hide advanced options"
-            : "Show advanced options"
-        advancedButton.bezelStyle = .inline
-        advancedButton.imagePosition = .imageLeading
-        advancedButton.target = self
-        advancedButton.action = #selector(toggleAdvancedOptions)
         saveButton.title = "Save changes"
         saveButton.image = NSImage(systemSymbolName: "externaldrive.fill.badge.checkmark", accessibilityDescription: "Save")
         saveButton.imagePosition = .imageLeft
         saveButton.target = self
         saveButton.action = #selector(saveRemote)
         saveButton.keyEquivalent = "\r"
-        let buttonRow = NSStackView(views: [advancedButton, saveButton])
-        buttonRow.orientation = .horizontal
-        buttonRow.alignment = .centerY
-        buttonRow.spacing = 12
-        let stack = NSStackView(views: [grid, buttonRow])
+        let stack = NSStackView(views: [grid, saveButton])
         stack.orientation = .vertical
         stack.alignment = .trailing
         stack.spacing = 14
@@ -312,23 +296,23 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
                 stack.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -12),
                 stack.topAnchor.constraint(equalTo: holder.topAnchor, constant: 12),
                 stack.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -12),
+                grid.widthAnchor.constraint(equalTo: stack.widthAnchor),
                 saveButton.widthAnchor.constraint(equalToConstant: 150)
             ])
         }
-        updateAdvancedOptions()
+        let advanced = AppSettingsStore.shared.pushPreferences.showAdvancedOptions
+        colorRow?.isHidden = !advanced
+        prefixRow?.isHidden = !advanced
         return box
     }
 
     private func makeTrackingPage() -> NSView {
         let page = NSView()
-        for (id, title, width) in [
-            ("branch", "Local branch name", 260.0),
-            ("remote", "Remote repository", 220.0),
-            ("merge", "Default merge with", 300.0)
-        ] {
+        trackingTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        for (id, title) in [("branch", "Local branch name"), ("remote", "Remote repository"), ("merge", "Default merge with")] {
             let column = NSTableColumn(identifier: .init(id))
             column.title = title
-            column.width = width
+            column.width = 240
             trackingTable.addTableColumn(column)
         }
         trackingTable.rowHeight = 24
@@ -361,6 +345,7 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
             [rightLabel("Remote repository"), trackingRemoteCombo],
             [rightLabel("Default merge with"), trackingMergeCombo]
         ])
+        detailsGrid.yPlacement = .center
         detailsGrid.column(at: 0).width = 150
         detailsGrid.column(at: 1).xPlacement = .fill
         detailsGrid.rowSpacing = 7
@@ -503,7 +488,9 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         urlLabel.stringValue = separatePushURL.state == .off ? "Url" : "Fetch Url"
         deleteButton.isEnabled = true
         toggleButton.isEnabled = true
-        toggleButton.toolTip = remote.isDisabled ? "Activate remote" : "Deactivate remote"
+        toggleButton.toolTip = remote.isDisabled
+            ? "Activate the selected remote" : "Deactivate the selected remote.\nInactive remote is completely invisible to git."
+        toggleButton.image = AppKitFactory.resourceImage(remote.isDisabled ? "EyeOpened" : "EyeClosed", accessibilityDescription: toggleButton.toolTip ?? "")
         updateSaveButtonState()
     }
 
@@ -542,26 +529,8 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         urlLabel.stringValue = hidden ? "Url" : "Fetch Url"
     }
 
-    @objc private func toggleAdvancedOptions() {
-        var preferences = AppSettingsStore.shared.remoteManagementPreferences
-        preferences.showAdvancedOptions.toggle()
-        AppSettingsStore.shared.saveRemoteManagementPreferences(preferences)
-        updateAdvancedOptions()
-    }
-
     @objc private func resetRemoteColor() {
         colorWell.color = .clear
-    }
-
-    private func updateAdvancedOptions() {
-        let visible = AppSettingsStore.shared.remoteManagementPreferences.showAdvancedOptions
-        colorRow?.isHidden = !visible
-        prefixRow?.isHidden = !visible
-        advancedButton.title = visible ? "Hide advanced options" : "Show advanced options"
-        advancedButton.image = NSImage(
-            systemSymbolName: visible ? "chevron.down" : "chevron.right",
-            accessibilityDescription: advancedButton.title
-        )
     }
 
     @objc private func browseRemoteURL() {
@@ -619,14 +588,7 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
 
     @objc private func deleteRemote() {
         guard let selected else { return }
-        let alert = NSAlert()
-        alert.messageText = "Delete remote ‘\(selected.name)’?"
-        alert.informativeText = selected.isDisabled ? "The inactive remote configuration will be removed." : "The remote and its remote-tracking references will be removed."
-        alert.alertStyle = .warning
-        alert.addButton(withTitle: "Delete")
-        alert.addButton(withTitle: "Cancel")
-        alert.buttons[0].keyEquivalent = ""
-        alert.buttons[1].keyEquivalent = "\r"
+        let alert = MutationDialogs.question("Delete", "Are you sure you want to delete this remote?", defaultNo: true)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         mutate("Deleting remote…", selectingRemote: nil, selectingLocalBranch: nil, selectingTab: .remotes) { [source] in
             try await source.deleteRemote(named: selected.name, disabled: selected.isDisabled)
@@ -704,6 +666,10 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
 
     private func showError(_ error: Error) {
         let alert = NSAlert(error: error)
+        if case RepositoryRemoteManagementError.duplicateName = error {
+            alert.messageText = "Message"
+            alert.informativeText = error.localizedDescription
+        }
         if let window = view.window { alert.beginSheetModal(for: window) }
     }
 
@@ -767,7 +733,7 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         case "remote": configuration.remoteName ?? ""
         default: configuration.mergeBranch ?? ""
         }
-        let field = NSTextField(labelWithString: value)
+        let field = TableLabel(labelWithString: value)
         field.lineBreakMode = .byTruncatingMiddle
         return field
     }

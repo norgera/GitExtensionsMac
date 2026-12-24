@@ -2,17 +2,6 @@ import GitExtensionsCore
 import GitCommands
 import AppKit
 
-enum ConflictSequencerAction: Equatable, Sendable {
-    case none
-    case continued
-    case aborted
-}
-
-struct ConflictResolutionResult: Sendable {
-    let repositoryChanged: Bool
-    let sequencerAction: ConflictSequencerAction
-}
-
 @MainActor
 enum WorkflowManagementDialogs {
     static func manageStashes(
@@ -31,63 +20,43 @@ enum WorkflowManagementDialogs {
             initialStash: initialStash,
             owner: window,
             openWithDifftool: openWithDifftool,
-            resolveConflicts: { stashWindow in
-                await resolveConflicts(source: source, window: stashWindow, scriptHooks: scriptHooks)
+            handleMergeConflicts: { stashWindow in
+                await handleMergeConflicts(source: source, window: stashWindow, offerCommit: false, scriptHooks: scriptHooks)
             }
         )
+    }
+
+    static func handleMergeConflicts(
+        source: any RepositoryConflictResolutionDataSource,
+        window: NSWindow,
+        offerCommit: Bool,
+        scriptHooks: ApplicationScriptHooks? = nil
+    ) async -> Bool {
+        guard await MutationDialogs.confirmResolveUnresolvedConflicts(window: window) else { return false }
+        let changed = await resolveConflicts(source: source, window: window, offerCommit: offerCommit, scriptHooks: scriptHooks)
+        if (try? await (source as? any RepositoryPatchingDataSource)?.loadPatchState())?.isApplying == true {
+            let question = MutationDialogs.question("Patch apply", "You are in the middle of a patch apply, continue patch apply?")
+            if await MutationDialogs.confirm(question, window: window) {
+                GitUICommands.commands(for: source as AnyObject)?.startPatch(.apply)
+            }
+        } else if let rebase = source as? any RepositoryRebaseDataSource, (try? await rebase.loadRebaseState())?.inProgress == true {
+            let question = MutationDialogs.question("Rebase", "You are in the middle of a rebase, continue rebase?")
+            if await MutationDialogs.confirm(question, window: window) {
+                return await manageRebase(source: rebase, window: window, scriptHooks: scriptHooks) || changed
+            }
+        }
+        return changed
     }
 
     static func resolveConflicts(
         source: any RepositoryConflictResolutionDataSource,
         window: NSWindow,
-        offerCommit: Bool? = nil,
+        offerCommit: Bool = true,
         scriptHooks: ApplicationScriptHooks? = nil
     ) async -> Bool {
-        await presentConflictResolver(
-            source: source,
-            window: window,
-            offerMergeCommit: offerCommit, scriptHooks: scriptHooks
-        ).repositoryChanged
-    }
-
-    static func resolveCherryPickConflicts(
-        source: any RepositoryCherryPickDataSource,
-        window: NSWindow,
-        scriptHooks: ApplicationScriptHooks? = nil
-    ) async -> ConflictResolutionResult {
-        await presentConflictResolver(source: source, window: window, scriptHooks: scriptHooks)
-    }
-
-    static func resolveRevertConflicts(
-        source: any RepositoryRevertingDataSource,
-        window: NSWindow,
-        scriptHooks: ApplicationScriptHooks? = nil
-    ) async -> ConflictResolutionResult {
-        await presentConflictResolver(source: source, window: window, scriptHooks: scriptHooks)
-    }
-
-    static func resolveMergeConflicts(
-        source: any RepositoryMergingDataSource,
-        offerCommit: Bool,
-        window: NSWindow,
-        scriptHooks: ApplicationScriptHooks? = nil
-    ) async -> ConflictResolutionResult {
-        await presentConflictResolver(
-            source: source,
-            window: window,
-            offerMergeCommit: offerCommit, scriptHooks: scriptHooks
-        )
-    }
-
-    private static func presentConflictResolver(
-        source: any RepositoryConflictResolutionDataSource,
-        window: NSWindow,
-        offerMergeCommit: Bool? = nil,
-        scriptHooks: ApplicationScriptHooks? = nil
-    ) async -> ConflictResolutionResult {
         let controller = ConflictResolverViewController(
             source: source,
-            offerMergeCommit: offerMergeCommit
+            offerCommit: offerCommit
         )
         controller.scriptHooks = scriptHooks
         controller.fileHistory = ConflictResolverFileHistory.handler(for: source)
@@ -101,12 +70,48 @@ enum WorkflowManagementDialogs {
         panel.delegate = controller
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 NSApp.stopModal()
                 panel.orderOut(nil)
                 continuation.resume(returning: result)
             }
             Task { @MainActor in await OwnedModalWindow.runAsync(panel, owner: window) }
         }
+    }
+
+    static func presentCommit(
+        source: any RepositoryCommitWorkflowDataSource,
+        owner: NSWindow,
+        scriptHooks: ApplicationScriptHooks?,
+        onRepositoryChanged: @escaping () -> Void,
+        onClose: @escaping () -> Void
+    ) -> NSWindowController? {
+        let commands = GitUICommands.commands(for: source as AnyObject)
+        guard commands?.pluginEvent("PreCommit") != false else {
+            onClose()
+            return nil
+        }
+        return CommitWorkflowDialog.present(
+            source: source,
+            pushSource: source as? any RepositoryPushingDataSource,
+            initialMode: .normal,
+            head: nil,
+            draft: nil,
+            owner: owner,
+            onManageRemotes: { [weak commands] remote, branch in commands?.startRemoteManagement(selectedRemote: remote, selectedLocalBranch: branch) },
+            onDifftool: { [weak commands] commit, file in commands?.startDifftool(commit: commit, file: file) },
+            onBlame: { [weak commands] file, window in _ = commands?.startFileHistory(file: file.path, showBlame: true, owner: window) },
+            onFileHistory: { [weak commands] file, window in _ = commands?.startFileHistory(file: file.path, owner: window) },
+            scriptHooks: scriptHooks,
+            onEditIgnoredFiles: { [weak commands] localExclude, window, completion in
+                commands?.startEditGitIgnore(localExclude: localExclude, owner: window, onClosed: completion)
+            },
+            onRepositoryChanged: { _ in onRepositoryChanged() },
+            onClose: { [weak commands] in
+                commands?.pluginEvent("PostCommit", succeeded: true)
+                onClose()
+            }
+        )
     }
 
     static func manageRebase(
@@ -126,6 +131,7 @@ enum WorkflowManagementDialogs {
         panel.delegate = controller
         return await withCheckedContinuation { continuation in
             controller.onClose = { changed in
+                controller.onClose = nil
                 window.endSheet(panel)
                 continuation.resume(returning: changed)
             }
@@ -143,6 +149,7 @@ enum WorkflowManagementDialogs {
         window: NSWindow,
         initialOnto: String? = nil,
         startImmediately: Bool? = nil,
+        squashesFixups: Bool = false,
         scriptHooks: ApplicationScriptHooks? = nil
     ) async -> Bool {
         let controller = RebaseManagerViewController(
@@ -153,7 +160,8 @@ enum WorkflowManagementDialogs {
             advancedFrom: advancedFrom,
             showAdvancedOptions: showAdvancedOptions,
             initialOnto: initialOnto,
-            startImmediately: startImmediately
+            startImmediately: startImmediately,
+            squashesFixups: squashesFixups
         )
         controller.scriptHooks = scriptHooks
         let panel = NSPanel(contentViewController: controller)
@@ -164,7 +172,7 @@ enum WorkflowManagementDialogs {
         panel.setFrameAutosaveName("GitExtensionsMac.Rebase")
         controller.panel = panel; panel.delegate = controller
         return await withCheckedContinuation { continuation in
-            controller.onClose = { changed in window.endSheet(panel); continuation.resume(returning: changed) }
+            controller.onClose = { changed in controller.onClose = nil; window.endSheet(panel); continuation.resume(returning: changed) }
             window.beginSheet(panel)
         }
     }
@@ -183,6 +191,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
     private let initialActions: [ObjectID: RepositoryRebaseTodoAction]
     private let advancedFrom: String?
     private let showsAdvancedOptions: Bool
+    private let squashesFixups: Bool
     private let table = NSTableView()
     private let currentBranch = NSTextField(labelWithString: "Current branch:")
     private let rebaseExplanation = NSTextField(labelWithString: "Rebase current branch on top of another branch")
@@ -211,7 +220,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
     private let updateRefsOption = NSButton(checkboxWithTitle: "Update dependent refs", target: nil, action: nil)
     let specificRangeOption = NSButton(checkboxWithTitle: "Specific range", target: nil, action: nil)
     let fromField = NSTextField(string: "")
-    let chooseFromButton = NSButton(title: "…", target: nil, action: nil)
+    let chooseFromButton = NSButton(image: AppKitFactory.resourceImage("SelectRevision", accessibilityDescription: "Choose commit") ?? NSImage(), target: nil, action: nil)
     private let toField = NSComboBox()
     private let startButton = NSButton(title: "Rebase", target: nil, action: nil)
     private let helpPanel = NSView()
@@ -227,6 +236,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
     private var skippedCommitIDs = Set<String>()
     private var didClose = false
     private var didAutoStart = false
+    private var fittedTableWidth: CGFloat = 0
 
     init(
         source: any RepositoryRebaseDataSource,
@@ -236,8 +246,10 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         advancedFrom: String? = nil,
         showAdvancedOptions: Bool = false,
         initialOnto: String? = nil,
-        startImmediately: Bool? = nil
+        startImmediately: Bool? = nil,
+        squashesFixups: Bool = false
     ) {
+        self.squashesFixups = squashesFixups
         self.source = source; self.target = target; initiallyInteractive = interactive
         self.initialOnto = initialOnto
         self.startsImmediately = startImmediately ?? !showAdvancedOptions
@@ -267,6 +279,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         ] {
             let column = NSTableColumn(identifier: .init(id)); column.title = title; column.width = width
             column.resizingMask = id == "Subject" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            if id == "Subject" { column.minWidth = 80 }
             if id == "Hash" { column.width = ceil(column.headerCell.cellSize.width + 8) }
             table.addTableColumn(column)
         }
@@ -275,6 +288,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         table.usesAlternatingRowBackgroundColors = true
         table.delegate = self
         table.dataSource = self
+        table.target = self; table.doubleAction = #selector(showPatchDetails)
         scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true; scroll.borderType = .bezelBorder
 
         addFilesButton.target = self; addFilesButton.action = #selector(openCommit)
@@ -286,6 +300,8 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         abortButton.target = self; abortButton.action = #selector(abortRebase)
         cancelButton.target = self; cancelButton.action = #selector(cancelCurrentOperation); cancelButton.isHidden = true
         closeButton.target = self; closeButton.action = #selector(close); closeButton.keyEquivalent = "\u{1b}"
+        ignoreDateOption.toolTip = "Sets the author date to the current date (same as\ncommit date), ignoring the original author date."
+        committerDateOption.toolTip = "Sets the commit date to the original author date\n(instead of the current date)."
         startButton.keyEquivalent = "\r"
         startButton.image = AppKitFactory.resourceImage("Rebase", accessibilityDescription: "Rebase")
         startButton.imagePosition = .imageLeading
@@ -303,7 +319,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         configureHelpPanel()
         helpPanel.isHidden = AppSettingsStore.shared.preferences.dontShowHelpImages
         let stack = NSStackView(views: [helpPanel, content])
-        stack.orientation = .horizontal; stack.alignment = .top; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.orientation = .horizontal; stack.alignment = .top; stack.distribution = .fill; stack.spacing = 12; stack.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
@@ -316,15 +332,36 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         reload()
     }
 
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        let width = scroll.contentSize.width
+        guard width != fittedTableWidth else { return }
+        fittedTableWidth = width
+        table.sizeToFit()
+    }
+
+    @objc private func showPatchDetails() {
+        guard let panel, rebaseState.patches.indices.contains(table.selectedRow) else { return }
+        let patch = rebaseState.patches[table.selectedRow]
+        if let revision = try? ObjectID.parse(patch.revisionToken), let commands = GitUICommands.commands(for: source as AnyObject) {
+            commands.startBlameCommitDiff(revision, owner: panel)
+        } else if let file = patch.file {
+            GitUICommands.startPatchViewer(owner: panel, file: file)
+        } else {
+            Task { await MutationDialogs.showValidationError("Unable to show details of patch file.", caption: "Error", window: panel) }
+        }
+    }
+
     private func configureIdleOptions() {
         targetField.stringValue = initialOnto ?? target?.objectID?.string ?? ""
         targetField.completes = true; targetField.numberOfVisibleItems = 12
         targetField.widthAnchor.constraint(equalToConstant: 270).isActive = true
         interactiveOption.state = initiallyInteractive ? .on : .off
-        autoStashOption.state = AppSettingsStore.shared.preferences.autoStashDuringRebase ? .on : .off
+        autoStashOption.state = squashesFixups || AppSettingsStore.shared.preferences.autoStashDuringRebase ? .on : .off
+        autosquashOption.state = squashesFixups ? .on : .off
         specificRangeOption.state = advancedFrom == nil ? .off : .on
         fromField.stringValue = advancedFrom ?? ""
-        fromField.placeholderString = "From (exclusive)"; fromField.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        fromField.widthAnchor.constraint(equalToConstant: 90).isActive = true
         chooseFromButton.bezelStyle = .texturedRounded; chooseFromButton.toolTip = "Choose the lower revision"
         chooseFromButton.target = self; chooseFromButton.action = #selector(useInitialFromRevision)
         toField.placeholderString = "Current branch"; toField.completes = true; toField.numberOfVisibleItems = 12
@@ -430,11 +467,12 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         case "Status": skippedCommitIDs.contains(patch.revisionToken) && patch.status == .applied ? RepositoryRebasePatchStatus.skipped.rawValue : patch.status.rawValue
         case "Action": patch.action
         case "Author": patch.author
-        case "Date": patch.date
+        case "Date": patch.committedAt.map(CommitInfoPresentation.fullDate) ?? patch.date
         case "Hash": String(patch.revisionToken.prefix(10))
         default: patch.subject
         }
-        let cell = NSTableCellView(); let label = NSTextField(labelWithString: value)
+        let cell = NSTableCellView(); let label = NSTextField(labelWithString: value.split(whereSeparator: \.isNewline).joined(separator: " "))
+        cell.toolTip = value
         label.font = AppSettingsStore.shared.applicationFont(size: 12); label.lineBreakMode = .byTruncatingTail; label.translatesAutoresizingMaskIntoConstraints = false
         if patch.status == .applying { label.textColor = .systemOrange }
         cell.addSubview(label)
@@ -509,12 +547,12 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
     }
 
     private func populateReferences(from context: RepositoryRebaseContext) {
-        let refs = Array(Set(context.branches.map(\.name) + context.tags.map(\.name))).sorted()
+        let refs = context.branches.filter { !$0.isRemote }.map(\.name) + context.branches.filter(\.isRemote).map(\.name) + context.tags.map(\.name)
         let targetValue = targetField.stringValue
         let toValue = toField.stringValue
         targetField.removeAllItems(); targetField.addItems(withObjectValues: refs)
         toField.removeAllItems(); toField.addItems(withObjectValues: context.branches.filter { !$0.isRemote }.map(\.name).sorted())
-        targetField.stringValue = targetValue
+        targetField.stringValue = targetValue.isEmpty && !startsImmediately ? refs.first ?? "" : targetValue
         toField.stringValue = toValue.isEmpty ? (context.branches.first(where: \.isCurrent)?.name ?? "HEAD") : toValue
     }
 
@@ -522,15 +560,16 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         status runningStatus: String,
         operation: @escaping @Sendable (any RepositoryRebaseDataSource) async throws -> RepositoryMutationResult
     ) {
-        guard task == nil else { return }
+        guard task == nil, let panel else { return }
         setBusy(true, status: runningStatus)
         task = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let result = try await operation(source)
+                let source = source
+                let result = try await MutationProcessDialog.run(source: source, window: panel) { try await operation(source) }.get()
                 repositoryChanged = true
                 if case .completed = result.outcome, !(try await source.loadRebaseState()).inProgress {
-                    if result.message.localizedCaseInsensitiveContains("up to date"), let panel {
+                    if result.message.localizedCaseInsensitiveContains("up to date") {
                         await MutationDialogs.showInformation(result.message, title: "Rebase", window: panel)
                     }
                     task = nil; setBusy(false, status: result.message); finish(true)
@@ -540,7 +579,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
             } catch is CancellationError {
                 task = nil; setBusy(false, status: "Rebase operation cancelled."); await loadState()
             } catch {
-                task = nil; setBusy(false, status: error.localizedDescription); await showError(error, title: "Rebase failed"); await loadState()
+                task = nil; setBusy(false, status: error.localizedDescription); await loadState()
             }
         }
     }
@@ -572,7 +611,7 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
         }
         var preferences = AppSettingsStore.shared.preferences
         preferences.autoStashDuringRebase = autoStashOption.state == .on
-        AppSettingsStore.shared.save(preferences)
+        if !squashesFixups { AppSettingsStore.shared.save(preferences) }
         let updateRefs: Bool? = rebaseConfiguration.flatMap {
             $0.updateRefs == (updateRefsOption.state == .on) ? nil : updateRefsOption.state == .on
         }
@@ -680,9 +719,9 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
               commitWindowController == nil,
               let commitSource = source as? any RepositoryCommitWorkflowDataSource
         else { return }
-        commitWindowController = CommitWorkflowDialog.present(
-            source: commitSource, initialMode: .normal, head: nil, draft: nil, owner: panel,
-            onRepositoryChanged: { [weak self] _ in self?.repositoryChanged = true; self?.reload() },
+        commitWindowController = WorkflowManagementDialogs.presentCommit(
+            source: commitSource, owner: panel, scriptHooks: scriptHooks,
+            onRepositoryChanged: { [weak self] in self?.repositoryChanged = true; self?.reload() },
             onClose: { [weak self] in self?.commitWindowController = nil }
         )
     }
@@ -772,10 +811,11 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
     var scriptHooks: ApplicationScriptHooks?
     var fileHistory: ConflictResolverFileHistory.Handler?
     weak var panel: NSWindow?
-    var onClose: ((ConflictResolutionResult) -> Void)?
+    var onClose: ((Bool) -> Void)?
     private let source: any RepositoryConflictResolutionDataSource
     private var didShowMergeToolWarning = false
     private var pendingAlert: NSAlert?
+    private var pendingDiff: ConflictBaseDiff?
     private let table = ConflictTableView()
     var conflictTable: NSTableView { table }
     private let descriptionLabel = NSTextField(wrappingLabelWithString: "Select file")
@@ -797,13 +837,10 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
     private let chooseBaseButton = NSButton(title: "Choose base", target: nil, action: nil)
     private let solvedButton = NSButton(title: "Mark conflict as solved", target: nil, action: nil)
     private let solvedAllButton = NSButton(title: "Mark all as solved", target: nil, action: nil)
-    private let continueButton = NSButton(title: "Continue", target: nil, action: nil)
-    private let skipButton = NSButton(title: "Skip", target: nil, action: nil)
-    private let abortButton = NSButton(title: "Abort", target: nil, action: nil)
     private var state: RepositoryMutationState?
     private var mergeToolConfiguration: RepositoryMergeToolConfiguration?
-    private var availableMergeTools: [String] = []
-    private var mergeInProgress = false
+    private(set) var availableMergeTools: [String] = []
+    private var toolsTask: Task<Void, Never>?
     private(set) var conflicts: [RepositoryConflict] = []
     private var paths: [String] = []
     private var repositoryChanged = false
@@ -811,23 +848,22 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
     private var task: Task<Void, Never>?
     private var contentTask: Task<Void, Never>?
     private var didClose = false
-    private var sequencerAction = ConflictSequencerAction.none
-    private let offerMergeCommit: Bool?
+    private let offerCommit: Bool
     private var hadMergeConflicts = false
-    private var didOfferMergeCompletion = false
+    private var didFinishResolving = false
     private var selectedSide: RepositoryConflictSide = .local
     private var sideContent: [RepositoryConflictSide: RepositoryFileContent] = [:]
 
     init(
         source: any RepositoryConflictResolutionDataSource,
-        offerMergeCommit: Bool? = nil
+        offerCommit: Bool = true
     ) {
         self.source = source
-        self.offerMergeCommit = offerMergeCommit
+        self.offerCommit = offerCommit
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
-    deinit { task?.cancel(); contentTask?.cancel() }
+    deinit { task?.cancel(); contentTask?.cancel(); toolsTask?.cancel() }
 
     static let helpURL = URL(string: ApplicationShellLinks.documentationURL.absoluteString + "modify_history#handle-merge-conflicts")!
 
@@ -911,6 +947,7 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
         descriptionLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let descriptionRow = NSStackView(views: [information, descriptionLabel, mergeButton])
         descriptionRow.alignment = .centerY
+        descriptionRow.distribution = .fill
         descriptionRow.spacing = 6
         mergeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
         let list = NSStackView(views: [title, scroll, descriptionRow])
@@ -920,6 +957,7 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
         let listAndTools = NSStackView(views: [list, listButtons])
         listAndTools.orientation = .horizontal
         listAndTools.alignment = .top
+        listAndTools.distribution = .fill
         listAndTools.spacing = 8
         let details = NSGridView(views: [[localTitle, localLabel], [baseTitle, baseLabel], [remoteTitle, remoteLabel]])
         details.column(at: 0).xPlacement = .leading
@@ -962,7 +1000,7 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
     @objc private func openHelp() { NSWorkspace.shared.open(Self.helpURL) }
     func numberOfRows(in tableView: NSTableView) -> Int { paths.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let label = NSTextField(labelWithString: conflicts[row].path)
+        let label = TableLabel(labelWithString: conflicts[row].path)
         label.lineBreakMode = .byTruncatingMiddle
         label.toolTip = conflicts[row].path
         return label
@@ -972,7 +1010,15 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
         updateMergeToolButton()
     }
     @objc private func rescan() { reloadState() }
+    private func loadAvailableMergeTools() {
+        toolsTask?.cancel()
+        toolsTask = Task { @MainActor [weak self, source] in
+            guard let tools = try? await source.loadMergeTools(), !Task.isCancelled else { return }
+            self?.availableMergeTools = tools
+        }
+    }
     private func reloadState() {
+        loadAvailableMergeTools()
         task?.cancel()
         task = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -980,13 +1026,10 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
                 async let loadedState = source.loadMutationState()
                 async let loadedConflicts = source.loadConflicts()
                 async let configuredMergeTool = source.loadMergeToolConfiguration()
-                async let tools = source.loadMergeTools()
-                let (state, conflictValues, mergeTool, availableTools) = try await (loadedState, loadedConflicts, configuredMergeTool, tools)
+                let (state, conflictValues, mergeTool) = try await (loadedState, loadedConflicts, configuredMergeTool)
                 self.state = state
                 mergeToolConfiguration = mergeTool
-                availableMergeTools = availableTools
-                mergeInProgress = state.mergeInProgress
-                if mergeInProgress && !state.conflictedPaths.isEmpty {
+                if !conflictValues.isEmpty {
                     hadMergeConflicts = true
                 }
                 let selectedPaths = Set(self.table.selectedRowIndexes.compactMap {
@@ -1005,11 +1048,6 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
                     table.selectRowIndexes(IndexSet(integer: min(previousRow, paths.count - 1)), byExtendingSelection: false)
                 }
                 status.stringValue = paths.isEmpty ? "No unresolved conflicts." : "\(paths.count) unresolved conflict(s)."
-                continueButton.isHidden = !(state.rebaseInProgress || state.cherryPickInProgress || state.revertInProgress || mergeInProgress)
-                continueButton.title = mergeInProgress ? "Commit merge…" : "Continue"
-                skipButton.isHidden = !state.rebaseInProgress
-                abortButton.isHidden = !(state.rebaseInProgress || state.cherryPickInProgress || state.revertInProgress || mergeInProgress)
-                continueButton.isEnabled = paths.isEmpty
                 updateMergeToolButton()
                 updateToolMenu()
                 updateSelectionPresentation()
@@ -1017,31 +1055,27 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
                     didShowMergeToolWarning = true
                     if let alert = Self.mergeToolWarning(for: mergeTool) { _ = await present(alert) }
                 }
-                if mergeInProgress,
-                   paths.isEmpty,
-                   hadMergeConflicts,
-                   offerMergeCommit != nil,
-                   !didOfferMergeCompletion {
-                    didOfferMergeCompletion = true
-                    await offerMergeCompletion()
+                if paths.isEmpty, hadMergeConflicts, !didFinishResolving {
+                    didFinishResolving = true
+                    await finishResolving(state)
                 }
             } catch { await showMessage(error.localizedDescription, title: "Error", isError: true) }
         }
     }
 
-    private func offerMergeCompletion() async {
-        guard let panel, let offerMergeCommit else { return }
-        guard offerMergeCommit else {
+    private func finishResolving(_ state: RepositoryMutationState) async {
+        guard let panel else { return }
+        if let checkoutSource = source as? any RepositoryCheckoutBranchDataSource {
+            await MutationDialogs.offerSubmoduleUpdate(source: checkoutSource, window: panel) { [weak self] _ in self?.repositoryChanged = true }
+        }
+        let isApplyingPatch = (try? await (source as? any RepositoryPatchingDataSource)?.loadPatchState())?.isApplying == true
+        guard offerCommit, !state.rebaseInProgress, !isApplyingPatch else {
             finish(repositoryChanged)
             return
         }
-        let alert = NSAlert()
-        alert.messageText = "Commit"
-        alert.informativeText = "All merge conflicts are resolved, you can commit.\nDo you want to commit now?"
-        alert.addButton(withTitle: "Commit")
-        alert.addButton(withTitle: "Not now")
+        let alert = MutationDialogs.question("Commit", "All merge conflicts are resolved, you can commit.\nDo you want to commit now?")
         if await MutationDialogs.confirmSuppressible(alert, window: panel, suppressedBy: \.dontConfirmCommitAfterConflictsResolved) {
-            presentMergeCommit(closeWhenCommitWindowCloses: true)
+            presentCommit()
         } else {
             finish(repositoryChanged)
         }
@@ -1092,6 +1126,9 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
         let single = values.count == 1 ? values[0] : nil
         if let conflict = single {
             descriptionLabel.stringValue = RepositoryConflictDescription.text(for: conflict.kind, rebase: state?.rebaseInProgress == true)
+            let rebase = state?.rebaseInProgress == true
+            localTitle.toolTip = rebase ? "Changes from the branch you are rebasing onto" : "Changes from the current branch"
+            remoteTitle.toolTip = rebase ? "Changes from the branch you are rebasing" : "Changes from the branch you are merging"
             localTitle.stringValue = sideTitle(.local)
             remoteTitle.stringValue = sideTitle(.remote)
             localLabel.stringValue = versionText(conflict.local, conflict: conflict)
@@ -1143,6 +1180,10 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
         let local = addMenuItem("Choose " + sideTitle(.local).prefix(1).lowercased() + sideTitle(.local).dropFirst(), action: #selector(chooseLocal), enabled: true, to: menu)
         let remote = addMenuItem("Choose " + sideTitle(.remote).prefix(1).lowercased() + sideTitle(.remote).dropFirst(), action: #selector(chooseRemote), enabled: true, to: menu)
         let base = addMenuItem("Choose base", action: #selector(chooseBase), enabled: true, to: menu)
+        let rebase = state?.rebaseInProgress == true
+        local.toolTip = "Take only the changes from the " + (rebase ? "branch you are rebasing onto" : "current branch")
+        remote.toolTip = "Take only the changes from the branch you are " + (rebase ? "rebasing" : "merging")
+        base.toolTip = "Take no changes and revert to base content!"
         AppKitFactory.setMenuShortcut("conflict.local", for: local)
         AppKitFactory.setMenuShortcut("conflict.remote", for: remote)
         AppKitFactory.setMenuShortcut("conflict.base", for: base)
@@ -1208,7 +1249,7 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
 
     @objc private func openFileHistory() {
         guard let conflict = selectedConflicts.first, selectedConflicts.count == 1, let panel, let fileHistory else { return }
-        _ = fileHistory(conflict.path, panel)
+        if let history = fileHistory(conflict.path, panel)?.window { OwnedModalWindow.release(panel, whileOpen: history) }
     }
 
     @objc private func openLocalVersion() { openVersion(.local) }
@@ -1316,121 +1357,57 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
     }
     @objc private func resetRepository() {
         guard let panel else { return }
-        let first = NSAlert()
-        first.alertStyle = .warning
-        first.messageText = "Reset conflict resolution?"
-        first.informativeText = "A hard reset deletes all changes since the last commit."
-        first.addButton(withTitle: "Continue")
-        first.addButton(withTitle: "Cancel")
-        guard first.runModal() == .alertFirstButtonReturn else { return }
-        let second = NSAlert()
-        second.alertStyle = .critical
-        second.messageText = "WARNING!"
-        second.informativeText = "Are you sure you want to DELETE all changes?\n\nThis action cannot be made undone."
-        second.addButton(withTitle: "Reset")
-        second.addButton(withTitle: "Cancel")
+        let first = MutationDialogs.question(
+            "Reset",
+            "You can abort the current conflict resolution by resetting hard.\nAll changes since the last commit will be deleted.\n\nDo you want to reset the changes?")
+        let second = MutationDialogs.question("WARNING!", "Are you sure you want to DELETE all changes?\n\nThis action cannot be made undone.")
         task = Task { @MainActor [weak self] in
-            guard await MutationDialogs.confirmSuppressible(second, window: nil, suppressedBy: \.dontConfirmSecondAbortConfirmation),
+            guard await MutationDialogs.confirm(first, window: panel),
+                  await MutationDialogs.confirmSuppressible(second, window: panel, suppressedBy: \.dontConfirmSecondAbortConfirmation),
                   let self else { return }
-            await execute(sequencerAction: .aborted) { source in
+            await execute(closesWhenDone: true) { source in
                 try await source.resetChanges(RepositoryResetChangesRequest(scope: .all, deleteUntracked: false))
             }
             panel.orderOut(nil)
         }
     }
-    @objc private func continueOperation() {
-        guard let state else { return }
-        if state.rebaseInProgress, let source = source as? any RepositoryRebaseDataSource {
-            run(sequencerAction: .continued) { _ in try await source.continueRebase() }
-        } else if state.cherryPickInProgress, let source = source as? any RepositoryCherryPickDataSource {
-            run(sequencerAction: .continued) { _ in try await source.continueCherryPick() }
-        } else if state.revertInProgress, let source = source as? any RepositoryRevertingDataSource {
-            run(sequencerAction: .continued) { _ in try await source.continueRevert() }
+    private func presentCommit() {
+        guard let panel, let commitSource = source as? any RepositoryCommitWorkflowDataSource else {
+            finish(repositoryChanged)
+            return
         }
-        else if mergeInProgress { presentMergeCommit(closeWhenCommitWindowCloses: false) }
-    }
-    @objc private func skipOperation() {
-        guard let source = source as? any RepositoryRebaseDataSource else { return }
-        run { _ in try await source.skipRebase() }
-    }
-    @objc private func abortOperation() {
-        guard let state, let panel else { return }
-        task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            if state.rebaseInProgress, let source = source as? any RepositoryRebaseDataSource {
-                await execute(sequencerAction: .aborted) { _ in try await source.abortRebase() }
-            } else if state.cherryPickInProgress,
-                      let source = source as? any RepositoryCherryPickDataSource {
-                guard await MutationDialogs.confirmAbortCherryPick(window: panel) else { return }
-                await execute(sequencerAction: .aborted) { _ in try await source.abortCherryPick() }
-            } else if state.revertInProgress,
-                      let source = source as? any RepositoryRevertingDataSource {
-                guard await MutationDialogs.confirmAbortRevert(window: panel) else { return }
-                await execute(sequencerAction: .aborted) { _ in try await source.abortRevert() }
-            } else if mergeInProgress {
-                guard await MutationDialogs.confirmAbortMerge(window: panel) else { return }
-                await execute(sequencerAction: .aborted) { try await $0.abortMerge() }
-            }
-        }
-    }
-    private func presentMergeCommit(closeWhenCommitWindowCloses: Bool = false) {
-        guard paths.isEmpty,
-              commitWindowController == nil,
-              let panel,
-              let commitSource = source as? any RepositoryCommitWorkflowDataSource else { return }
-        commitWindowController = CommitWorkflowDialog.present(
+        commitWindowController = WorkflowManagementDialogs.presentCommit(
             source: commitSource,
-            initialMode: .normal,
-            head: nil,
-            draft: nil,
             owner: panel,
-            onRepositoryChanged: { [weak self] _ in
-                guard let self else { return }
-                repositoryChanged = true
-                finish(true)
-            },
+            scriptHooks: scriptHooks,
+            onRepositoryChanged: { [weak self] in self?.repositoryChanged = true },
             onClose: { [weak self] in
                 guard let self else { return }
                 commitWindowController = nil
-                if closeWhenCommitWindowCloses { finish(repositoryChanged) }
+                finish(repositoryChanged)
             }
         )
-    }
-    private func commitMerge(_ request: RepositoryCommitRequest) {
-        task?.cancel()
-        task = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                status.stringValue = "Committing merge…"
-                _ = try await source.commit(request)
-                repositoryChanged = true
-                finish(true)
-            } catch {
-                await showMessage(error.localizedDescription, title: "Error", isError: true)
-                reloadState()
-            }
-        }
+        if let commitWindow = commitWindowController?.window { OwnedModalWindow.release(panel, whileOpen: commitWindow) }
     }
     private func run(
-        sequencerAction: ConflictSequencerAction = .none,
+        closesWhenDone: Bool = false,
         _ operation: @escaping @Sendable (any RepositoryConflictResolutionDataSource) async throws -> RepositoryMutationResult
     ) {
         task?.cancel()
         task = Task { @MainActor [weak self] in
             guard let self else { return }
-            await execute(sequencerAction: sequencerAction, operation)
+            await execute(closesWhenDone: closesWhenDone, operation)
         }
     }
     private func execute(
-        sequencerAction: ConflictSequencerAction = .none,
+        closesWhenDone: Bool = false,
         _ operation: @escaping @Sendable (any RepositoryConflictResolutionDataSource) async throws -> RepositoryMutationResult
     ) async {
         do {
             status.stringValue = "Updating repository…"
             let result = try await operation(source)
             repositoryChanged = true
-            if sequencerAction != .none { self.sequencerAction = sequencerAction }
-            if sequencerAction == .aborted {
+            if closesWhenDone {
                 finish(true)
                 return
             }
@@ -1452,7 +1429,7 @@ final class ConflictResolverViewController: NSViewController, NSTableViewDataSou
         contentTask?.cancel()
         if let pendingAlert { panel?.endSheet(pendingAlert.window, returnCode: .cancel) }
         commitWindowController?.close()
-        onClose?(ConflictResolutionResult(repositoryChanged: changed, sequencerAction: sequencerAction))
+        onClose?(changed)
     }
 }
 
@@ -1466,12 +1443,32 @@ extension ConflictResolverViewController: ConflictResolutionPresenter {
         }
     }
 
+    @objc private func diffBaseWithModified() {
+        guard let pendingDiff, let files = source as? any RepositoryFileStatusDataSource else { return }
+        Task { @MainActor [weak self] in
+            do {
+                try await files.openDifftool(firstBlob: pendingDiff.firstBlob, secondBlob: pendingDiff.secondBlob, customTool: nil, externalCommand: nil)
+            } catch {
+                self?.status.stringValue = error.localizedDescription
+            }
+        }
+    }
+
     func decide(_ request: ConflictDecisionRequest) async -> ConflictDecision {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = request.path
         alert.informativeText = request.text
-        for title in [request.localButton, request.remoteButton, request.baseButton, "Cancel"] { alert.addButton(withTitle: title) }
+        for title in [request.localButton, request.remoteButton, request.baseButton] { alert.addButton(withTitle: title) }
+        if let diff = request.diff {
+            let button = alert.addButton(withTitle: diff.title)
+            button.toolTip = ConflictBaseDiff.description
+            button.target = self
+            button.action = #selector(diffBaseWithModified)
+        }
+        alert.addButton(withTitle: "Cancel")
+        pendingDiff = request.diff
+        defer { pendingDiff = nil }
         alert.showsSuppressionButton = !request.applyToAllText.isEmpty
         alert.suppressionButton?.title = request.applyToAllText
         alert.window.title = ConflictDecisionRequest.caption
@@ -1541,7 +1538,7 @@ extension ConflictResolverViewController: ConflictResolutionPresenter {
         let source = source
         status.stringValue = "Running git mergetool…"
         do {
-            _ = try await ScriptProcessWindow.run(title: "git mergetool", owner: panel) { output in
+            _ = try await HostingProcessDialog.readInWindow("git mergetool", owner: panel, closesWhenFinished: true, succeeded: { $0.succeeded }) { output in
                 try await source.runMergeTool(path: path, tool: tool, output: output)
             }
         } catch is CancellationError {

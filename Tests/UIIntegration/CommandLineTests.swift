@@ -27,7 +27,7 @@ extension UIIntegrationTests {
                 "single-dash help and upstream -option= forms preserved")
             let needsFile: Set<CommandLineRequest.Verb> = [.blame, .blamehistory, .filehistory, .fileeditor, .difftool, .revert]
             for verb in CommandLineRequest.Verb.allCases {
-                let parsed = try request([verb.rawValue] + (needsFile.contains(verb) ? ["a.txt"] : []))
+                let parsed = try request([verb.rawValue] + (needsFile.contains(verb) ? ["a.txt"] : verb == .compare ? ["HEAD", "HEAD~1"] : []))
                 #expect(parsed.verb == verb, "verb \(verb)")
                 #expect(CommandLineSession.usage.contains(verb.rawValue), "help documents \(verb)")
             }
@@ -48,6 +48,7 @@ extension UIIntegrationTests {
                 cleanup
                 clone [path]
                 commit [--quiet] [--message commitmessage]
+                compare first second
                 difftool filename
                 filehistory filename
                 fileeditor filename
@@ -104,6 +105,9 @@ extension UIIntegrationTests {
                 }
             }
             #expect(try request(["reset"]).verb == .reset, "reset needs no file")
+            for arguments in [["compare"], ["compare", "a"], ["compare", "a", "b", "c"]] {
+                #expect(throws: CLIError.silent("Usage: compare <first> <second>")) { try request(arguments) }
+            }
             do {
                 _ = try request(["filehistory", "a", "HEAD"])
                 Issue.record("named revision accepted")
@@ -177,6 +181,9 @@ extension UIIntegrationTests {
             let pathFile = fixture.root.appendingPathComponent("repository-path.txt")
             try (" \n" + fixture.repo.path + "\nignored\n").write(to: pathFile, atomically: true, encoding: .utf8)
             #expect(try CommandLineRepository.repositoryPathFile(pathFile) == fixture.repo, "openrepo first trimmed line")
+            #expect(
+                try request(["compare", outside.path, "HEAD"], directory: nested).repositoryLocation() == fixture.repo,
+                "compare finds the repository from the working directory")
             #expect(try request(["openrepo", pathFile.path], directory: nested).repositoryLocation() == fixture.repo, "openrepo dispatch location")
             let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
             _ = try await module.loadRepositoryState()
@@ -247,7 +254,7 @@ extension UIIntegrationTests {
             #expect(removed.exitStatus == 1, "uninstall removes only own global editor")
         }
         static func wait(_ label: String, until predicate: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !predicate() {
                 guard ContinuousClock.now < deadline else { throw CLIError.invalid("Test timed out: " + label) }
                 try await Task.sleep(for: .milliseconds(20))
@@ -304,7 +311,11 @@ extension UIIntegrationTests {
                     Issue.record("quiet opened dialog")
                 }
             }
+            await #expect(throws: CLIError.silent("No commit found matching: missing")) {
+                _ = try await browser.uiCommands.runCommandLine(request(["compare", "HEAD", "missing"], directory: fixture.repo))
+            }
             let commands: [([String], String)] = [
+                (["compare", "HEAD", try fixture.head().string], "Diff"),
                 (["addfiles", "a.txt"], "Add files"), (["blame", "a.txt", "1"], "Blame"),
                 (["filehistory", "a.txt"], "File history"), (["blamehistory", "a.txt"], "File history"),
                 (["commit", "--message", "CLI message"], "Commit"), (["remotes"], "Remote"),

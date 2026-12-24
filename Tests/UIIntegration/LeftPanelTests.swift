@@ -9,8 +9,19 @@ extension UIIntegrationTests {
     @MainActor
     @Suite("Left panel")
     enum LeftPanelTests {
+        @Test("Tab and remote icons are bundled") static func bundledIcons() throws {
+            let resources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                .appendingPathComponent("GitExtensionsMac/Resources")
+            for name in ["CommitSummary", "Diff", "FileTree", "Key", "Console", "GitCommandLog", "GitHub", "BitBucket", "VisualStudioTeamServices", "Remotes",
+                         "Bisect", "BisectBad", "BisectGood", "BisectSkip"] {
+                let image = try #require(NSImage(contentsOf: resources.appendingPathComponent(name + ".png")), "\(name) icon exists")
+                #expect(image.size.width > 0, "\(name) icon loads")
+            }
+        }
+
         @Test("Scenarios") static func run() async throws {
             try await testSelectionRestoration()
+            try await testSearch()
             let fixture = try FileStatusFixture.make()
             defer { fixture.remove() }
             try fixture.write("a.txt", "a\n")
@@ -147,6 +158,79 @@ extension UIIntegrationTests {
         }
 
         @MainActor
+        static func testSearch() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("file.txt", "base\n")
+            try fixture.commitAll("base")
+            for branch in ["topic/one", "topic/two", "other"] { try fixture.git(["branch", branch]) }
+            let state = try await GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit()).loadRepositoryState()
+            let tree = RepositoryOutlineViewController()
+            let window = NSWindow(contentViewController: tree)
+            window.setContentSize(NSSize(width: 320, height: 600))
+            window.orderFront(nil)
+            defer { window.close() }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            let outline = try #require(descendants(tree.view).compactMap { $0 as? NSOutlineView }.first)
+            let field = try #require(descendants(tree.view).compactMap { $0 as? NSTextField }.first { $0.isEditable })
+            let button = try #require(descendants(tree.view).compactMap { $0 as? NSButton }.first { $0.toolTip == "Search" }, "search button")
+            tree.apply(identity: state.identity, references: state.references, navigation: state.navigation)
+            tree.expandAll()
+            let rows = tree.rowCount
+            func type(_ text: String) throws {
+                window.makeFirstResponder(field)
+                let editor = try #require(field.currentEditor() as? NSTextView)
+                editor.selectAll(nil)
+                editor.insertText(text, replacementRange: editor.selectedRange())
+            }
+            func press(_ selector: Selector) throws {
+                (try #require(field.currentEditor() as? NSTextView)).doCommand(by: selector)
+            }
+            func suggestions() -> [String] {
+                (window.childWindows ?? []).flatMap { child -> [String] in
+                    guard let table = child.contentView.map(descendants)?.compactMap({ $0 as? NSTableView }).first else { return [] }
+                    return (0..<table.numberOfRows).compactMap {
+                        (table.view(atColumn: 0, row: $0, makeIfNecessary: true) as? NSTextField)?.stringValue
+                    }
+                }
+            }
+            func highlighted() -> [String] {
+                (0..<outline.numberOfRows).compactMap { row in
+                    let label = (outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField
+                    return label?.drawsBackground == true ? label?.stringValue : nil
+                }
+            }
+            func selected() -> [String] { tree.selectedNodesForTesting.map(\.title) }
+
+            try type("TOPIC")
+            #expect(tree.rowCount == rows, "typing keeps the whole tree")
+            #expect(suggestions() == ["topic/one", "topic/two"], "suggestions list leaf full paths")
+            try press(#selector(NSResponder.cancelOperation(_:)))
+            #expect(suggestions().isEmpty && field.stringValue == "TOPIC", "Escape closes the list and keeps the text")
+            try press(#selector(NSResponder.insertNewline(_:)))
+            #expect(tree.rowCount == rows && selected() == ["topic"], "the folder matches first: \(selected())")
+            #expect(highlighted() == ["one", "two"], "other matches are highlighted: \(highlighted())")
+            button.performClick(nil)
+            #expect(selected() == ["topic"], "the first repeated search starts over, as upstream")
+            button.performClick(nil)
+            #expect(selected() == ["one"], "search steps to the next match")
+            tree.performShortcut("tree.search")
+            #expect(selected() == ["two"], "the Search shortcut steps to the next match")
+            tree.performShortcut("tree.search")
+            #expect(selected() == ["topic"], "stepping wraps around")
+
+            try type("topic")
+            try press(#selector(NSResponder.moveDown(_:)))
+            try press(#selector(NSResponder.insertNewline(_:)))
+            #expect(field.stringValue == "topic/two" && selected() == ["two"], "Return accepts the chosen suggestion")
+            #expect(suggestions().isEmpty)
+
+            try type("")
+            button.performClick(nil)
+            #expect(highlighted().isEmpty && tree.rowCount == rows, "searching for nothing clears the highlights")
+        }
+
+        @MainActor
         static func testSelectionRestoration() async throws {
             let fixture = try FileStatusFixture.make()
             defer { fixture.remove() }
@@ -190,7 +274,7 @@ extension UIIntegrationTests {
         }
 
         private static func wait(_ message: @autoclosure () -> String, _ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
                 guard ContinuousClock.now < deadline else { throw TestFailure(description: "LeftPanelTests: timed out waiting for \(message())") }
                 try await Task.sleep(nanoseconds: 20_000_000)

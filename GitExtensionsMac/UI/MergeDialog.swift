@@ -12,6 +12,7 @@ enum MergeDialog {
         owner: NSWindow,
         scriptHooks: ApplicationScriptHooks? = nil,
         onRepositoryChanged: @escaping (RevisionID?) -> Void,
+        onSquashed: ((String?) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) -> NSWindowController {
         let controller = MergeDialogViewController(
@@ -22,6 +23,7 @@ enum MergeDialog {
             onRepositoryChanged: onRepositoryChanged
         )
         controller.scriptHooks = scriptHooks
+        controller.onSquashed = onSquashed
         let window = NSWindow(contentViewController: controller)
         window.title = "Merge branches"
         window.styleMask = [.titled, .closable]
@@ -52,6 +54,7 @@ enum MergeDialog {
 @MainActor
 private final class MergeDialogViewController: NSViewController, NSWindowDelegate, NSComboBoxDelegate {
     var scriptHooks: ApplicationScriptHooks?
+    var onSquashed: ((String?) -> Void)?
     private struct TargetChoice: Hashable {
         let value: String
         let title: String
@@ -217,6 +220,7 @@ private final class MergeDialogViewController: NSViewController, NSWindowDelegat
             target: self,
             action: #selector(selectMultipleTargets)
         )
+        selectMultiple.image = AppKitFactory.resourceImage("SelectBranch", accessibilityDescription: "Select multiple branches")
         let targetControl = NSStackView(views: [targetCombo, selectMultiple])
         targetControl.orientation = .horizontal
         targetControl.spacing = 4
@@ -540,12 +544,6 @@ private final class MergeDialogViewController: NSViewController, NSWindowDelegat
         setExecuting(true)
         operationTask = Task { @MainActor [weak self, weak window] in
             guard let self, let window else { return }
-            let updateSubmodules = await shouldUpdateSubmodules(afterMergeIn: context, window: window)
-            guard !Task.isCancelled else {
-                operationTask = nil
-                setExecuting(false)
-                return
-            }
             let request = RepositoryMergeRequest(
                 targets: values,
                 allowFastForward: allowsFastForward,
@@ -554,8 +552,7 @@ private final class MergeDialogViewController: NSViewController, NSWindowDelegat
                 strategy: selectedStrategy,
                 allowUnrelatedHistories: allowsUnrelatedHistories,
                 message: customMessage,
-                logCount: selectedLogCount,
-                updateSubmodulesAfterMerge: updateSubmodules
+                logCount: selectedLogCount
             )
             scriptHooks?.begin()
             defer { scriptHooks?.end() }
@@ -575,53 +572,24 @@ private final class MergeDialogViewController: NSViewController, NSWindowDelegat
                 onRepositoryChanged(value.selectedCommitID)
                 switch value.outcome {
                 case .completed, .alreadyUpToDate, .readyToCommit:
-                    _ = await scriptHooks?.run(.afterMerge)
-                    finish()
-                    self.window?.close()
-                case .failed:
-                    break
-                case .conflicts(let paths):
-                    if await MutationDialogs.confirmResolveMergeConflicts(paths: paths, window: window) {
-                        let resolution = await WorkflowManagementDialogs.resolveMergeConflicts(
-                            source: source,
-                            offerCommit: !request.noCommit,
-                            window: window, scriptHooks: scriptHooks
-                        )
-                        if resolution.repositoryChanged { onRepositoryChanged(value.selectedCommitID) }
+                    if let checkoutSource = source as? any RepositoryCheckoutBranchDataSource {
+                        await MutationDialogs.offerSubmoduleUpdate(source: checkoutSource, window: window, onRepositoryChanged: onRepositoryChanged)
                     }
                     _ = await scriptHooks?.run(.afterMerge)
                     finish()
                     self.window?.close()
-                }
-            }
-        }
-    }
-
-    private func shouldUpdateSubmodules(
-        afterMergeIn context: RepositoryMergeContext,
-        window: NSWindow
-    ) async -> Bool {
-        guard !context.submodules.isEmpty else { return false }
-        switch settings.pullPreferences.updateSubmodulesAfterPull {
-        case true:
-            return true
-        case false:
-            return false
-        case nil:
-            let initializing = context.submodules.contains(where: { $0.state == .uninitialized })
-            let alert = NSAlert()
-            alert.messageText = "Submodules"
-            if initializing {
-                alert.informativeText = "The repository has uninitialized submodules. Initialize and update all submodules recursively after Merge?"
-                alert.addButton(withTitle: "Initialize submodules")
-            } else {
-                alert.informativeText = "Update all configured submodules recursively after Merge?"
-                alert.addButton(withTitle: "Update submodules")
-            }
-            alert.addButton(withTitle: "Not now")
-            return await withCheckedContinuation { continuation in
-                alert.beginSheetModal(for: window) {
-                    continuation.resume(returning: $0 == .alertFirstButtonReturn)
+                    if request.squash, !request.noCommit { onSquashed?(request.message) }
+                case .failed:
+                    break
+                case .conflicts:
+                    if await WorkflowManagementDialogs.handleMergeConflicts(
+                        source: source, window: window, offerCommit: !request.noCommit, scriptHooks: scriptHooks
+                    ) {
+                        onRepositoryChanged(value.selectedCommitID)
+                    }
+                    _ = await scriptHooks?.run(.afterMerge)
+                    finish()
+                    self.window?.close()
                 }
             }
         }
@@ -695,6 +663,7 @@ private enum MergeTargetSelectionDialog {
         controller.panel = panel
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 if owner.attachedSheet === panel { owner.endSheet(panel) }
                 continuation.resume(returning: result)
             }
@@ -815,6 +784,7 @@ private enum MergeProcessDialog {
         panel.delegate = controller
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 if parent.attachedSheet === panel { parent.endSheet(panel) }
                 continuation.resume(returning: result)
             }
@@ -832,6 +802,7 @@ private final class MergeProcessViewController: NSViewController, NSWindowDelega
     private let progress = NSProgressIndicator()
     private let status = NSTextField(labelWithString: "Waiting…")
     private let outputView = NSTextView()
+    private lazy var output = ProcessOutputWriter(textView: outputView)
     private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
     private let abortButton = NSButton(title: "Abort", target: nil, action: nil)
     private let closeButton = NSButton(title: "OK", target: nil, action: nil)
@@ -869,7 +840,7 @@ private final class MergeProcessViewController: NSViewController, NSWindowDelega
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.borderType = .bezelBorder
-        keepOpen.state = AppSettingsStore.shared.mergePreferences.closeProcessOnSuccess ? .off : .on
+        keepOpen.state = AppSettingsStore.shared.pullPreferences.closeProcessOnSuccess ? .off : .on
         keepOpen.target = self
         keepOpen.action = #selector(keepOpenChanged)
         abortButton.target = self
@@ -884,7 +855,7 @@ private final class MergeProcessViewController: NSViewController, NSWindowDelega
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 8
-        let footer = NSStackView(views: [keepOpen, processInput.toggle, spacer, abortButton, closeButton])
+        let footer = NSStackView(views: [processInput.toggle, keepOpen, spacer, closeButton, abortButton])
         footer.orientation = .horizontal
         footer.alignment = .centerY
         footer.spacing = 8
@@ -947,6 +918,7 @@ private final class MergeProcessViewController: NSViewController, NSWindowDelega
             }
             processInput.finish()
             progress.stopAnimation(nil)
+            progress.isHidden = true
             abortButton.isEnabled = false
             closeButton.isEnabled = true
             task = nil
@@ -960,26 +932,17 @@ private final class MergeProcessViewController: NSViewController, NSWindowDelega
 
     private func append(_ event: GitOutputEvent) {
         processInput.observeOutput(event.text)
-        appendText(event.text, color: event.stream == .standardError ? .systemRed : .textColor)
+        appendText(event.text, color: .textColor)
         let lines = event.text.split(whereSeparator: { $0 == "\r" || $0 == "\n" })
         if let last = lines.last, !last.isEmpty { status.stringValue = String(last) }
     }
 
-    private func appendText(_ value: String, color: NSColor) {
-        outputView.textStorage?.append(NSAttributedString(
-            string: value,
-            attributes: [
-                .font: AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular)),
-                .foregroundColor: color
-            ]
-        ))
-        outputView.scrollToEndOfDocument(nil)
-    }
+    private func appendText(_ value: String, color: NSColor) { output.write(value, color: color) }
 
     @objc private func keepOpenChanged() {
-        var preferences = AppSettingsStore.shared.mergePreferences
+        var preferences = AppSettingsStore.shared.pullPreferences
         preferences.closeProcessOnSuccess = keepOpen.state == .off
-        AppSettingsStore.shared.saveMergePreferences(preferences)
+        AppSettingsStore.shared.savePullPreferences(preferences)
         if keepOpen.state == .off,
            case .success(let value) = result,
            (value.outcome == .completed || value.outcome == .alreadyUpToDate || value.outcome == .readyToCommit) {

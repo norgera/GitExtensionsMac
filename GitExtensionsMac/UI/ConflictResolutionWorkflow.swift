@@ -23,8 +23,24 @@ struct ConflictDecisionRequest: Equatable, Sendable {
     let localButton: String
     let remoteButton: String
     let baseButton: String
+    var diff: ConflictBaseDiff?
 
     static let caption = "Solve merge conflict"
+}
+
+struct ConflictBaseDiff: Equatable, Sendable {
+    static let description = "Opens the difftool. This dialog stays open, so solve conflict afterwards."
+
+    let title: String
+    let firstBlob: String
+    let secondBlob: String
+
+    init?(base: RepositoryConflictVersion?, modified: RepositoryConflictVersion?, stage: Int, side: String) {
+        guard let base, let modified else { return nil }
+        title = "Diff base with modified (\(side))"
+        firstBlob = ":1:\(base.path)"
+        secondBlob = ":\(stage):\(modified.path)"
+    }
 }
 
 struct ConflictDecision: Equatable, Sendable {
@@ -239,13 +255,17 @@ final class ConflictResolutionWorkflow {
         case .remote: "Choose remote file failed."
         }
         guard conflict.version(for: side) != nil else {
-            await presenter?.showMessage(failure, title: "Error", isError: true)
+            await presenter?.showMessage("\(failure)\n\nFile: \(conflict.path)", title: "Error", isError: true)
             return
         }
         do {
             _ = try await source.chooseConflictSide(paths: [conflict.path], side: side)
         } catch {
-            await presenter?.showMessage(failure, title: "Error", isError: true)
+            var detail = error.localizedDescription
+            if case GitError.commandFailed(_, let status, let output) = error {
+                detail = "\(status): \(output.trimmingCharacters(in: .whitespacesAndNewlines))"
+            }
+            await presenter?.showMessage("\(failure)\n\nFile: \(conflict.path)\n\(detail)", title: "Error", isError: true)
         }
     }
 
@@ -276,7 +296,8 @@ final class ConflictResolutionWorkflow {
         let request = ConflictDecisionRequest(
             kind: .deletedLocallyModifiedRemotely, path: conflict.path, text: text,
             applyToAllText: applyToAllText(conflict.path, remaining: deletedLocallySolved),
-            localButton: "Delete file (\(localSide))", remoteButton: "Keep modified (\(remoteSide))", baseButton: "Keep base file (\(localSide))")
+            localButton: "Delete file (\(localSide))", remoteButton: "Keep modified (\(remoteSide))", baseButton: "Keep base file (\(localSide))",
+            diff: ConflictBaseDiff(base: conflict.base, modified: conflict.remote, stage: 3, side: remoteSide))
         switch await decide(request) {
         case .keepLocal: await remove(conflict, missing: .local)
         case .keepRemote: await select(.remote, conflict)
@@ -301,7 +322,8 @@ final class ConflictResolutionWorkflow {
         let request = ConflictDecisionRequest(
             kind: .modifiedLocallyDeletedRemotely, path: conflict.path, text: text,
             applyToAllText: applyToAllText(conflict.path, remaining: deletedRemotelySolved),
-            localButton: "Keep modified (\(localSide))", remoteButton: "Delete file (\(remoteSide))", baseButton: "Keep base file")
+            localButton: "Keep modified (\(localSide))", remoteButton: "Delete file (\(remoteSide))", baseButton: "Keep base file",
+            diff: ConflictBaseDiff(base: conflict.base, modified: conflict.local, stage: 2, side: localSide))
         switch await decide(request) {
         case .keepLocal: await select(.local, conflict)
         case .keepRemote: await remove(conflict, missing: .remote)

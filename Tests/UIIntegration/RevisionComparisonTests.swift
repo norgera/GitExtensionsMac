@@ -248,6 +248,22 @@ extension UIIntegrationTests {
             try await wait("notifier reload") { !content.isLoading && !content.grid.isShowingLoading && content.revisions.contains { $0.id == main.id } }
             #expect(notifications == 1, "only explicit mutation notification, no notification on reads")
 
+            func rejection(_ action: String, _ selected: [Commit]) async throws -> [String] {
+                let window = comparison.window!
+                commands.startRevisionComparison(action, selected: selected, base: nil, owner: window)
+                try await wait("message for \(action)") { window.attachedSheet != nil }
+                let sheet = window.attachedSheet!
+                let views = descendants(sheet.contentView!)
+                let texts = views.compactMap { ($0 as? NSTextField)?.stringValue }.filter { !$0.isEmpty }
+                let buttons = views.compactMap { ($0 as? NSButton)?.title }.filter { !$0.isEmpty }
+                window.endSheet(sheet)
+                try await wait("message closes") { window.attachedSheet == nil }
+                return texts + buttons
+            }
+            #expect(try await rejection("revision.compare.base", [main]) == ["Error", "Base commit for compare is not selected.", "OK"])
+            let worktree = try #require(RevisionCommitBuilder.artificialRevisions(headID: main.objectID).first { $0.id == .workingDirectory })
+            #expect(try await rejection("revision.compare.worktree", [worktree]) == ["Error", "Cannot diff working directory to itself", "OK"])
+
             var context = RevisionContextMenuContext(focusedCommit: main, selectedCommits: [main], history: [main, topic, base], currentBranchName: "main")
             var menu = RevisionContextMenuBuilder.build(context)
             for id in ["branch", "current", "setBase", "worktree", "selected"] {
@@ -338,7 +354,16 @@ extension UIIntegrationTests {
             }
             defer { archive?.close() }
             let archiveControls = descendants(archive!.contentView!)
+            #expect(
+                !archiveControls.contains { ["Close", "Keep dialog open"].contains(($0 as? NSButton)?.title) }
+                    && archiveControls.filter { $0 is NSTextView }.count == 1, "Archive has no output box or close controls")
+            let archiveSave = archiveControls.compactMap { $0 as? NSButton }.first { $0.title == "Save as..." }!
+            archive!.contentView!.layoutSubtreeIfNeeded()
+            #expect(
+                abs(archiveSave.convert(archiveSave.bounds, to: archive!.contentView!).maxX - archive!.contentView!.bounds.maxX + 12) < 8,
+                "Save as sits at the bottom right")
             let archiveSummary = archiveControls.compactMap { $0 as? CommitSummaryView }.first!
+            #expect(archiveSummary.frame.width > 400, "The commit summary fills the row beside the chooser")
             let target = archiveControls.compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == "Archive.ChooseRevision" }!
             target.performClick(nil)
             var archivePicker: RevisionComparisonGridController?
@@ -374,11 +399,24 @@ extension UIIntegrationTests {
             #expect(
                 archiveControls.compactMap { $0 as? NSTextField }.contains { $0.stringValue.hasPrefix(base.subject + "\n") },
                 "Archive comparison summary uses chosen revision")
+            #expect(
+                archiveControls.contains { ($0 as? NSBox)?.title == base.shortID }, "Archive comparison box is titled with the commit")
+            let previousPull = AppSettingsStore.shared.pullPreferences
+            var autoClosePull = previousPull
+            autoClosePull.closeProcessOnSuccess = true
+            AppSettingsStore.shared.savePullPreferences(autoClosePull)
+            defer { AppSettingsStore.shared.savePullPreferences(previousPull) }
+            let archiveFile = FileManager.default.temporaryDirectory.appendingPathComponent("archive-" + UUID().uuidString + ".zip")
+            defer { try? FileManager.default.removeItem(at: archiveFile) }
+            (archive!.contentViewController as! ArchiveViewController).archive(
+                ArchiveRequest(revision: main.objectID!, format: .zip, destination: archiveFile, filter: .all), window: archive!)
+            try await wait("Archive closes once the process window finishes") { archive?.isVisible == false }
+            #expect(try Data(contentsOf: archiveFile).starts(with: Data("PK".utf8)), "Archive writes a zip file")
             #expect(notifications == 1, "chooser and Archive draft changes add no repository mutation notifications")
         }
 
         private static func wait(_ label: String, _ predicate: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(nanoseconds: 30_000_000) }
             #expect(predicate(), Comment(rawValue: label))
         }

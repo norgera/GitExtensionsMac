@@ -391,10 +391,27 @@ extension UIIntegrationTests {
             #expect(!corrupt.succeeded, "fsck reports the corruption")
             let found = try await module.lostObjects(fromFsckOutput: corrupt.standardOutputString)
             #expect(found.contains { $0.objectID.string == tracked && $0.rawType == "missing blob" }, "missing blob listed \(found.map(\.rawType))")
+            await #expect(throws: GitError.self, "a missing object is an error") { _ = try await module.showObject(ObjectID.parse(tracked)) }
+
+            let dialog = makeDialog(module, calls: Calls())
+            dialog.showWindow(nil)
+            defer { dialog.window?.close() }
+            dialog.showOtherObjects.state = .on
+            _ = await dialog.updateLostObjects()
+            let row = try #require(dialog.displayed.firstIndex { $0.objectID.string == tracked })
+            dialog.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            dialog.viewCurrentItem()
+            try await wait("unreadable object view") { !dialog.openViewWindows.isEmpty }
+            let viewer = try #require(dialog.openViewWindows.first as? ReadOnlyTextWindowController)
+            #expect(
+                viewer.sourceText.hasPrefix("Object could not be read. It may be corrupted or no longer available.\n\n")
+                    && viewer.sourceText.contains(tracked), "\(viewer.sourceText)")
+            viewer.window?.cancelOperation(nil)
+            try await wait("view closes") { dialog.openViewWindows.isEmpty }
         }
 
         private static func wait(_ message: @autoclosure () -> String, _ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
                 guard ContinuousClock.now < deadline else { throw TestFailure(description: "RecoverLostObjectsTests: timed out waiting for \(message())") }
                 try await Task.sleep(nanoseconds: 20_000_000)

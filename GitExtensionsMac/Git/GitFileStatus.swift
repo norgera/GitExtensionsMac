@@ -96,6 +96,10 @@ package protocol RepositoryFileStatusDataSource: Sendable {
 
     func isDifftasticEnabled() async -> Bool
 
+    func showsUntrackedFiles() async -> Bool
+
+    func unifiedDiffs(_ groups: [FileStatusGroup], contextLines: Int) async throws -> String
+
     func submoduleCommit(path: String, at revision: RevisionID?) async throws -> ObjectID?
 
     func fileStatusSubmodule(group: FileStatusGroup, file: ChangedFile) async throws -> FileStatusSubmodule?
@@ -186,6 +190,17 @@ package enum FileStatusCommands {
     package static func diff(first: RevisionID?, second: RevisionID?) -> GitCommand {
         GitCommand(arguments: ["diff", "--no-ext-diff", "--find-renames", "--find-copies", "--raw", "-z"] + revisionArguments(first: first, second: second),
                    accessesRemote: false, changesRepositoryState: false)
+    }
+
+    package static func diffs(first: RevisionID?, second: RevisionID, files: [ChangedFile], contextLines: Int) -> GitCommand {
+        var arguments: [String]
+        if first == nil, let id = second.objectID {
+            arguments = ["diff-tree", "--root", "-p", "--no-color", id.string]
+        } else {
+            arguments = ["diff", "--no-ext-diff", "--no-color", "--unified=\(contextLines)"] + revisionArguments(first: first, second: second)
+        }
+        arguments += ["--"] + files.flatMap { [$0.path, $0.oldPath].compactMap { $0 }.filter { !$0.isEmpty } }
+        return GitCommand(arguments: arguments, accessesRemote: false, changesRepositoryState: false)
     }
 
     package static func revisionArguments(first: RevisionID?, second: RevisionID?) -> [String] {

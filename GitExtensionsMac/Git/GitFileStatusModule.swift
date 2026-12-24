@@ -125,6 +125,45 @@ extension GitRepositoryModule: RepositoryFileStatusDataSource {
         return try await calculator.calculate(request)
     }
 
+    package func unifiedDiffs(_ groups: [FileStatusGroup], contextLines: Int) async throws -> String {
+        struct Pair: Hashable { let first: RevisionID?; let second: RevisionID }
+        let root = try fileStatusRoot()
+        var order: [Pair] = []
+        var grouped: [Pair: [ChangedFile]] = [:]
+        for group in groups where group.kind != .combined {
+            let pair = Pair(first: group.first, second: group.second)
+            if grouped[pair] == nil { order.append(pair) }
+            grouped[pair, default: []].append(contentsOf: group.files)
+        }
+        var output = ""
+        for pair in order {
+            let files = grouped[pair] ?? []
+            for file in files where !file.isTracked {
+                let url = root.appendingPathComponent(file.path)
+                if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: url.path) {
+                    output += "\(file.path) -> \(target)\n"
+                    continue
+                }
+                var isDirectory: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else { continue }
+                let text = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+                    .replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+                var lines = text.components(separatedBy: "\n")
+                if lines.last?.isEmpty == true { lines.removeLast() }
+                output += "--- /dev/null\n+++ b/\(file.path)\n@@ -0,0 +1,\(lines.count) @@\n"
+                output += lines.map { "+\($0)\n" }.joined()
+            }
+            let tracked = files.filter(\.isTracked)
+            guard !tracked.isEmpty else { continue }
+            let result = try await run(FileStatusCommands.diffs(first: pair.first, second: pair.second, files: tracked, contextLines: contextLines))
+            guard result.succeeded else {
+                throw GitError.commandFailed(arguments: result.arguments, status: result.exitStatus, stderr: result.standardErrorString)
+            }
+            output += result.standardOutputString
+        }
+        return output
+    }
+
     package func loadFileStatusDiff(group: FileStatusGroup, file: ChangedFile, options: FileDiffOptions, grep: GitGrepOptions) async throws -> FileStatusContent {
         try await fileStatusPreview(group: group, file: file, options: options, grep: grep, defersLargeContent: false).resolve()
     }
@@ -210,6 +249,9 @@ extension GitRepositoryModule: RepositoryFileStatusDataSource {
         }
         guard output.succeeded || output.exitStatus == 1 else {
             throw GitError.commandFailed(arguments: output.arguments, status: output.exitStatus, stderr: output.standardErrorString)
+        }
+        if group.kind == .combined, output.standardOutputString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return .ready(.text("Uninteresting diff hunks are omitted."))
         }
         let normalize = try await copyNormalizesLineEndings(in: fileStatusRoot())
         let length = (String(data: output.standardOutput, encoding: encoding) ?? output.standardOutputString).utf16.count

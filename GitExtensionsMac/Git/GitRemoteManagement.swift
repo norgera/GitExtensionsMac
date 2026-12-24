@@ -56,7 +56,7 @@ package struct RepositoryBranchTrackingConfiguration: Identifiable, Hashable, Se
 
 package enum RepositoryRemoteManagementError: LocalizedError, Sendable {
     case invalidName
-    case duplicateName(String)
+    case duplicateName(String, disabled: Bool)
     case disabledRemoteIsReadOnly
     case missingRemote(String)
     case missingBranch(String)
@@ -65,8 +65,8 @@ package enum RepositoryRemoteManagementError: LocalizedError, Sendable {
         switch self {
         case .invalidName:
             "Please enter a remote name."
-        case .duplicateName(let name):
-            "A remote named ‘\(name)’ already exists."
+        case .duplicateName(let name, let disabled):
+            "An \(disabled ? "inactive" : "active") remote named \"\(name)\" already exists."
         case .disabledRemoteIsReadOnly:
             "Activate this remote before editing its details."
         case .missingRemote(let name):
@@ -148,15 +148,15 @@ extension GitRepositoryModule: RepositoryRemoteManagingDataSource {
                 }
                 throw RepositoryRemoteManagementError.missingRemote(original)
             }
-            if original != name, remotes.contains(where: { $0.name == name }) {
-                throw RepositoryRemoteManagementError.duplicateName(name)
+            if original != name, let duplicate = remotes.first(where: { $0.name == name }) {
+                throw RepositoryRemoteManagementError.duplicateName(name, disabled: duplicate.isDisabled)
             }
             if existing.name != name {
                 _ = try await checkedRemoteMutation(["remote", "rename", existing.name, name], in: repository)
             }
         } else {
-            guard !remotes.contains(where: { $0.name == name }) else {
-                throw RepositoryRemoteManagementError.duplicateName(name)
+            if let duplicate = remotes.first(where: { $0.name == name }) {
+                throw RepositoryRemoteManagementError.duplicateName(name, disabled: duplicate.isDisabled)
             }
             _ = try await checkedRemoteMutation(["remote", "add", name, request.fetchURL], in: repository)
         }

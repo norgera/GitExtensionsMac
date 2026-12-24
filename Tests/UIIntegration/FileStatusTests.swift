@@ -5,8 +5,7 @@ import Testing
 @testable import GitExtensionsCore
 @testable import GitUI
 
-extension UIIntegrationTests {
-    @MainActor
+extension GitIntegrationTests {
     @Suite("File status")
     enum FileStatusTests {
 
@@ -411,7 +410,7 @@ extension UIIntegrationTests {
     }
 }
 
-typealias FileStatusTests = UIIntegrationTests.FileStatusTests
+typealias FileStatusTests = GitIntegrationTests.FileStatusTests
 
 struct FileStatusFixtureGit: GitCommandRunning {
     private func isolated(_ environment: [String: String]) -> [String: String] {

@@ -62,6 +62,7 @@ private final class SubmoduleProcessViewController: NSViewController, NSWindowDe
     private let operation: @Sendable (@escaping GitOutputHandler) async throws -> RepositorySubmoduleResult
     private let completion: (RepositorySubmoduleResult) -> Void
     private let output = NSTextView()
+    private lazy var outputWriter = ProcessOutputWriter(textView: output)
     private let status = NSTextField(labelWithString: "Running…")
     private let progress = NSProgressIndicator()
     private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
@@ -88,7 +89,7 @@ private final class SubmoduleProcessViewController: NSViewController, NSWindowDe
         abort.target = self; abort.action = #selector(abortOperation)
         close.target = self; close.action = #selector(finish); close.keyEquivalent = "\r"; close.isEnabled = false
         let header = NSStackView(views: [progress, status]); header.spacing = 8
-        let footer = NSStackView(views: [keepOpen, processInput.toggle, NSView(), abort, close]); footer.spacing = 8
+        let footer = NSStackView(views: [processInput.toggle, keepOpen, NSView(), close, abort]); footer.spacing = 8
         let bottom = processInput.bottomStack(footer: footer)
         for child in [header, scroll, bottom] { root.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
@@ -111,15 +112,14 @@ private final class SubmoduleProcessViewController: NSViewController, NSWindowDe
                         Task { @MainActor in
                             guard let self, !self.finished else { return }
                             self.processInput.observeOutput(event.text)
-                            self.output.textStorage?.append(NSAttributedString(string: event.text, attributes: [.foregroundColor: event.stream == .standardError ? NSColor.systemRed : NSColor.textColor, .font: AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular))]))
-                            self.output.scrollToEndOfDocument(nil)
+                            self.outputWriter.write(event.text)
                         }
                     }
                     }
                 }
             } catch { result = .init(succeeded: false, changed: false, output: error.localizedDescription) }
             processInput.finish()
-            task = nil; progress.stopAnimation(nil); abort.isEnabled = false; close.isEnabled = true
+            task = nil; progress.stopAnimation(nil); progress.isHidden = true; abort.isEnabled = false; close.isEnabled = true
             status.stringValue = result?.succeeded == true ? "Completed successfully" : "Operation failed or was aborted"
             if output.string.isEmpty { output.string = result?.output ?? "" }
             if result?.succeeded == true && keepOpen.state == .off { finish() }
@@ -162,7 +162,7 @@ final class SubmoduleConflictViewController: NSViewController, NSWindowDelegate 
     private let source: any RepositorySubmoduleManagingDataSource
     private let path: String
     private let completion: (Bool) -> Void
-    private let revisionFields = ["Base", "Local", "Remote", "Current"].map { _ in NSTextField() }
+    private let revisionFields = ["Base", "Local", "Remote", "Current"].map { _ in NSTextField(string: "") }
     private let status = NSTextField(wrappingLabelWithString: "")
     private let checkout = NSButton(title: "Checkout Branch", target: nil, action: nil)
     private let stage = NSButton(title: "Stage Current", target: nil, action: nil)
@@ -291,7 +291,7 @@ final class SubmoduleConflictViewController: NSViewController, NSWindowDelegate 
                     onConflicts: { [weak self] in
                         guard let resolver = value.source as? any RepositoryConflictResolutionDataSource else { return }
                         Task { @MainActor in
-                            let changed = await WorkflowManagementDialogs.resolveConflicts(source: resolver, window: panel, scriptHooks: self?.scriptHooks?(value.source))
+                            let changed = await WorkflowManagementDialogs.handleMergeConflicts(source: resolver, window: panel, offerCommit: false, scriptHooks: self?.scriptHooks?(value.source))
                             if changed { self?.changed = true }; self?.reload()
                         }
                     },
@@ -325,6 +325,7 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
     private let split = NSSplitView()
     private let splitterManager = SplitterManager(settingsPath: "FormSubmodules")
     private var didRestoreSplitter = false
+    private var messageSpace: NSLayoutConstraint?
     private var detailFields: [String: NSTextField] = [:]
     private let output = NSTextField(wrappingLabelWithString: "")
     private var buttons: [NSButton] = []
@@ -353,11 +354,15 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
         let scroll = NSScrollView(); scroll.documentView = table; scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = true
         output.isSelectable = true; output.maximumNumberOfLines = 4
         let actions: [(String, Selector)] = [("Add submodule", #selector(add)), ("Update", #selector(update)), ("Synchronize", #selector(synchronize)), ("Pull", #selector(pull)), ("Remove", #selector(remove))]
-        buttons = actions.map { LeadingImageButton(title: $0.0, target: self, action: $0.1) }
+        buttons = actions.map { $0.0 == "Pull" ? NSButton(title: $0.0, target: self, action: $0.1) : LeadingImageButton(title: $0.0, target: self, action: $0.1) }
         for (index, image) in [(1, "SubmodulesUpdate"), (2, "SubmodulesSync")] {
             buttons[index].image = AppKitFactory.resourceImage(image, accessibilityDescription: buttons[index].title)
             buttons[index].imagePosition = .imageLeft
         }
+        buttons[3].image = AppKitFactory.resourceImage("Pull", accessibilityDescription: "Pull")
+        buttons[3].imagePosition = .imageOnly
+        buttons[3].toolTip = "Pull"
+        buttons[3].widthAnchor.constraint(equalToConstant: 28).isActive = true
         let left = NSStackView(views: [scroll, buttons[0]]); left.orientation = .vertical; left.alignment = .leading
         var rows: [[NSView]] = []
         for (key, caption) in SubmodulesPresentation.detailFields {
@@ -367,10 +372,18 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
             field.setContentHuggingPriority(.defaultLow, for: .horizontal)
             field.widthAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
             detailFields[key] = field
-            let value: NSView = key == "branch" ? NSStackView(views: [field, buttons[3]]) : field
+            let value: NSView
+            if key == "branch" {
+                let row = NSStackView(views: [field, buttons[3]])
+                row.distribution = .fill
+                value = row
+            } else {
+                value = field
+            }
             rows.append([NSTextField(labelWithString: caption), value])
         }
         let grid = NSGridView(views: rows)
+        grid.yPlacement = .center
         grid.column(at: 0).width = 90
         grid.column(at: 1).xPlacement = .fill
         grid.rowSpacing = 6; grid.columnSpacing = 8
@@ -407,10 +420,13 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
         right.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
         left.heightAnchor.constraint(equalTo: split.heightAnchor).isActive = true
         splitterManager.addSplitter(split, name: "splitContainer1", fixedPanel: .fixedLeadingPane, defaultDistance: 222)
+        let splitBottom = split.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -12)
+        messageSpace = splitBottom
+        output.isHidden = true
         for child in [split, output] { root.addSubview(child); child.translatesAutoresizingMaskIntoConstraints = false }
         NSLayoutConstraint.activate([
             split.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), split.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            split.topAnchor.constraint(equalTo: root.topAnchor, constant: 12), split.bottomAnchor.constraint(equalTo: output.topAnchor, constant: -8),
+            split.topAnchor.constraint(equalTo: root.topAnchor, constant: 12), splitBottom,
             scroll.widthAnchor.constraint(equalTo: left.widthAnchor), left.widthAnchor.constraint(greaterThanOrEqualToConstant: 220),
             box.widthAnchor.constraint(equalTo: right.widthAnchor), rightActions.widthAnchor.constraint(equalTo: right.widthAnchor),
             right.widthAnchor.constraint(greaterThanOrEqualToConstant: 260),
@@ -434,7 +450,7 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
     func numberOfRows(in tableView: NSTableView) -> Int { context?.submodules.count ?? 0 }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         guard let module = context?.submodules[row] else { return nil }
-        let field = NSTextField(labelWithString: tableColumn?.identifier.rawValue == "Name" ? module.name : status(module))
+        let field = TableLabel(labelWithString: tableColumn?.identifier.rawValue == "Name" ? module.name : status(module))
         field.lineBreakMode = .byTruncatingMiddle; field.toolTip = field.stringValue
         return field
     }
@@ -462,8 +478,13 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
                     table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
                 }
                 selectionChanged()
-            } catch { output.stringValue = error.localizedDescription }
+            } catch { showMessage(error.localizedDescription) }
         }
+    }
+    private func showMessage(_ message: String) {
+        output.stringValue = message
+        output.isHidden = message.isEmpty
+        messageSpace?.constant = message.isEmpty ? -12 : -54
     }
     @objc private func add() {
         guard let owner = view.window else { return }
@@ -477,19 +498,19 @@ private final class SubmoduleManagerViewController: NSViewController, NSTableVie
     @objc private func remove() {
         guard let selected, let owner = view.window else { return }
         Task { @MainActor in
-            let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Remove submodule?"
-            alert.informativeText = "Are you sure you want to remove the selected submodule ‘\(selected.path)’?\nThe directory will remain on disk."
-            alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Remove")
-            if await alert.beginSheetModal(for: owner) == .alertSecondButtonReturn { perform(.remove(path: selected.path)) }
+            if await MutationDialogs.confirm(
+                MutationDialogs.question("Remove", "Are you sure you want remove the selected submodule?"), window: owner) {
+                perform(.remove(path: selected.path))
+            }
         }
     }
     private func perform(_ action: RepositorySubmoduleAction) {
-        guard !busy, let owner = view.window else { return }; busy = true; selectionChanged(); output.stringValue = ""
+        guard !busy, let owner = view.window else { return }; busy = true; selectionChanged(); showMessage("")
         operation = Task { @MainActor in
             let source = self.source
             let result = await SubmoduleDialogs.run(title: "Submodules", owner: owner) { output in try await source.performSubmoduleAction(action, output: output) }
             if result.changed { changed() }
-            output.stringValue = result.output.isEmpty ? "Completed." : result.output
+            showMessage(result.succeeded ? "" : result.output)
             busy = false; selectionChanged(); reload()
         }
     }
@@ -504,12 +525,12 @@ private final class AddSubmoduleViewController: NSViewController, NSTextFieldDel
     private let changed: () -> Void
     private let completion: () -> Void
     private let remote = NSComboBox()
-    private let path = NSTextField()
+    private let path = NSTextField(string: "")
     private let branch = NSComboBox()
     private let force = NSButton(checkboxWithTitle: "Force", target: nil, action: nil)
     private let add = NSButton(title: "Add", target: nil, action: nil)
     private let cancel = NSButton(title: "Cancel", target: nil, action: nil)
-    private let output = NSTextField(wrappingLabelWithString: "")
+    private let output = MessageLabel.make()
     private var busy = false
     private var completed = false
     private var operation: Task<Void, Never>?
@@ -523,9 +544,10 @@ private final class AddSubmoduleViewController: NSViewController, NSTextFieldDel
         let root = NSView(); remote.delegate = self; branch.delegate = self
         let settings = AppSettingsStore.shared
         remote.addItems(withObjectValues: settings.remoteRepositoryHistory)
-        let browse = NSButton(title: "Browse…", target: self, action: #selector(browseSource))
+        let browse = NSButton(title: "Browse", target: self, action: #selector(browseSource))
         let sourceRow = NSStackView(views: [remote, browse]); sourceRow.spacing = 8
         let grid = NSGridView(views: [[NSTextField(labelWithString: "Path to submodule"), sourceRow], [NSTextField(labelWithString: "Local path"), path], [NSTextField(labelWithString: "Branch"), branch]])
+        grid.yPlacement = .center
         grid.columnSpacing = 12; grid.rowSpacing = 8
         add.target = self; add.action = #selector(accept); add.keyEquivalent = "\r"
         cancel.target = self; cancel.action = #selector(cancelForm); cancel.keyEquivalent = "\u{1b}"

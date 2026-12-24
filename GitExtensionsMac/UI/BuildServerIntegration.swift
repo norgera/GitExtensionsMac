@@ -203,7 +203,8 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
     private let store: BuildServerSettingsStore
     private let remoteURLs: [String]
     private let workingDirectoryName: String?
-    private var scope: DistributedSettingsScope = .effective
+    static var lastScope = DistributedSettingsScope.effective
+    private var scope = BuildServerSettingsPageController.lastScope
     private var edits: [DistributedSettingsScope: [String: String?]] = [:]
     private var tokenEdits: [String: String] = [:]
     private let stack = NSStackView()
@@ -416,6 +417,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
         view.window?.makeFirstResponder(nil)
         capture()
         scope = scopeHeader.flatMap { DistributedSettingsScope(rawValue: $0.selectedID) } ?? .effective
+        Self.lastScope = scope
         reload()
     }
     @objc private func controlsChanged() { capture() }

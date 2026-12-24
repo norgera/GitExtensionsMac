@@ -27,14 +27,14 @@ enum WorktreePresentation {
 @MainActor
 enum WorktreeDialogs {
     static func create(context: RepositoryWorktreeContext, owner: NSWindow,
-                       execute: @escaping (RepositoryCreateWorktreeRequest, @escaping GitOutputHandler) async throws -> RepositoryWorktreeResult) async -> String? {
+                       execute: @escaping (RepositoryCreateWorktreeRequest, NSWindow) async -> Bool) async -> String? {
         await withCheckedContinuation { continuation in
             let controller = CreateWorktreeViewController(context: context, execute: execute) { continuation.resume(returning: $0) }
             let panel = NSPanel(contentViewController: controller)
             panel.title = "Create a new worktree"
             panel.styleMask = [.titled, .closable, .resizable]
-            panel.setContentSize(NSSize(width: 608, height: 270))
-            panel.minSize = NSSize(width: 608, height: 270)
+            panel.setContentSize(NSSize(width: 608, height: 208))
+            panel.contentMinSize = NSSize(width: 608, height: 208)
             controller.panel = panel
             owner.beginSheet(panel)
         }
@@ -66,28 +66,24 @@ enum WorktreeDialogs {
 private final class CreateWorktreeViewController: NSViewController, NSTextFieldDelegate, NSWindowDelegate {
     weak var panel: NSPanel?
     let context: RepositoryWorktreeContext
-    let execute: (RepositoryCreateWorktreeRequest, @escaping GitOutputHandler) async throws -> RepositoryWorktreeResult
+    let execute: (RepositoryCreateWorktreeRequest, NSWindow) async -> Bool
     let completion: (String?) -> Void
     private let existing = NSButton(radioButtonWithTitle: "Checkout an existing branch:", target: nil, action: nil)
     private let new = NSButton(radioButtonWithTitle: "Create a new branch:\n(from current commit)", target: nil, action: nil)
     private let branches = NSPopUpButton()
-    private let name = NSTextField()
-    private let path = NSTextField()
+    private let name = NSTextField(string: "")
+    private let path = NSTextField(string: "")
     private let create = NSButton(title: "Create the new worktree", target: nil, action: nil)
-    private let output = NSTextField(wrappingLabelWithString: "")
     private var busy = false
     private var completed = false
-    private var operation: Task<Void, Never>?
 
-    init(context: RepositoryWorktreeContext, execute: @escaping (RepositoryCreateWorktreeRequest, @escaping GitOutputHandler) async throws -> RepositoryWorktreeResult, completion: @escaping (String?) -> Void) {
+    init(context: RepositoryWorktreeContext, execute: @escaping (RepositoryCreateWorktreeRequest, NSWindow) async -> Bool, completion: @escaping (String?) -> Void) {
         self.context = context; self.execute = execute; self.completion = completion
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
     override func loadView() {
         let root = NSView()
-        output.maximumNumberOfLines = 4
-        output.isSelectable = true
         branches.addItems(withTitles: context.availableBranches)
         existing.isEnabled = !context.availableBranches.isEmpty
         existing.state = existing.isEnabled ? .on : .off
@@ -95,23 +91,25 @@ private final class CreateWorktreeViewController: NSViewController, NSTextFieldD
         for button in [existing, new] { button.target = self; button.action = #selector(modeChanged(_:)) }
         branches.target = self; branches.action = #selector(branchChanged)
         name.delegate = self; path.delegate = self
-        let browse = NSButton(title: "Browse…", target: self, action: #selector(browsePath))
+        let browse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browsePath))
         create.target = self; create.action = #selector(accept); create.keyEquivalent = "\r"
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelForm)); cancel.keyEquivalent = "\u{1b}"
         let grid = NSGridView(views: [[existing, branches], [new, name]])
+        grid.yPlacement = .center
         grid.rowSpacing = 10; grid.columnSpacing = 12
-        let box = NSBox(); box.title = "What to checkout:"; box.contentView = grid
+        grid.column(at: 1).xPlacement = .fill
+        let box = AppKitFactory.titledBox("What to checkout:", grid)
         let directory = NSStackView(views: [NSTextField(labelWithString: "New worktree directory:"), path, browse])
         directory.spacing = 8
         let buttons = NSStackView(views: [cancel, create]); buttons.spacing = 8
-        let stack = NSStackView(views: [box, directory, output, buttons])
+        let stack = NSStackView(views: [box, directory, buttons])
         stack.orientation = .vertical; stack.alignment = .trailing; stack.spacing = 12
         root.addSubview(stack); stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12), stack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
             stack.topAnchor.constraint(equalTo: root.topAnchor, constant: 12), stack.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -12),
             box.widthAnchor.constraint(equalTo: stack.widthAnchor), directory.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            output.widthAnchor.constraint(equalTo: stack.widthAnchor), name.widthAnchor.constraint(greaterThanOrEqualToConstant: 280)
+            name.widthAnchor.constraint(greaterThanOrEqualToConstant: 280)
         ])
         view = root; updatePath()
     }
@@ -152,26 +150,15 @@ private final class CreateWorktreeViewController: NSViewController, NSTextFieldD
         if new.state == .on { normalizeName() }
         guard create.isEnabled else { return }
         let request = RepositoryCreateWorktreeRequest(path: path.stringValue, branch: branch, createBranch: new.state == .on)
-        busy = true; validate(); output.stringValue = "Creating worktree…"
-        operation = Task { @MainActor [self] in
-            do {
-                let result = try await execute(request) { [weak self] event in
-                    Task { @MainActor in
-                        guard let self, self.busy else { return }
-                        self.output.stringValue += event.text
-                        self.output.toolTip = self.output.stringValue
-                    }
-                }
-                if result.succeeded { finish((request.path as NSString).expandingTildeInPath); return }
-                output.stringValue = result.output
-            } catch { output.stringValue = error.localizedDescription }
+        guard let panel else { return }
+        busy = true; validate()
+        Task { @MainActor [self] in
+            let succeeded = await execute(request, panel)
             busy = false; validate()
+            if succeeded { finish((request.path as NSString).expandingTildeInPath) }
         }
     }
-    @objc private func cancelForm() {
-        if busy { operation?.cancel(); output.stringValue = "Cancelling…" }
-        else { finish(nil) }
-    }
+    @objc private func cancelForm() { if !busy { finish(nil) } }
     override func cancelOperation(_ sender: Any?) { cancelForm() }
     func windowShouldClose(_ sender: NSWindow) -> Bool { cancelForm(); return false }
     private func finish(_ path: String?) {
@@ -191,7 +178,7 @@ private final class ManageWorktreesViewController: NSViewController, NSTableView
     let openAction: (Worktree, NSWindow) -> Bool
     let closed: () -> Void
     private let table = WorktreeTableView()
-    private let status = NSTextField(labelWithString: "")
+    private let status = MessageLabel.make()
     private let create = NSButton(title: "Create…", target: nil, action: nil)
     private let prune = NSButton(title: "Prune deleted worktrees", target: nil, action: nil)
     private let delete = NSButton(title: "Delete selected", target: nil, action: nil)
@@ -211,6 +198,7 @@ private final class ManageWorktreesViewController: NSViewController, NSTableView
             let column = NSTableColumn(identifier: .init(key)); column.title = title; column.width = width; table.addTableColumn(column)
         }
         table.tableColumns.last?.minWidth = 90
+        table.style = .fullWidth
         table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.dataSource = self; table.delegate = self; table.rowHeight = 30; table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = false; table.target = self; table.doubleAction = #selector(openSelected)
@@ -242,7 +230,7 @@ private final class ManageWorktreesViewController: NSViewController, NSTableView
         case "branch": item.isBare || item.isDetached ? "" : item.branchName
         default: item.headID?.string ?? ""
         }
-        let cell = NSTextField(labelWithString: value); cell.toolTip = value; cell.lineBreakMode = .byTruncatingMiddle
+        let cell = TableLabel(labelWithString: value); cell.toolTip = value; cell.lineBreakMode = .byTruncatingMiddle
         if tableColumn?.identifier.rawValue == "sha" { cell.font = AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)) }
         if item.isDeleted { cell.attributedStringValue = NSAttributedString(string: value, attributes: [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .foregroundColor: NSColor.secondaryLabelColor]) }
         return cell

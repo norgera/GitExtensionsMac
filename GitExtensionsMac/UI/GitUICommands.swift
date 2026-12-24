@@ -7,10 +7,8 @@ final class GitUICommands {
     private static var commandLogWindow: CommandLogWindowController?
     private static let globalPluginRegistry = ApplicationPluginRegistry()
     private static var globalPluginWindows: [NSWindowController] = []
-    private var scriptsWindow: ScriptsWindowController?
     private var hostingWindows: [NSWindowController] = []
     private static var forkCloneWindow: ForkAndCloneWindowController?
-    private var scriptTask: Task<Void, Never>?
     private let pluginRegistry = ApplicationPluginRegistry()
     private let pluginSession = ApplicationPluginSession()
     private var pluginWindows: [NSWindowController] = []
@@ -48,6 +46,11 @@ final class GitUICommands {
     static func commands(for source: AnyObject) -> GitUICommands? {
         registered = registered.filter { $0.value.value != nil }
         return registered[ObjectIdentifier(source)]?.value
+    }
+
+    var processTitle: String {
+        guard let path = browser?.repositoryIdentity?.currentRepository.path, !path.isEmpty else { return "Process" }
+        return "Process (\(path))"
     }
 
     init(
@@ -162,9 +165,7 @@ final class GitUICommands {
         switch request.verb {
         case .add, .addfiles:
             guard let source = repositoryModule as? any RepositoryAddingFilesDataSource else { throw RepositoryDataSourceError.unavailable }
-            let controller = CommandLineAddFilesWindow(source: source, paths: request.arguments) { [weak self] in self?.notifyRepositoryChanged() }
-            commandLineWindows.append(controller)
-            controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
+            startAddFiles(source: source, paths: request.arguments)
         case .apply, .applypatch:
             startPatch(.apply, file: request.arguments.count == 1 ? request.arguments.first.map(request.path) : nil)
         case .blame:
@@ -238,9 +239,10 @@ final class GitUICommands {
             })
         case .rebase:
             guard let source = repositoryModule as? any RepositoryRebaseDataSource else { throw RepositoryDataSourceError.unavailable }
-            if await WorkflowManagementDialogs.startRebase(source: source, target: nil, interactive: false,
+            _ = await WorkflowManagementDialogs.startRebase(source: source, target: nil, interactive: false,
                 initialActions: [:], advancedFrom: nil, showAdvancedOptions: false, window: owner,
-                initialOnto: request.value("branch"), startImmediately: false, scriptHooks: scriptHooks) { notifyRepositoryChanged() }
+                initialOnto: request.value("branch"), startImmediately: false, scriptHooks: scriptHooks)
+            notifyRepositoryChanged()
             return .completed(true)
         case .remotes: startRemoteManagement()
         case .revert, .reset:
@@ -299,6 +301,17 @@ final class GitUICommands {
         case .tag:
             return .completed(await withCheckedContinuation { continuation in startCreateTag(onFinished: { continuation.resume(returning: $0) }) })
         case .viewdiff: _ = startCompareRevisions()
+        case .compare:
+            guard let source = repositoryModule as? any RepositoryRevisionComparingDataSource else { throw RepositoryDataSourceError.unavailable }
+            var endpoints: [(commit: Commit, label: String)] = []
+            for argument in request.arguments {
+                guard let commit = try? await source.comparisonTarget(argument), let id = commit.objectID?.string else {
+                    throw CLIError.silent("No commit found matching: \(argument)")
+                }
+                endpoints.append((commit, id.lowercased().hasPrefix(argument.lowercased()) ? commit.shortID : argument))
+            }
+            _ = try await showRevisionComparison(first: endpoints[0].commit, second: endpoints[1].commit, firstLabel: endpoints[0].label,
+                                                 secondLabel: endpoints[1].label, request: try await source.comparisonReadRequest(), owner: owner)
         default: return try await Self.runApplicationCommandLine(request, owner: owner) { Self.launchBrowse($0) }
         }
         return .presentation
@@ -341,8 +354,10 @@ final class GitUICommands {
                     host.updateSelection(browser?.workflowRevisionSelection ?? [])
                 }
                 _ = pluginSession.dispatch(initial ? "PostBrowseInitialize" : "PostRepositoryChanged")
-            } catch is CancellationError { }
-            catch { NSAlert(error: error).runModal() }
+            } catch {
+                guard !Task.isCancelled, !(error is CancellationError), browser?.view.window?.isVisible == true else { return }
+                NSAlert(error: error).runModal()
+            }
         }
     }
 
@@ -716,43 +731,7 @@ final class GitUICommands {
         controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
     }
 
-    func startScripts() {
-        guard let browser, let identity = browser.repositoryIdentity else { return }
-        if let scriptsWindow { scriptsWindow.showWindow(nil); scriptsWindow.window?.makeKeyAndOrderFront(nil); return }
-        let directory = URL(fileURLWithPath: identity.currentRepository.path, isDirectory: true)
-        do {
-            let controller = try ScriptsWindowController(execute: { [weak self] script, completion in
-                guard let self else { return }
-                scriptTask = Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    do {
-                        let options = try await scriptOptions(for: script)
-                        try ScriptExecution.validateContext(script.arguments, options: options, beforePrompts: true)
-                        guard let script = await ScriptPrompts.resolve(script, options: options) else {
-                            completion(.failure(CancellationError())); scriptTask = nil; return
-                        }
-                        if !script.isPowerShell, let name = ApplicationPluginRegistry.scriptPluginName(script.command) {
-                            try await executePlugin(named: name, context: options)
-                            completion(.success(.pluginCompleted)); scriptTask = nil; return
-                        }
-                        let invocation = try ScriptExecution.invocation(script, directory: directory, options: options,
-                            gitExecutable: URL(fileURLWithPath: AppSettingsStore.shared.preferences.gitExecutablePath),
-                            applicationExecutable: Bundle.main.executableURL)
-                        if script.isPowerShell || (script.runInBackground && !script.command.hasPrefix("navigateTo:")) {
-                            completion(.success(try await ScriptExecution.startBackground(invocation)))
-                        } else {
-                            let result = try await ScriptExecution.run(invocation, output: { _ in })
-                            try await finishScript(script, result: result)
-                            completion(.success(.completed(result)))
-                        }
-                    } catch { completion(.failure(error)) }
-                    scriptTask = nil
-                }
-            }, cancel: { [weak self] in self?.scriptTask?.cancel() })
-            scriptsWindow = controller
-            controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
-        } catch { NSAlert(error: error).runModal() }
-    }
+    func startScripts() { startSettings(initialPage: "scripts") }
 
     private func scriptOptions(for script: ScriptDefinition, module: (any RepositoryBrowsingDataSource)? = nil, context: [String: [String]] = [:]) async throws -> [String: [String]] {
         guard let source = (module ?? repositoryModule) as? any RepositoryScriptContextDataSource else { return [:] }
@@ -792,36 +771,50 @@ final class GitUICommands {
         do {
             return try await ApplicationScriptEvents.run(event, scripts: definitions ?? ApplicationScriptsStore.shared.load()) { [self] script in
                 guard !script.command.isEmpty else { return false }
-                if script.askConfirmation {
-                    let alert = NSAlert(); alert.messageText = "Execute script ‘\(script.displayName)’?"
-                    alert.addButton(withTitle: "Execute"); alert.addButton(withTitle: "Cancel")
-                    guard alert.runModal() == .alertFirstButtonReturn else { return false }
+                do { return try await runScript(script, module: module, context: context) }
+                catch is CancellationError { throw CancellationError() }
+                catch {
+                    ScriptMessages.failure(error, script: script).runModal()
+                    return false
                 }
-                let options = try await scriptOptions(for: script, module: module, context: context)
-                try ScriptExecution.validateContext(script.arguments, options: options, beforePrompts: true)
-                guard let prepared = await ScriptPrompts.resolve(script, options: options) else { return false }
-                if !script.isPowerShell, let name = ApplicationPluginRegistry.scriptPluginName(script.command) {
-                    try await executePlugin(named: name, context: options, module: module)
-                    return true
-                }
-                guard let directory = options["WorkingDir"]?.first else { return false }
-                let invocation = try ScriptExecution.invocation(prepared,
-                    directory: URL(fileURLWithPath: directory), options: options,
-                    gitExecutable: URL(fileURLWithPath: AppSettingsStore.shared.preferences.gitExecutablePath),
-                    applicationExecutable: Bundle.main.executableURL)
-                if script.isPowerShell || (script.runInBackground && !script.command.hasPrefix("navigateTo:")) {
-                    _ = try await ScriptExecution.startBackground(invocation)
-                    return true
-                }
-                let result = try await ScriptProcessWindow.run(invocation, title: script.displayName, owner: browser?.view.window)
-                try await finishScript(script, result: result, module: module)
-                if script.command.hasPrefix("navigateTo:") || result.succeeded { return true }
-                let alert = NSAlert(); alert.messageText = "Script failed: \(script.displayName)"
-                alert.informativeText = "Exit code: \(result.exitStatus)\n" + result.standardErrorString
-                alert.runModal(); return false
             }
         } catch is CancellationError { return false }
         catch { NSAlert(error: error).runModal(); return false }
+    }
+
+    private func runScript(_ script: ScriptDefinition, module: (any RepositoryBrowsingDataSource)?, context: [String: [String]]) async throws -> Bool {
+        if script.askConfirmation {
+            guard ScriptMessages.confirmation(script).runModal() == .alertFirstButtonReturn else { return false }
+        }
+        let options = try await scriptOptions(for: script, module: module, context: context)
+        try ScriptExecution.validateContext(script.arguments, options: options, beforePrompts: true)
+        guard let prepared = await ScriptPrompts.resolve(script, options: options) else {
+            ScriptMessages.notStarted(script).runModal()
+            return false
+        }
+        if !script.isPowerShell, let name = ApplicationPluginRegistry.scriptPluginName(script.command) {
+            try await executePlugin(named: name, context: options, module: module)
+            return true
+        }
+        guard let directory = options["WorkingDir"]?.first else { return false }
+        let invocation = try ScriptExecution.invocation(prepared,
+            directory: URL(fileURLWithPath: directory), options: options,
+            gitExecutable: URL(fileURLWithPath: AppSettingsStore.shared.preferences.gitExecutablePath),
+            applicationExecutable: Bundle.main.executableURL)
+        if script.isPowerShell || (script.runInBackground && !script.command.hasPrefix("navigateTo:")) {
+            _ = try await ScriptExecution.startBackground(invocation)
+            return true
+        }
+        if script.command.hasPrefix("navigateTo:") {
+            let result = try await ScriptExecution.run(invocation) { _ in }
+            try await finishScript(script, result: result, module: module)
+            return true
+        }
+        let result = try await HostingProcessDialog.readInWindow("Process (\(directory))", owner: browser?.view.window, succeeded: { $0.succeeded }) { output in
+            try await ScriptExecution.run(invocation, output: output)
+        }
+        try await finishScript(script, result: result, module: module)
+        return result.succeeded
     }
 
     private func finishScript(_ script: ScriptDefinition, result: GitCommandResult, module: (any RepositoryBrowsingDataSource)? = nil) async throws {
@@ -906,15 +899,18 @@ final class GitUICommands {
 
     func startOutputHistory() { browser?.focusOutputHistory() }
 
-    func startSettings(initialPage: String? = nil, initialScope: DistributedSettingsScope = .effective) {
+    func startSettings(initialPage: String? = nil) {
         guard let owner = browser?.view.window else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {
                 let pages = try await pluginSettingsPages()
                 let accepted = await ApplicationShellDialogs.presentSettings(from: owner, source: repositoryModule as? any RepositorySettingsDataSource,
-                    initialPage: initialPage, initialScope: initialScope, pluginPages: pages,
-                    repositoryChanged: { [weak self] in self?.notifyRepositoryChanged() })
+                    initialPage: initialPage, pluginPages: pages,
+                    repositoryChanged: { [weak self] in
+                        self?.browser?.settingsSaved()
+                        self?.notifyRepositoryChanged()
+                    })
                 pluginEvent("PostSettings", succeeded: accepted)
             } catch { await MutationDialogs.showError(error, title: "Settings", window: owner) }
         }
@@ -952,6 +948,16 @@ final class GitUICommands {
         controller.window?.makeKeyAndOrderFront(nil)
     }
 
+    private func startAddFiles(source: any RepositoryAddingFilesDataSource, paths: [String] = [], added: @escaping () -> Void = {}) {
+        let controller = CommandLineAddFilesWindow(source: source, paths: paths) { [weak self] in
+            self?.notifyRepositoryChanged()
+            added()
+        }
+        commandLineWindows.append(controller)
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
     func startPatch(_ mode: PatchDialogMode, selected: [Commit] = [], history: [Commit]? = nil, file: URL? = nil) {
         if mode == .view { Self.startPatchViewer(owner: browser?.view.window, file: file); return }
         guard let browser, let owner = browser.view.window,
@@ -973,9 +979,14 @@ final class GitUICommands {
         let controller = PatchWindowController(
             mode: mode, source: source, revisions: history ?? browser.revisions, selected: selected.map(\.id),
             currentBranch: browser.repositoryReferences?.branches.first(where: \.isCurrent)?.name,
+            workingDirectory: browser.repositoryIdentity?.currentRepository.path,
             initialFile: file, viewPatch: { [weak self] file in self?.startPatch(.view, file: file) },
             changed: { [weak self, weak browser] in self?.notifyRepositoryChanged(preferredCommitID: browser?.selectedCommitID) },
-            conflicts: { [weak self] window in await WorkflowManagementDialogs.resolveConflicts(source: source, window: window, offerCommit: false, scriptHooks: self?.scriptHooks) },
+            conflicts: { [weak self] window in await WorkflowManagementDialogs.resolveConflicts(source: source, window: window, scriptHooks: self?.scriptHooks) },
+            addFiles: { [weak self] added in
+                guard let source = source as? any RepositoryAddingFilesDataSource else { return }
+                self?.startAddFiles(source: source, added: added)
+            },
             closed: { [weak self] in self?.patchWindows[id] = nil })
         controller.onViewRevisions = { [weak self, weak controller] in self?.startViewRevisions($0, owner: controller?.window) }
         patchWindows[id] = controller
@@ -1125,7 +1136,10 @@ final class GitUICommands {
                 case .stash:
                     guard let stash = child as? any RepositoryStashDataSource else { return }
                     let before = try await child.loadRepositoryState().navigation.stashes
-                    let result = try await stash.createStash(.init(message: "", includeUntracked: AppSettingsStore.shared.stashPreferences.includeUntracked, keepIndex: false, stagedOnly: false))
+                    let includeUntracked = AppSettingsStore.shared.stashPreferences.includeUntracked
+                    let result = try await MutationProcessDialog.perform(source: child, window: owner) {
+                        try await stash.createStash(.init(message: "", includeUntracked: includeUntracked, keepIndex: false, stagedOnly: false))
+                    }
                     if try await child.loadRepositoryState().navigation.stashes != before { notifyRepositoryChanged() }
                     browser?.showStatus(result.message)
                 case .reset:
@@ -1155,10 +1169,17 @@ final class GitUICommands {
         guard let source = repositoryModule as? any RepositoryWorktreeManagingDataSource else { return }
         do {
             let context = try await source.loadWorktreeContext()
-            let path = await WorktreeDialogs.create(context: context, owner: owner) { [weak self] request, output in
-                let result = try await source.createWorktree(request, output: output)
-                self?.reportWorktreeResult(result)
-                return result
+            let path = await WorktreeDialogs.create(context: context, owner: owner) { [weak self] request, panel in
+                do {
+                    let result = try await MutationProcessDialog.perform(source: source, window: panel) {
+                        try await source.createWorktree(request, output: ProcessOutputHistory.presentedOutputHandler)
+                    }
+                    self?.reportWorktreeResult(result)
+                    return result.succeeded
+                } catch {
+                    if !(error is ShownProcessError) { self?.worktreeError(error.localizedDescription, owner: panel) }
+                    return false
+                }
             }
             if let path, let worktree = try await source.loadWorktreeContext().worktrees.first(where: { $0.path == URL(fileURLWithPath: path).standardizedFileURL.path }) {
                 _ = openWorktree(worktree, owner: owner)
@@ -1168,24 +1189,21 @@ final class GitUICommands {
 
     private func deleteWorktree(_ worktree: Worktree, owner: NSWindow) async {
         guard worktree.canDelete, let source = repositoryModule as? any RepositoryWorktreeManagingDataSource else { return }
-        let confirmation = NSAlert()
-        confirmation.alertStyle = .warning
-        confirmation.messageText = "This cannot be undone"
-        confirmation.informativeText = "Delete worktree ‘\(worktree.path)’?\nThe directory and all its contents, including uncommitted and untracked files, will be permanently deleted."
-        confirmation.addButton(withTitle: "Cancel"); confirmation.addButton(withTitle: "Delete worktree")
-        guard await confirmation.beginSheetModal(for: owner) == .alertSecondButtonReturn else { return }
+        guard await MutationDialogs.confirm(
+            MutationDialogs.question("This action cannot be undone.", "Are you sure you want to delete the worktree at \(worktree.path)?"), window: owner)
+        else { return }
         do {
             let result = try await source.deleteWorktree(path: worktree.path)
             reportWorktreeResult(result)
-            if !result.succeeded { worktreeError(result.output, owner: owner) }
+            if !result.succeeded { worktreeError("Failed to delete worktree: \(worktree.path)\n\(result.output)", owner: owner) }
         } catch { worktreeError(error.localizedDescription, owner: owner) }
     }
 
     private func pruneWorktrees(owner: NSWindow) async {
         guard let source = repositoryModule as? any RepositoryWorktreeManagingDataSource else { return }
         do {
-            let result = try await source.pruneWorktrees(); reportWorktreeResult(result)
-            if !result.succeeded { worktreeError(result.output, owner: owner) }
+            reportWorktreeResult(try await MutationProcessDialog.perform(source: source, window: owner) { try await source.pruneWorktrees() })
+        } catch is ShownProcessError {
         } catch { worktreeError(error.localizedDescription, owner: owner) }
     }
 
@@ -1193,7 +1211,7 @@ final class GitUICommands {
 
     private func openWorktree(_ worktree: Worktree, owner: NSWindow, confirm: Bool = true) -> Bool {
         guard worktree.canOpen else { return false }
-        guard FileManager.default.fileExists(atPath: worktree.path) else { worktreeError("The worktree directory no longer exists: \(worktree.path)", owner: owner); return false }
+        guard FileManager.default.fileExists(atPath: worktree.path) else { worktreeError("Worktree directory does not exist: \(worktree.path)", owner: owner); return false }
         if confirm && !AppSettingsStore.shared.confirmationPreferences.dontConfirmSwitchWorktree {
             let alert = NSAlert(); alert.messageText = "Open worktree"
             alert.informativeText = "Switch to worktree at \(worktree.path)?"
@@ -1376,7 +1394,7 @@ final class GitUICommands {
               let source = repositoryModule as? SparseWorkingCopyWindowController.Source else { return }
         let path = browser.repositoryIdentity?.currentRepository.path ?? ""
         let controller = SparseWorkingCopyWindowController(
-            source: source, processTitle: path.isEmpty ? "Process" : "Process (\(path))",
+            source: source, processTitle: processTitle,
             onSaved: { [weak self] in self?.notifyRepositoryChanged(preferredCommitID: self?.browser?.selectedCommitID) },
             onClose: { [weak self] in self?.fileEditorWindows[key] = nil })
         fileEditorWindows[key] = controller
@@ -1393,7 +1411,7 @@ final class GitUICommands {
               let source = repositoryModule as? any RepositoryLostObjectsDataSource,
               let tagSource = repositoryModule as? any RepositoryTagManagingDataSource else { return }
         let path = browser.repositoryIdentity?.currentRepository.path ?? ""
-        let title = path.isEmpty ? "Process" : "Process (\(path))"
+        let title = processTitle
         let actions = RecoverLostObjectsWindowController.Actions(
             runProcess: { window, operation in await HostingProcessDialog.run(title, window, operation) },
             createTag: { [weak self] id, window, finished in
@@ -1439,7 +1457,7 @@ final class GitUICommands {
     }
 
     private func worktreeError(_ message: String, owner: NSWindow) {
-        let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Worktree operation failed"; alert.informativeText = message
+        let alert = NSAlert(); alert.alertStyle = .warning; alert.messageText = "Error"; alert.informativeText = message
         alert.beginSheetModal(for: owner)
     }
 
@@ -1513,17 +1531,22 @@ final class GitUICommands {
                     guard let base else { throw RevisionComparisonError.noBase }
                     first = base
                 case "revision.compare.worktree":
-                    guard !request.identity.currentRepository.isBare, latest.id != .workingDirectory else { return }
+                    guard !request.identity.currentRepository.isBare else { return }
+                    guard latest.id != .workingDirectory else { throw RevisionComparisonError.workingDirectoryToItself }
                     second = try await source.comparisonRevision(.workingDirectory, headID: head)
                 case "revision.compare.selected":
 
                     let actual = try await source.comparisonRevision(latest.id, headID: head)
-                    guard let id = RevisionComparison.firstID(in: selected.count == 1 ? [actual] : selected) else { return }
+                    guard let id = RevisionComparison.firstID(in: selected.count == 1 ? [actual] : selected) else {
+                        throw RevisionComparisonError.needsTwoCommits
+                    }
                     first = try await source.comparisonRevision(id, headID: head)
                 default: return
                 }
                 _ = try await showRevisionComparison(first: first, second: second, firstLabel: firstLabel,
                     secondLabel: secondLabel, request: request, owner: owner)
+            } catch let error as RevisionComparisonError {
+                await MutationDialogs.showValidationError(error.localizedDescription, caption: "Error", window: owner)
             } catch { await MutationDialogs.showError(error, title: "Compare revisions", window: owner) }
         }
     }
@@ -1770,9 +1793,7 @@ final class GitUICommands {
                 if kind == .applyToWorkTree || kind == .revertToWorkTree {
                     let conflicts = (try? await (self?.repositoryModule as? any RepositoryConflictDataSource)?.loadConflicts()) ?? []
                     if !conflicts.isEmpty {
-                        if await MutationDialogs.confirmResolveUnresolvedConflicts(window: owner) {
-                            self?.startConflictResolution(offerCommit: false)
-                        }
+                        await self?.handleMergeConflicts(owner: owner)
                         return
                     }
                 }
@@ -1815,9 +1836,9 @@ final class GitUICommands {
                     self?.notifyRepositoryChanged()
                     if !result.succeeded {
                         let conflicts = (try? await (self?.repositoryModule as? any RepositoryConflictDataSource)?.loadConflicts()) ?? []
-                        if !conflicts.isEmpty, await MutationDialogs.confirmResolveUnresolvedConflicts(window: owner) {
-                            self?.startConflictResolution(offerCommit: false)
-                        } else if conflicts.isEmpty {
+                        if !conflicts.isEmpty {
+                            await self?.handleMergeConflicts(owner: owner)
+                        } else {
                             await Self.showMessage("\(result.output)\n\n\(result.patch)", title: "Error", owner: owner)
                         }
                     }
@@ -1855,6 +1876,9 @@ final class GitUICommands {
                     if command.identifier == "file.open.revision" { NSWorkspace.shared.open(file) } else { Self.openWith(file, owner: owner) }
                 } catch { await Self.showMessage(error.localizedDescription, title: "Error", owner: owner) }
             }
+        case "file.copyAIPrompt": Self.copyAIPrompt(items.map {
+            FileStatusGroup(first: $0.first, second: $0.second, summary: "", kind: $0.group.kind, files: [$0.file])
+        }, module: repositoryModule, owner: owner)
         case "file.save": saveFileStatusItems(items, root: root, source: source, owner: owner)
         case "file.move": moveFileStatusItem(command, source: source, owner: owner)
         case "file.delete": deleteFileStatusItems(items, source: source, owner: owner)
@@ -1888,7 +1912,7 @@ final class GitUICommands {
             guard let item = items.first else { return }
             let url = root.appendingPathComponent(item.file.path, isDirectory: true)
             guard FileManager.default.fileExists(atPath: url.path) else {
-                Task { await Self.showMessage("The submodule directory \(url.path) does not exist for \(item.file.path).", title: "Error", owner: owner) }
+                Task { await Self.showMessage("The directory \"\(url.path)\" does not exist for submodule \"\(item.file.path)\".", title: "Error", owner: owner) }
                 return
             }
             Task { @MainActor in
@@ -2115,7 +2139,10 @@ final class GitUICommands {
                 do {
                     for path in paths {
                         guard let stash = try await submoduleSource(path: path) as? any RepositoryStashDataSource else { continue }
-                        _ = try await stash.createStash(.init(message: "", includeUntracked: AppSettingsStore.shared.stashPreferences.includeUntracked, keepIndex: false, stagedOnly: false))
+                        let includeUntracked = AppSettingsStore.shared.stashPreferences.includeUntracked
+                        _ = try await MutationProcessDialog.perform(source: stash, window: owner) {
+                            try await stash.createStash(.init(message: "", includeUntracked: includeUntracked, keepIndex: false, stagedOnly: false))
+                        }
                     }
                 } catch { worktreeError(error.localizedDescription, owner: owner) }
                 notifyRepositoryChanged()
@@ -2195,6 +2222,27 @@ final class GitUICommands {
         }
     }
 
+    static func copyAIPrompt(_ groups: [FileStatusGroup], module: Any, owner: NSWindow) {
+        guard let source = module as? any RepositoryFileStatusDataSource else { return }
+        Task { @MainActor in
+            do {
+                var settings: DistributedSettings?
+                if let locations = module as? any RepositorySettingsDataSource {
+                    settings = try await DistributedSettings.loadLocations(from: locations)
+                }
+                let diffs = try await source.unifiedDiffs(groups, contextLines: 10)
+                guard !diffs.isEmpty else {
+                    await Self.showMessage("No changes found for the selected files.", title: "AI prompt", owner: owner)
+                    return
+                }
+                let prompt = try DistributedSettings.aiDiffPrompt(settings, store: .shared, diffs: diffs)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(prompt, forType: .string)
+                await Self.showMessage("AI prompt with \(prompt.utf16.count) chars copied to clipboard.", title: "AI prompt", owner: owner)
+            } catch { await Self.showMessage(error.localizedDescription, title: "Error", owner: owner) }
+        }
+    }
+
     private static func showMessage(_ message: String, title: String, owner: NSWindow) async {
         let alert = NSAlert()
         alert.messageText = title
@@ -2215,7 +2263,8 @@ final class GitUICommands {
     func startCommit(
         initialMode: RepositoryCommitMode = .normal,
         specialKind: CommitWorkflowSpecialKind? = nil,
-        initialMessage: String? = nil
+        initialMessage: String? = nil,
+        onCommitCreated: ((NSWindow) async -> Void)? = nil
     ) {
         guard let browser,
               let identity = browser.repositoryIdentity,
@@ -2244,8 +2293,34 @@ final class GitUICommands {
             draft: browser.commitDraft,
             owner: window,
             initialMessage: initialMessage,
+            onCommitCreated: onCommitCreated,
             previousSelection: browser.selectedCommitID
         )
+    }
+
+    func startCommitWhenChanged(initialMessage: String?) {
+        guard let source = repositoryModule as? any RepositoryMutationStateDataSource else { return }
+        Task { @MainActor [weak self] in
+            guard let state = try? await source.loadMutationState(), state.isDirty else { return }
+            self?.startCommit(initialMessage: initialMessage)
+        }
+    }
+
+    func startEditCommitWithFixup(_ commit: Commit) {
+        guard !commit.isArtificial, let parentID = commit.parentIDs.first,
+              let source = repositoryModule as? any RepositoryRebaseDataSource else { return }
+        let parent = rebaseBase(parentID)
+        startCommit(specialKind: .fixup(commit)) { [weak self] window in
+            _ = await WorkflowManagementDialogs.startRebase(
+                source: source, target: parent, interactive: true, initialActions: [:], advancedFrom: nil,
+                showAdvancedOptions: false, window: window, squashesFixups: true, scriptHooks: self?.scriptHooks)
+        }
+    }
+
+    func rebaseBase(_ id: ObjectID) -> Commit {
+        browser?.revisions.first { $0.id == .object(id) }
+            ?? Commit(id: .object(id), shortID: String(id.string.prefix(8)), subject: "", body: "", authorName: "", authorEmail: "",
+                      authorDate: .distantPast, committerName: "", committerEmail: "", commitDate: .distantPast, parentIDs: [], references: [])
     }
 
     func startPull(action: PullActionPreference, immediately: Bool, initialRemoteBranch: String? = nil, onCompletion: ((Bool) -> Void)? = nil) {
@@ -2539,11 +2614,12 @@ final class GitUICommands {
 
                 do {
                     browser.statusLabel.stringValue = "Reverting \(commit.shortID)…"
-                    let result = try await source.revert(RepositoryRevertRequest(
+                    let request = RepositoryRevertRequest(
                         commitID: commitID,
                         automaticallyCommit: selection.automaticallyCommit,
                         mainlineParent: selection.mainlineParent
-                    ))
+                    )
+                    let result = try await MutationProcessDialog.perform(source: source, window: window) { try await source.revert(request) }
                     preferredCommitID = result.selectedCommitID ?? preferredCommitID
                     notifyRepositoryChanged(preferredCommitID: preferredCommitID)
 
@@ -2551,30 +2627,16 @@ final class GitUICommands {
                     case .completed:
                         completedCount += 1
                         browser.statusLabel.stringValue = result.message
+                        if let checkoutSource = source as? any RepositoryCheckoutBranchDataSource {
+                            await MutationDialogs.offerSubmoduleUpdate(source: checkoutSource, window: window) { [weak self] in
+                                self?.notifyRepositoryChanged(preferredCommitID: $0 ?? preferredCommitID)
+                            }
+                        }
                     case .conflicts(let paths):
                         browser.statusLabel.stringValue = result.message
-                        guard await MutationDialogs.confirmResolveRevertConflicts(paths: paths, window: window) else {
-                            return
-                        }
-                        let resolution = await WorkflowManagementDialogs.resolveRevertConflicts(
-                            source: source,
-                            window: window, scriptHooks: scriptHooks
-                        )
-                        if resolution.repositoryChanged {
+                        if await WorkflowManagementDialogs.handleMergeConflicts(
+                            source: source, window: window, offerCommit: selection.automaticallyCommit, scriptHooks: scriptHooks) {
                             notifyRepositoryChanged(preferredCommitID: preferredCommitID)
-                        }
-                        switch resolution.sequencerAction {
-                        case .continued:
-                            completedCount += 1
-                            browser.statusLabel.stringValue = "Revert continued."
-                        case .aborted:
-                            browser.statusLabel.stringValue = completedCount == 0
-                                ? "Revert aborted."
-                                : "Revert aborted after \(completedCount) completed commit(s)."
-                            return
-                        case .none:
-                            browser.statusLabel.stringValue = "Revert remains paused. Resolve all conflicts, then Continue or Abort."
-                            return
                         }
                     case .paused(let reason):
                         browser.statusLabel.stringValue = reason
@@ -2625,7 +2687,9 @@ final class GitUICommands {
         Task { @MainActor [weak self, weak browser, weak window] in
             guard let self, let browser, let window else { return }
             do {
-                let result = try await source.markBisect(mark, revisions: [objectID])
+                let result = try await MutationProcessDialog.perform(source: source, window: window, useDialogSettings: false) {
+                    try await source.markBisect(mark, revisions: [objectID], output: ProcessOutputHistory.presentedOutputHandler)
+                }
                 notifyRepositoryChanged(preferredCommitID: result.selectedCommitID ?? browser.selectedCommitID)
                 browser.statusLabel.stringValue = result.message
             } catch is CancellationError {
@@ -2644,7 +2708,9 @@ final class GitUICommands {
         Task { @MainActor [weak self, weak browser, weak window] in
             guard let self, let browser, let window else { return }
             do {
-                let result = try await source.resetBisect()
+                let result = try await MutationProcessDialog.perform(source: source, window: window) {
+                    try await source.resetBisect(output: ProcessOutputHistory.presentedOutputHandler)
+                }
                 notifyRepositoryChanged(preferredCommitID: result.selectedCommitID ?? browser.selectedCommitID)
                 browser.statusLabel.stringValue = result.message
             } catch is CancellationError {
@@ -2722,15 +2788,9 @@ final class GitUICommands {
         Task { @MainActor [weak self, weak browser, weak owner] in
             guard let self, let browser, let owner else { return }
             if confirmDirtyWorkingTree {
-                let warning = NSAlert()
-                warning.alertStyle = .warning
-                warning.messageText = "Changes not committed…"
-                warning.informativeText = "You have changes in your working directory that could be lost.\n\nDo you want to continue?"
-                warning.addButton(withTitle: "Continue")
-                warning.addButton(withTitle: "Cancel")
-                warning.buttons[1].keyEquivalent = "\r"
-                warning.buttons[0].keyEquivalent = ""
-                guard await warning.beginSheetModal(for: owner) == .alertFirstButtonReturn else {
+                let warning = MutationDialogs.question(
+                    "Changes not committed...", "You have changes in your working directory that could be lost.\n\nDo you want to continue?", defaultNo: true)
+                guard await MutationDialogs.confirm(warning, window: owner) else {
                     browser.statusLabel.stringValue = "Reset cancelled"
                     return
                 }
@@ -2757,27 +2817,21 @@ final class GitUICommands {
                     if let preference = AppSettingsStore.shared.checkoutBranchPreferences.updateSubmodulesOnCheckout {
                         updateSubmodules = preference
                     } else if mode == .hard {
-                        updateSubmodules = await ResetDialogs.confirmUpdateSubmodules(owner: owner)
+                        updateSubmodules = await MutationDialogs.confirmUpdateSubmodules(window: owner)
                     } else {
                         updateSubmodules = false
                     }
                 } else {
                     updateSubmodules = false
                 }
-                let result = try await source.resetCurrentBranch(RepositoryResetCurrentBranchRequest(
+                let request = RepositoryResetCurrentBranchRequest(
                     target: targetID,
                     mode: mode,
                     updateSubmodules: updateSubmodules
-                ))
+                )
+                let result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.resetCurrentBranch(request) }
                 notifyRepositoryChanged(preferredCommitID: result.selectedCommitID)
                 browser.statusLabel.stringValue = result.message
-                if case .completedWithSubmoduleUpdateFailure(let detail) = result.outcome {
-                    await ResetDialogs.showError(
-                        RepositoryResetFollowUpError(detail: detail),
-                        title: "Reset completed; submodule update failed",
-                        owner: owner
-                    )
-                }
             } catch {
                 await ResetDialogs.showError(error, title: "Reset failed", owner: owner)
             }
@@ -2881,11 +2935,12 @@ final class GitUICommands {
                 return
             }
             do {
-                let result = try await source.resetAnotherBranch(RepositoryResetAnotherBranchRequest(
+                let request = RepositoryResetAnotherBranchRequest(
                     branch: value.branch.name,
                     target: targetID,
                     force: value.force
-                ))
+                )
+                let result = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.resetAnotherBranch(request) }
                 notifyRepositoryChanged(preferredCommitID: result.selectedCommitID)
                 browser.statusLabel.stringValue = result.message
                 if value.checkoutAfterReset {
@@ -3015,14 +3070,15 @@ final class GitUICommands {
                     let target = try await source.resolveTagTarget(value.target)
                     scriptHooks.begin()
                     defer { scriptHooks.end() }
-                    let result = try await source.createTag(RepositoryCreateTagRequest(
+                    let request = RepositoryCreateTagRequest(
                         name: value.name,
                         target: target,
                         operation: value.operation,
                         message: value.message,
                         signingKey: value.signingKey,
                         force: value.force
-                    ))
+                    )
+                    let result = try await MutationProcessDialog.perform(source: source, window: window) { try await source.createTag(request) }
                     if value.pushToRemote, let remote,
                        let pushSource = repositoryModule as? any RepositoryPushingDataSource {
                         let processResult = await PushProcessDialog.run(
@@ -3162,7 +3218,7 @@ final class GitUICommands {
                 browser?.statusLabel.stringValue = message
             },
             onConflicts: { [weak self] in
-                self?.startConflictResolution()
+                Task { @MainActor in await self?.handleMergeConflicts(owner: owner) }
             },
             onMerge: { [weak self] target in
                 self?.startMergeBranches(initialTarget: target)
@@ -3177,7 +3233,14 @@ final class GitUICommands {
         return coordinator
     }
 
-    func startConflictResolution(offerCommit: Bool = true) {
+    private func handleMergeConflicts(owner: NSWindow) async {
+        guard let source = repositoryModule as? any RepositoryConflictResolutionDataSource else { return }
+        if await WorkflowManagementDialogs.handleMergeConflicts(source: source, window: owner, offerCommit: false, scriptHooks: scriptHooks) {
+            notifyRepositoryChanged(preferredCommitID: browser?.selectedCommitID)
+        }
+    }
+
+    func startConflictResolution() {
         guard let browser,
               let window = browser.view.window,
               let source = repositoryModule as? any RepositoryConflictResolutionDataSource else {
@@ -3187,14 +3250,8 @@ final class GitUICommands {
 
         Task { @MainActor [weak browser] in
             guard let browser else { return }
-            let refreshed = await WorkflowManagementDialogs.resolveConflicts(
-                source: source,
-                window: window,
-                offerCommit: offerCommit, scriptHooks: scriptHooks
-            )
-            if refreshed {
-                self.notifyRepositoryChanged(preferredCommitID: browser.selectedCommitID)
-            }
+            _ = await WorkflowManagementDialogs.resolveConflicts(source: source, window: window, scriptHooks: scriptHooks)
+            self.notifyRepositoryChanged(preferredCommitID: browser.selectedCommitID)
         }
     }
 

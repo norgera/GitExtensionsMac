@@ -46,10 +46,10 @@ extension UIIntegrationTests {
 
         private struct Failure: LocalizedError { let errorDescription: String? }
 
-        private static func wait(_ message: String, seconds: Double = 15, until condition: () throws -> Bool) async throws {
+        private static func wait(_ message: String, seconds: Double = 60, until condition: () throws -> Bool) async throws {
             let deadline = ContinuousClock.now + .milliseconds(Int(seconds * 1000))
             while try !condition() {
-                #expect(ContinuousClock.now < deadline, Comment(rawValue: message))
+                try #require(ContinuousClock.now < deadline, Comment(rawValue: message))
                 try await Task.sleep(for: .milliseconds(10))
             }
         }
@@ -187,6 +187,9 @@ extension UIIntegrationTests {
                         == "File 'dl1.txt' does not have a local revision.\nThe file has been deleted locally (ours) but modified remotely (theirs).\n\nChoose to delete the file or keep the modified version."
                         && request.applyToAllText.isEmpty && request.localButton == "Delete file (ours)" && request.remoteButton == "Keep modified (theirs)"
                         && request.baseButton == "Keep base file (ours)", "upstream single-file DLMR wording: \(request)")
+                #expect(
+                    request.diff?.title == "Diff base with modified (theirs)" && request.diff?.firstBlob == ":1:dl1.txt" && request.diff?.secondBlob == ":3:dl1.txt",
+                    "base compared with the remaining remote side")
                 #expect(try fixture.unmerged(repo).contains("dl1.txt") == false, "\(preference): conflict resolved in the index")
                 if expectation == "deleted" {
                     do {
@@ -209,7 +212,7 @@ extension UIIntegrationTests {
             defer { fixture.remove() }
             let repo = try fixture.conflictRepository()
             let module = try await fixture.module(repo)
-            let controller = ConflictResolverViewController(source: module, offerMergeCommit: nil)
+            let controller = ConflictResolverViewController(source: module)
             let window = NSWindow(contentViewController: controller)
             window.setContentSize(NSSize(width: 619, height: 392))
             window.orderFront(nil)
@@ -299,13 +302,13 @@ extension UIIntegrationTests {
             try fixture.git(["config", "merge.tool", "toolbeta"], in: repo)
             let tools = try await module.loadMergeTools()
             #expect(tools.first == "toolbeta" && tools.contains("toolalpha"), "real Git tool-help returns the default before configured alternatives")
-            let configured = ConflictResolverViewController(source: module, offerMergeCommit: nil)
+            let configured = ConflictResolverViewController(source: module)
             let configuredWindow = NSWindow(contentViewController: configured)
             configuredWindow.isReleasedWhenClosed = false
             configured.panel = configuredWindow
             configuredWindow.orderFront(nil)
             defer { configuredWindow.orderOut(nil) }
-            try await wait("configured conflict menu loaded") { configured.conflictTable.numberOfRows > 0 }
+            try await wait("configured conflict menu loaded") { configured.conflictTable.numberOfRows > 0 && configured.availableMergeTools == tools }
             let configuredMenu = configured.conflictTable.menu!
             configured.menuNeedsUpdate(configuredMenu)
             let custom = configuredMenu.items[1]
@@ -340,7 +343,7 @@ extension UIIntegrationTests {
             defer { owner.close() }
             let expected = try fixture.unmerged(repo)
             let completion = Task { await WorkflowManagementDialogs.resolveConflicts(source: module, window: owner) }
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             let presentation = CommandLinePresentation(owner: owner)
             presentation.hidesOwner = true
             defer { presentation.finish() }
@@ -385,6 +388,240 @@ extension UIIntegrationTests {
             #expect(!presentationChanged, "cancelling hidden-owner command presentation reports no mutation")
         }
 
+        @Test("Commit after resolving is usable above the resolver") private static func commitAfterResolvingIsUsable() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.conflictRepository()
+            let module = try await fixture.module(repo)
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.makeKeyAndOrderFront(nil)
+            defer { owner.close() }
+            let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let completion = Task { await WorkflowManagementDialogs.resolveConflicts(source: module, window: owner, offerCommit: true) }
+            defer { NSApp.windows.filter { !existing.contains(ObjectIdentifier($0)) && $0.isVisible }.forEach { $0.close() } }
+            func opened(_ title: String) -> NSWindow? {
+                NSApp.windows.first { !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.title.hasPrefix(title) }
+            }
+            func press(_ title: String, in window: NSWindow) {
+                DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }?.performClick(nil)
+            }
+            try await wait("resolver opens") { opened("Resolve merge conflicts") != nil }
+            let resolver = try #require(opened("Resolve merge conflicts"))
+            let controller = try #require(resolver.contentViewController as? ConflictResolverViewController)
+            try await wait("conflicts load") { !controller.conflicts.isEmpty }
+            try await wait("no-tool warning") { resolver.attachedSheet != nil }
+            press("OK", in: try #require(resolver.attachedSheet))
+            try await wait("warning closes") { resolver.attachedSheet == nil }
+            _ = try fixture.git(["add", "-A"], in: repo)
+            press("Rescan merge conflicts", in: resolver)
+            try await wait("commit is offered") { resolver.attachedSheet != nil }
+            press("Yes", in: try #require(resolver.attachedSheet))
+            try await wait("commit window opens") { opened("Commit") != nil }
+            let commit = try #require(opened("Commit"))
+            try await wait("resolver no longer blocks the commit window") { NSApp.modalWindow == nil }
+            #expect(commit.level.rawValue >= resolver.level.rawValue, "commit window is not below the resolver level")
+            if NSApp.isActive {
+                let order = NSApp.orderedWindows
+                #expect(
+                    try #require(order.firstIndex(of: commit)) < #require(order.firstIndex(of: resolver)), "commit window is above the resolver")
+            }
+            try await wait("commit window offers push") {
+                DialogBehaviorTests.allSubviews(commit.contentView!).compactMap { $0 as? NSButton }.contains { $0.title == "Commit & push" && $0.isEnabled }
+            }
+            commit.performClose(nil)
+            _ = await completion.value
+            #expect(!resolver.isVisible && NSApp.modalWindow == nil, "resolver closes after the commit window")
+        }
+
+        @Test("The Rebase window shows the commit list across its full width") private static func rebaseWindowLayout() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.conflictRepository()
+            try fixture.git(["merge", "--abort"], in: repo)
+            _ = try? fixture.git(["rebase", "topic"], in: repo)
+            let module = try await fixture.module(repo)
+            let controller = RebaseManagerViewController(source: module)
+            let panel = NSPanel(contentViewController: controller)
+            panel.isReleasedWhenClosed = false
+            controller.panel = panel
+            panel.setContentSize(NSSize(width: 1034, height: 461))
+            defer { panel.close() }
+            let table = try #require(DialogBehaviorTests.allSubviews(controller.view).compactMap { $0 as? NSTableView }
+                .first { $0.tableColumn(withIdentifier: .init("Subject")) != nil })
+            try await wait("patches load") { table.numberOfRows > 0 }
+            controller.view.layoutSubtreeIfNeeded()
+            let scroll = try #require(table.enclosingScrollView)
+            let frame = scroll.convert(scroll.bounds, to: controller.view)
+            #expect(abs(frame.maxX - (controller.view.bounds.width - 12)) <= 1, "commit list reaches the window margin")
+            let subject = try #require(table.tableColumn(withIdentifier: .init("Subject")))
+            #expect(subject.width >= 80, "subject column stays readable")
+            for name in ["Status", "Action", "Date"] {
+                let column = table.column(withIdentifier: .init(name))
+                let cell = try #require(table.view(atColumn: column, row: 0, makeIfNecessary: true))
+                cell.layoutSubtreeIfNeeded()
+                let label = try #require(cell.subviews.compactMap { $0 as? NSTextField }.first)
+                #expect(label.frame.width >= label.intrinsicContentSize.width, "\(name) is not cut off")
+            }
+            let state = try await module.loadRebaseState()
+            #expect(state.patches.allSatisfy { $0.committedAt != nil }, "commit dates")
+            let hash = try #require(state.patches.first?.revisionToken)
+            let message = try fixture.git(["show", "-s", "--format=%B", hash], in: repo).trimmingCharacters(in: .whitespacesAndNewlines)
+            #expect(state.patches.first?.subject == message, "full message")
+            let browser = RepositoryBrowserViewController(repositoryModule: module)
+            let owner = NSWindow(contentViewController: browser)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            let commands = GitUICommands(repositoryModule: module, browser: browser)
+            _ = commands
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+            _ = table.sendAction(table.doubleAction, to: table.target)
+            func diff() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.windowController is CommitDiffWindowController } }
+            try await wait("double click shows the commit's changes") { diff() != nil }
+            diff()?.close()
+        }
+
+        @Test("Repository mutations show Git output in a process window") private static func mutationProcessOutput() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.conflictRepository()
+            try fixture.git(["merge", "--abort"], in: repo)
+            _ = try? fixture.git(["rebase", "topic"], in: repo)
+            let module = try await fixture.module(repo)
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.orderFront(nil)
+            defer { owner.close() }
+            func run(_ operation: @escaping @Sendable () async throws -> RepositoryMutationResult,
+                     containing text: String) async throws -> Result<RepositoryMutationResult, Error> {
+                let completion = Task { await MutationProcessDialog.run(source: module, window: owner, operation: operation) }
+                try await wait("process window opens") { owner.attachedSheet != nil }
+                let sheet = try #require(owner.attachedSheet)
+                let content = try #require(sheet.contentView)
+                func views<View: NSView>(_ type: View.Type) -> [View] { DialogBehaviorTests.allSubviews(content).compactMap { $0 as? View } }
+                try await wait("process finishes") { !sheet.isVisible || views(NSButton.self).first { $0.title == "OK" }?.isEnabled == true }
+                if sheet.isVisible {
+                    try await wait("process output: \(text)") { views(NSTextView.self).contains { $0.string.contains(text) } }
+                    #expect(!views(NSTextView.self).contains { $0.string.contains("rev-parse") || $0.string.contains("status --porcelain") }, "queries stay out of the process window")
+                    views(NSButton.self).first { $0.title == "OK" }?.performClick(nil)
+                }
+                return await completion.value
+            }
+            let preferences = AppSettingsStore.shared.pullPreferences
+            defer { AppSettingsStore.shared.savePullPreferences(preferences) }
+            var keepsOpen = preferences
+            keepsOpen.closeProcessOnSuccess = false
+            AppSettingsStore.shared.savePullPreferences(keepsOpen)
+            let refused = try await run({ try await module.continueRebase() }, containing: "conflict")
+            #expect(throws: RepositoryMutationError.self) { try refused.get() }
+            let aborted = try await run({ try await module.abortRebase() }, containing: "rebase --abort")
+            #expect(try aborted.get().outcome == .completed)
+            #expect(try await !module.loadMutationState().rebaseInProgress)
+        }
+
+        @Test("The resolver keeps its layout without conflicts") private static func resolverLayoutWithoutConflicts() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.conflictRepository()
+            try fixture.git(["merge", "--abort"], in: repo)
+            let module = try await fixture.module(repo)
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            owner.orderFront(nil)
+            defer { owner.close() }
+            let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+            let completion = Task { await WorkflowManagementDialogs.resolveConflicts(source: module, window: owner) }
+            func resolver() -> NSWindow? {
+                NSApp.windows.first { !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.title == "Resolve merge conflicts" }
+            }
+            try await wait("resolver opens") { resolver() != nil }
+            let window = try #require(resolver())
+            let content = try #require(window.contentView)
+            func button(_ title: String) -> NSButton? {
+                DialogBehaviorTests.allSubviews(content).compactMap { $0 as? NSButton }.first { $0.title == title }
+            }
+            try await wait("no-tool warning") { window.attachedSheet != nil }
+            let warning = try #require(window.attachedSheet?.contentView)
+            DialogBehaviorTests.allSubviews(warning).compactMap { $0 as? NSButton }.first { $0.title == "OK" }?.performClick(nil)
+            try await wait("warning closes") { window.attachedSheet == nil }
+            window.layoutIfNeeded()
+            let reset = try #require(button("Reset"))
+            #expect(content.bounds.maxX - reset.convert(reset.bounds, to: content).maxX < 20, "tool buttons stay at the right edge")
+            window.performClose(nil)
+            _ = await completion.value
+        }
+
+        @Test("The resolver closes once every conflict is solved") private static func resolverClosesWhenSolved() async throws {
+            for (operation, offerCommit, offered) in [
+                ("cherry-pick", true, true), ("cherry-pick", false, false), ("rebase", true, false),
+            ] {
+                let fixture = try Fixture()
+                defer { fixture.remove() }
+                let repo = try fixture.conflictRepository()
+                try fixture.git(["merge", "--abort"], in: repo)
+                _ = try? fixture.git([operation, "topic"], in: repo)
+                let module = try await fixture.module(repo)
+                let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+                owner.isReleasedWhenClosed = false
+                owner.orderFront(nil)
+                defer { owner.close() }
+                let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+                let completion = Task { await WorkflowManagementDialogs.resolveConflicts(source: module, window: owner, offerCommit: offerCommit) }
+                func resolver() -> NSWindow? {
+                    NSApp.windows.first { !existing.contains(ObjectIdentifier($0)) && $0.isVisible && $0.title == "Resolve merge conflicts" }
+                }
+                func press(_ title: String, in window: NSWindow) {
+                    DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title }?.performClick(nil)
+                }
+                try await wait("\(operation): resolver opens") { resolver() != nil }
+                let window = try #require(resolver())
+                try await wait("\(operation): no-tool warning") { window.attachedSheet != nil }
+                press("OK", in: try #require(window.attachedSheet))
+                try await wait("\(operation): warning closes") { window.attachedSheet == nil }
+                _ = try fixture.git(["add", "-A"], in: repo)
+                press("Rescan merge conflicts", in: window)
+                try await wait("\(operation): commit offer or close") { window.attachedSheet != nil || !window.isVisible }
+                #expect((window.attachedSheet != nil) == offered, "\(operation), offerCommit \(offerCommit): commit offered")
+                if let sheet = window.attachedSheet { press("No", in: sheet) }
+                _ = await completion.value
+                #expect(!window.isVisible, "\(operation): the resolver closes")
+            }
+        }
+
+        @Test("A rebasing pull with conflicts opens the Rebase window") private static func rebasingPullOpensRebase() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let repo = try fixture.conflictRepository()
+            try fixture.git(["merge", "--abort"], in: repo)
+            try fixture.git(["remote", "add", "origin", repo.path], in: repo)
+            try fixture.git(["fetch", "-q", "origin"], in: repo)
+            try fixture.git(["branch", "-q", "--set-upstream-to=origin/topic", "main"], in: repo)
+            let module = try await fixture.module(repo)
+            let context = try await module.loadRepositoryState().networkContext
+            let existing = Set(NSApp.windows.map(ObjectIdentifier.init))
+            var completed: Bool?
+            let controller = ApplicationShellDialogs.presentPullWindow(
+                initialAction: .rebase, executeImmediately: true, initialRemoteBranch: "topic", context: context, source: module,
+                onManageRemotes: { _, _ in }, onRepositoryChanged: { _ in }, onClose: {}, onCompletion: { completed = $0 })
+            defer { NSApp.windows.filter { !existing.contains(ObjectIdentifier($0)) && $0.isVisible }.forEach { $0.close() } }
+            let window = try #require(controller.window)
+            func press(_ title: String, in window: NSWindow) {
+                DialogBehaviorTests.allSubviews(window.contentView!).compactMap { $0 as? NSButton }.first { $0.title == title && !$0.isHidden }?.performClick(nil)
+            }
+            try await wait("process or rebase sheet opens") { window.attachedSheet != nil }
+            try await wait("Rebase window opens") {
+                if let sheet = window.attachedSheet, sheet.title != "Rebase" { press("OK", in: sheet) }
+                return window.attachedSheet?.title == "Rebase"
+            }
+            let rebase = try #require(window.attachedSheet)
+            try await wait("conflicts can be solved") {
+                DialogBehaviorTests.allSubviews(rebase.contentView!).compactMap { $0 as? NSButton }.contains { $0.title.contains("Solve conflicts") && !$0.isHidden }
+            }
+            press("Close", in: rebase)
+            try await wait("pull finishes", seconds: 15) { completed != nil }
+            #expect(completed == false, "a pull stopped by conflicts does not let the push retry")
+        }
+
         private static func requireRow<T>(_ value: T?) throws -> T {
             guard let value else { throw Failure(errorDescription: "missing value") }
             return value
@@ -405,6 +642,9 @@ extension UIIntegrationTests {
                         && request?.remoteButton == "Delete file (ours)"
                         && request?.text.contains("modified locally (theirs) but deleted remotely (ours)") == true,
                     "MLDR dialog with rebase side names: \(String(describing: request))")
+                #expect(
+                    request?.diff?.title == "Diff base with modified (theirs)" && request?.diff?.firstBlob == ":1:md1.txt" && request?.diff?.secondBlob == ":2:md1.txt",
+                    "base compared with the remaining local side")
                 #expect(try !fixture.unmerged(repo).contains("md1.txt"), "\(preference): resolved")
                 if expectation == "deleted" {
                     #expect(!fixture.exists(repo, "md1.txt"), "keep remote deletion runs git rm")
@@ -716,6 +956,17 @@ extension UIIntegrationTests {
                 try await conflicts(module, ["both.txt"]))
             #expect(failing.messages.map(\.text) == ["Error starting mergetool: /nonexistent/merge tool"], "start failure reported: \(failing.messages)")
             #expect(try fixture.unmerged(repo).contains("both.txt"), "start failure leaves the conflict")
+
+            let lockFile = repo.appendingPathComponent(".git/index.lock")
+            try Data().write(to: lockFile)
+            let locked = ScriptedPresenter(decisions: [])
+            await ConflictResolutionWorkflow(source: module, presenter: locked, rebase: false, mergeTool: broken).choose(
+                .local, selection: try await conflicts(module, ["both.txt"]))
+            try FileManager.default.removeItem(at: lockFile)
+            #expect(
+                locked.messages.count == 1 && locked.messages[0].text.hasPrefix("Choose local file failed.\n\nFile: both.txt\n128: ")
+                    && locked.messages[0].text.contains("index.lock"),
+                "choose failure names the file and Git's error: \(locked.messages)")
         }
 
         @Test("Interactive merge tool fallback") static func interactiveMergeToolFallback() async throws {

@@ -521,9 +521,24 @@ enum ApplicationColors {
     static func blended(_ color: NSColor, fraction: CGFloat, of other: NSColor) -> NSColor {
         NSColor(name: nil) { appearance in
             var result = color
-            appearance.performAsCurrentDrawingAppearance { result = color.blended(withFraction: fraction, of: other) ?? color }
+            appearance.performAsCurrentDrawingAppearance {
+                guard let source = color.usingColorSpace(.sRGB), let target = other.usingColorSpace(.sRGB) else { return }
+                func mix(_ component: CGFloat, _ background: CGFloat) -> CGFloat {
+                    let visible = component * source.alphaComponent + background * (1 - source.alphaComponent)
+                    return delinearized(linearized(visible) * (1 - fraction) + linearized(background) * fraction)
+                }
+                result = NSColor(
+                    srgbRed: mix(source.redComponent, target.redComponent), green: mix(source.greenComponent, target.greenComponent),
+                    blue: mix(source.blueComponent, target.blueComponent), alpha: 1)
+            }
             return result
         }
+    }
+    private nonisolated static func linearized(_ value: CGFloat) -> CGFloat {
+        value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+    }
+    private nonisolated static func delinearized(_ value: CGFloat) -> CGFloat {
+        min(1, max(0, value <= 0.0031308 ? value * 12.92 : 1.055 * pow(value, 1 / 2.4) - 0.055))
     }
     static func resolved(_ color: NSColor, for view: NSView) -> CGColor {
         var result = color.cgColor

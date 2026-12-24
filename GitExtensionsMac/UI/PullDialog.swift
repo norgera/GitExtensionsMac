@@ -56,6 +56,7 @@ extension ApplicationShellDialogs {
         controller.onClose = onClose
         controller.onCompletion = onCompletion
         let windowController = NSWindowController(window: window)
+        OwnedModalWindow.center(window, over: OwnedModalWindow.defaultOwner)
         windowController.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
         return windowController
@@ -96,9 +97,9 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
     private let urlChoice = NSButton(radioButtonWithTitle: "URL", target: nil, action: nil)
     private let remoteCombo = NSComboBox()
     private let urlCombo = NSComboBox()
-    private let browseButton = NSButton(title: "Browse…", target: nil, action: nil)
+    private let browseButton = AppKitFactory.folderBrowseButton()
     private let manageButton = LeadingImageButton(title: "Manage remotes", target: nil, action: nil)
-    private let localBranchField = NSTextField()
+    private let localBranchField = NSTextField(string: "")
     private let remoteBranchCombo = NSComboBox()
     private let mergeMode = NSButton(radioButtonWithTitle: "Merge remote branch into current branch", target: nil, action: nil)
     private let rebaseMode = NSButton(radioButtonWithTitle: "Rebase current branch on top of remote branch, creates linear history (use with caution)", target: nil, action: nil)
@@ -306,6 +307,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             [remoteChoice, remoteCombo, manageButton],
             [urlChoice, urlCombo, browseButton]
         ])
+        sourceGrid.yPlacement = .center
         sourceGrid.column(at: 0).width = 92
         sourceGrid.column(at: 1).xPlacement = .fill
         sourceGrid.column(at: 2).xPlacement = .fill
@@ -316,10 +318,18 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             combo.widthAnchor.constraint(greaterThanOrEqualToConstant: 288).isActive = true
             combo.setContentHuggingPriority(.defaultLow, for: .horizontal)
         }
+        let localBranchLabel = rightLabel("Local branch"), remoteBranchLabel = rightLabel("Remote branch")
+        localBranchLabel.toolTip = "Local branch to create or reset to the remote branch selected."
+        remoteBranchLabel.toolTip = "Remote branch to pull. Leave empty to pull all branches."
+        urlChoice.toolTip = "Url to pull from"
+        remoteChoice.toolTip = "Remote repository to pull from"
+        prune.toolTip = "Removes remote tracking branches that no longer exist on the remote (e.g. if someone else deleted them).\n\nActual command line (if checked): --prune --force"
+        pruneTags.toolTip = "Before fetching, remove any local tags that no longer exist on the remote if --prune is enabled."
         let branchGrid = NSGridView(views: [
-            [rightLabel("Local branch"), localBranchField],
-            [rightLabel("Remote branch"), remoteBranchCombo]
+            [localBranchLabel, localBranchField],
+            [remoteBranchLabel, remoteBranchCombo]
         ])
+        branchGrid.yPlacement = .center
         branchGrid.column(at: 0).width = 138
         branchGrid.column(at: 1).xPlacement = .fill
         branchGrid.columnSpacing = 7
@@ -567,8 +577,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             prune: prune.state == .on,
             pruneTags: pruneTags.state == .on,
             autoStash: autoStash.state == .on,
-            includeUntrackedInAutoStash: settings.pullPreferences.includeUntrackedInAutoStash,
-            updateSubmodulesAfterPull: false
+            includeUntrackedInAutoStash: settings.pullPreferences.includeUntrackedInAutoStash
         )
     }
 
@@ -582,11 +591,11 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         guard operationTask == nil, let window = view.window else { return }
         let request = request()
         if request.source.commandValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            showValidation("Please select a remote or source URL.")
+            showValidation(remoteChoice.state == .on ? "Please select a remote repository" : "Please select a source directory")
             return
         }
         if request.mode != .fetch, request.remoteBranch?.replacingOccurrences(of: " ", with: "") == "*" {
-            showValidation("The wildcard branch can be used only with Fetch.")
+            showValidation("You can only fetch all remote branches (*) without merge or rebase.\nIf you want to fetch all remote branches, choose fetch.\nIf you want to fetch and merge a branch, choose a specific branch.")
             return
         }
         operationTask = Task { @MainActor [weak self] in
@@ -604,23 +613,32 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             switch process {
             case .success(let result):
                 onRepositoryChanged(result.selectedCommitID)
-                statusLabel.stringValue = result.message
                 var runAfterScripts = result.outcome == .completed
-                if case .conflicts = result.outcome {
-                    if await MutationDialogs.confirmResolveUnresolvedConflicts(window: window),
-                       await WorkflowManagementDialogs.resolveConflicts(source: source, window: window, scriptHooks: scriptHooks) {
-                        runAfterScripts = true
+                if prepared.mode == .rebase, result.outcome != .completed, (try? await source.loadPullState())?.rebaseInProgress == true,
+                   let rebaseSource = source as? any RepositoryRebaseDataSource {
+                    runAfterScripts = true
+                    if await WorkflowManagementDialogs.manageRebase(source: rebaseSource, window: window, scriptHooks: scriptHooks) {
                         onRepositoryChanged(result.selectedCommitID)
                     }
-                } else if result.automaticStashCreated, result.outcome == .completed {
-                    await handleAutomaticStash()
+                } else if case .conflicts = result.outcome {
+                    runAfterScripts = true
+                    if await WorkflowManagementDialogs.handleMergeConflicts(source: source, window: window, offerCommit: true, scriptHooks: scriptHooks) {
+                        onRepositoryChanged(result.selectedCommitID)
+                    }
+                } else if result.outcome == .completed {
+                    if prepared.mode != .fetch {
+                        await MutationDialogs.offerSubmoduleUpdate(source: source, window: window, asksToInitialize: true, onRepositoryChanged: onRepositoryChanged)
+                    }
+                    if result.automaticStashCreated {
+                        await MutationDialogs.reapplyPullStash(source: source, window: window, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged)
+                    }
                 }
                 if let remote = result.suggestsRemotePrune { await offerRemotePrune(remote) }
                 if runAfterScripts {
                     _ = await scriptHooks?.run(.afterFetch)
                     if prepared.mode != .fetch { _ = await scriptHooks?.run(.afterPull) }
                 }
-                lastPullCompleted = runAfterScripts
+                lastPullCompleted = result.outcome == .completed
                 view.window?.performClose(nil)
             case .failure(let error):
                 statusLabel.stringValue = error is CancellationError ? "Aborted" : error.localizedDescription
@@ -644,20 +662,29 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         if executeImmediately,
            initialAction == .fetchPruneAll,
            settings.pullPreferences.confirmFetchAndPruneAll {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Prune remote branches from \(original.source.commandValue)"
-            alert.informativeText = "The fetch with prune will remove remote-tracking references which no longer exist on their remotes. Do you want to proceed?"
-            alert.addButton(withTitle: "Fetch and prune")
-            alert.addButton(withTitle: "Cancel")
+            let alert = MutationDialogs.question(
+                "Prune remote branches from \(original.source == .allRemotes ? "[ All ]" : original.source.commandValue)",
+                "Warning! The fetch with prune will remove all the remote-tracking references which no longer exist on remotes. Do you want to proceed?"
+            )
+            alert.alertStyle = .informational
             alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = "Do not ask again"
-            guard await begin(alert) == .alertFirstButtonReturn else { return nil }
+            alert.suppressionButton?.title = MutationDialogs.dontShowAgain
+            let confirmed = await begin(alert) == .alertFirstButtonReturn
             if alert.suppressionButton?.state == .on {
                 var preferences = settings.pullPreferences
                 preferences.confirmFetchAndPruneAll = false
                 settings.savePullPreferences(preferences)
             }
+            guard confirmed else { return nil }
+        }
+
+        if original.mode == .rebase,
+           case .remote(let remote) = original.source,
+           (try? await source.hasUnpushedMergeCommit(remote: remote, branch: remoteBranch)) == true {
+            let alert = MutationDialogs.question(
+                "Rebase merge commit?", "The current commit is a merge.\nAre you sure you want to rebase this merge?", defaultNo: true)
+            alert.addButton(withTitle: "Cancel")
+            guard await begin(alert) == .alertFirstButtonReturn else { return nil }
         }
 
         if original.mode != .fetch,
@@ -665,10 +692,10 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
            remoteBranch == nil {
             let alert = NSAlert()
             alert.alertStyle = .critical
-            alert.messageText = "HEAD is detached"
-            alert.informativeText = "You cannot Pull onto a named branch while HEAD is detached. Check out a branch first, continue anyway, or cancel."
+            alert.messageText = "You are not working on a branch"
+            alert.informativeText = "You cannot \"pull\" when git head detached.\n\nDo you want to continue?"
             alert.addButton(withTitle: "Cancel")
-            alert.addButton(withTitle: "Checkout branch…")
+            alert.addButton(withTitle: "Checkout branch")
             alert.addButton(withTitle: "Continue")
             switch await begin(alert) {
             case .alertSecondButtonReturn:
@@ -676,6 +703,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
                 let refreshed = try? await source.loadPullState()
                 pullState = refreshed
                 localBranch = refreshed?.currentBranch
+                localBranchField.stringValue = localBranch ?? ""
             case .alertThirdButtonReturn:
                 break
             default:
@@ -692,8 +720,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
                 return copy(
                     original,
                     localBranch: nil,
-                    remoteBranch: nil,
-                    updateSubmodules: false
+                    remoteBranch: nil
                 )
             }
             let configuredRemote = state.configuredRemote?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -702,8 +729,10 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             if shouldDeriveRemoteBranch {
                 let verb = original.mode == .fetch ? "Fetch" : "Pull"
                 let alert = NSAlert()
-                alert.messageText = "Remote branch not specified"
-                alert.informativeText = "You asked to \(verb.lowercased()) from ‘\(remote)’, but did not specify a remote branch. Use ‘\(remote)/\(localBranch)’?"
+                alert.messageText = "You didn't specify a remote branch"
+                alert.informativeText = original.mode == .fetch
+                    ? "You asked to fetch from the remote '\(remote)',\nbut did not specify a remote branch.\nBecause this is not the current branch, you must specify a remote branch."
+                    : "You asked to pull from the remote '\(remote)',\nbut did not specify a remote branch.\nBecause this is not the default configured remote for your local branch,\nyou must specify a remote branch."
                 alert.addButton(withTitle: "\(verb) from \(remote)/\(localBranch)")
                 alert.addButton(withTitle: "Cancel")
                 guard await begin(alert) == .alertFirstButtonReturn else { return nil }
@@ -711,55 +740,17 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             }
         }
 
-        if original.mode == .rebase,
-           case .remote(let remote) = original.source,
-           (try? await source.hasUnpushedMergeCommit(remote: remote, branch: remoteBranch)) == true {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Rebase merge commit?"
-            alert.informativeText = "The current commit is a merge. Are you sure you want to rebase this merge?"
-            alert.addButton(withTitle: "No")
-            alert.addButton(withTitle: "Yes")
-            alert.addButton(withTitle: "Cancel")
-            guard await begin(alert) == .alertSecondButtonReturn else { return nil }
-        }
-
-        var updateSubmodules = false
-        if original.mode != .fetch, !context.submodules.isEmpty {
-            switch settings.pullPreferences.updateSubmodulesAfterPull {
-            case true:
-                updateSubmodules = true
-            case false:
-                updateSubmodules = false
-            case nil:
-                let initializing = context.submodules.contains(where: { $0.state == .uninitialized })
-                let alert = NSAlert()
-                alert.messageText = "Submodules"
-                if initializing {
-                    alert.informativeText = "The repository has uninitialized submodules. Initialize and update all submodules recursively after Pull?"
-                    alert.addButton(withTitle: "Initialize submodules")
-                } else {
-                    alert.informativeText = "Update all configured submodules recursively after Pull?"
-                    alert.addButton(withTitle: "Update submodules")
-                }
-                alert.addButton(withTitle: "Not now")
-                updateSubmodules = await begin(alert) == .alertFirstButtonReturn
-            }
-        }
-
         return copy(
             original,
             localBranch: localBranch,
-            remoteBranch: remoteBranch,
-            updateSubmodules: updateSubmodules
+            remoteBranch: remoteBranch
         )
     }
 
     private func copy(
         _ request: RepositoryPullRequest,
         localBranch: String?,
-        remoteBranch: String?,
-        updateSubmodules: Bool
+        remoteBranch: String?
     ) -> RepositoryPullRequest {
         RepositoryPullRequest(
             source: request.source,
@@ -772,43 +763,16 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
             pruneTags: request.pruneTags,
             autoStash: request.autoStash,
             includeUntrackedInAutoStash: request.includeUntrackedInAutoStash,
-            updateSubmodulesAfterPull: updateSubmodules,
             environment: request.environment
         )
     }
 
     private func checkoutBranchForDetachedHead() async -> Bool {
-        guard view.window != nil else { return false }
-        let branches = context.branches.filter { !$0.isRemote }
-        guard !branches.isEmpty else {
-            await showError(RepositoryPullError.operationInProgress("HEAD is detached and no local branch is available"), title: "Checkout branch")
-            return false
-        }
-        let selector = NSPopUpButton()
-        selector.addItems(withTitles: branches.map(\.name))
-        let alert = NSAlert()
-        alert.messageText = "Checkout branch"
-        alert.informativeText = "Select a local branch before Pull."
-        alert.addButton(withTitle: "Checkout")
-        alert.addButton(withTitle: "Cancel")
-        alert.accessoryView = selector
-        guard await begin(alert) == .alertFirstButtonReturn,
-              let name = selector.titleOfSelectedItem else { return false }
-        scriptHooks?.begin()
-        defer { scriptHooks?.end() }
-        do {
-            let hooks = scriptHooks
-            let result = try await source.checkout(RepositoryCheckoutRequest(target: .localBranch(name), localChanges: .keep), beforeExecution: {
-                guard await hooks?.run(.beforeCheckout) != false else { throw CancellationError() }
-            })
-            onRepositoryChanged(result.selectedCommitID)
-            _ = await hooks?.run(.afterCheckout)
-            localBranchField.stringValue = name
-            return true
-        } catch {
-            await showError(error, title: "Checkout failed")
-            return false
-        }
+        guard let source = source as? any RepositoryCommitWorkflowDataSource, let owner = view.window else { return false }
+        return await CheckoutBranchWorkflowCoordinator.perform(
+            source: source, owner: owner, scriptHooks: scriptHooks, onRepositoryChanged: onRepositoryChanged,
+            onStatus: { _ in }
+        ) { $0.checkoutBranch(initialTarget: nil, onFinished: $2) }
     }
 
     private func refreshAfterInterruptedOperation() async {
@@ -834,46 +798,10 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         if case .url(let value) = request.source { settings.recordPullURL(value) }
     }
 
-    private func handleAutomaticStash() async {
-        let shouldPop: Bool
-        switch settings.pullPreferences.autoPopStash {
-        case .always: shouldPop = true
-        case .never: shouldPop = false
-        case .ask:
-            let alert = NSAlert()
-            alert.messageText = "Apply the automatic stash?"
-            alert.informativeText = "The Pull completed successfully. Reapply the changes saved before Pull?"
-            alert.addButton(withTitle: "Apply stash"); alert.addButton(withTitle: "Keep stash"); alert.addButton(withTitle: "Cancel")
-            alert.showsSuppressionButton = true
-            alert.suppressionButton?.title = "Do not ask again"
-            let answer = StashReapplyAnswer(await begin(alert))
-            shouldPop = answer.shouldApply
-            if let remembered = answer.rememberedChoice(remember: alert.suppressionButton?.state == .on) {
-                var preferences = settings.pullPreferences
-                preferences.autoPopStash = remembered ? .always : .never
-                settings.savePullPreferences(preferences)
-            }
-        }
-        guard shouldPop else { return }
-        do {
-            let result = try await source.popStash(nil)
-            onRepositoryChanged(result.selectedCommitID)
-            statusLabel.stringValue = result.message
-            if case .conflicts = result.outcome,
-               let window = view.window,
-               await MutationDialogs.confirmResolveUnresolvedConflicts(window: window),
-               await WorkflowManagementDialogs.resolveConflicts(source: source, window: window, scriptHooks: scriptHooks) {
-                onRepositoryChanged(result.selectedCommitID)
-            }
-        } catch { await showError(error, title: "Automatic stash could not be applied") }
-    }
-
     private func offerRemotePrune(_ remote: String) async {
-        let alert = NSAlert()
-        alert.messageText = "Remote branch no longer exists"
-        alert.informativeText = "Do you want to delete all stale remote-tracking branches from ‘\(remote)’?"
-        alert.addButton(withTitle: "Prune")
-        alert.addButton(withTitle: "No")
+        let alert = MutationDialogs.question(
+            "Remote branch no longer exist", "Do you want to delete all stale remote-tracking branches?", defaultNo: true)
+        alert.alertStyle = .informational
         alert.addButton(withTitle: "Cancel")
         guard await begin(alert) == .alertFirstButtonReturn, let window = view.window else { return }
         let result = await PullProcessDialog.runPrune(remote: remote, source: source, parent: window)
@@ -1077,7 +1005,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         button.setAccessibilityLabel(title)
     }
     private func showValidation(_ message: String) {
-        let alert = NSAlert(); alert.messageText = "Pull"; alert.informativeText = message; alert.addButton(withTitle: "OK")
+        let alert = NSAlert(); alert.messageText = "Error"; alert.informativeText = message; alert.addButton(withTitle: "OK")
         if let window = view.window { alert.beginSheetModal(for: window) }
     }
     private func showError(_ error: Error, title: String) async {
@@ -1163,6 +1091,7 @@ enum PullProcessDialog {
         panel.delegate = controller
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 if parent.attachedSheet === panel { parent.endSheet(panel) }
                 continuation.resume(returning: result)
             }
@@ -1181,6 +1110,7 @@ private final class PullProcessViewController: NSViewController, NSWindowDelegat
     private let progress = NSProgressIndicator()
     private let status = NSTextField(labelWithString: "Waiting…")
     private let outputView = NSTextView()
+    private lazy var output = ProcessOutputWriter(textView: outputView)
     private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
     private let abortButton = NSButton(title: "Abort", target: nil, action: nil)
     private let closeButton = NSButton(title: "OK", target: nil, action: nil)
@@ -1225,7 +1155,7 @@ private final class PullProcessViewController: NSViewController, NSWindowDelegat
         closeButton.target = self; closeButton.action = #selector(close); closeButton.keyEquivalent = "\r"; closeButton.isEnabled = false
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let header = NSStackView(views: [progress, status]); header.orientation = .horizontal; header.alignment = .centerY; header.spacing = 8
-        let footer = NSStackView(views: [keepOpen, processInput.toggle, spacer, abortButton, closeButton]); footer.orientation = .horizontal; footer.alignment = .centerY; footer.spacing = 8
+        let footer = NSStackView(views: [processInput.toggle, keepOpen, spacer, closeButton, abortButton]); footer.orientation = .horizontal; footer.alignment = .centerY; footer.spacing = 8
         let bottom = processInput.bottomStack(footer: footer)
         for subview in [header, scroll, bottom] { subview.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(subview) }
         NSLayoutConstraint.activate([
@@ -1275,14 +1205,14 @@ private final class PullProcessViewController: NSViewController, NSWindowDelegat
                 status.stringValue = "Failed"; result = .failure(error); appendText("\n\(error.localizedDescription)\n", color: .systemRed)
             }
             processInput.finish()
-            progress.stopAnimation(nil); abortButton.isEnabled = false; closeButton.isEnabled = true; task = nil
+            progress.stopAnimation(nil); progress.isHidden = true; abortButton.isEnabled = false; closeButton.isEnabled = true; task = nil
             if case .success(let value) = result, value.outcome == .completed, keepOpen.state == .off { finish() }
         }
     }
 
     private func append(_ event: GitOutputEvent) {
         processInput.observeOutput(event.text)
-        appendText(event.text, color: event.stream == .standardError ? .systemRed : .textColor)
+        appendText(event.text, color: .textColor)
         let lines = event.text.split(whereSeparator: { $0 == "\r" || $0 == "\n" })
         if let last = lines.last, !last.isEmpty {
             let message = String(last)
@@ -1296,13 +1226,7 @@ private final class PullProcessViewController: NSViewController, NSWindowDelegat
             }
         }
     }
-    private func appendText(_ value: String, color: NSColor) {
-        outputView.textStorage?.append(NSAttributedString(
-            string: value,
-            attributes: [.font: AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular)), .foregroundColor: color]
-        ))
-        outputView.scrollToEndOfDocument(nil)
-    }
+    private func appendText(_ value: String, color: NSColor) { output.write(value, color: color) }
     override func cancelOperation(_ sender: Any?) { task != nil ? abort() : close() }
     @objc private func keepOpenChanged() {
         var preferences = AppSettingsStore.shared.pullPreferences

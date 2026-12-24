@@ -159,13 +159,15 @@ package struct Stash: Identifiable, Hashable, Sendable {
     package let subject: String
     package let branchName: String
     package let commitID: ObjectID
+    package let parentID: ObjectID?
 
-    package init(id: String, selector: String, subject: String, branchName: String, commitID: ObjectID) {
+    package init(id: String, selector: String, subject: String, branchName: String, commitID: ObjectID, parentID: ObjectID? = nil) {
         self.id = id
         self.selector = selector
         self.subject = subject
         self.branchName = branchName
         self.commitID = commitID
+        self.parentID = parentID
     }
 }
 
@@ -289,6 +291,10 @@ package struct RevisionReference: Identifiable, Hashable, Sendable {
 
         case bisectGood
         case bisectBad
+        case bisect
+        case other
+
+        package var isBisect: Bool { self == .bisectGood || self == .bisectBad || self == .bisect }
     }
 
     package let id: String
@@ -1296,11 +1302,30 @@ package struct RepositoryRevisionDetails: Sendable {
     }
 }
 
+package enum FilePreviewLimit {
+    package static let range = 0...100
+    package static let defaultMegabytes = 5
+    private static let lock = NSLock()
+    private static var storedMegabytes = defaultMegabytes
+
+    package static var megabytes: Int {
+        get { lock.withLock { storedMegabytes } }
+        set { lock.withLock { storedMegabytes = clamped(newValue) } }
+    }
+
+    package static var byteCount: Int {
+        let value = megabytes
+        return value == 0 ? .max : value * 1024 * 1024
+    }
+
+    package static func clamped(_ value: Int) -> Int { min(range.upperBound, max(range.lowerBound, value)) }
+}
+
 package enum FilePreview<Value: Sendable>: Sendable {
     case ready(Value)
     case deferred(length: Int, load: @Sendable () async throws -> Value)
 
-    package static var threshold: Int { 5 * 1024 * 1024 }
+    package static var threshold: Int { FilePreviewLimit.byteCount }
 
     package static func prepare(length: Int, defersLargeContent: Bool = true, load: @escaping @Sendable () async throws -> Value) async throws -> Self {
         try Task.checkCancellation()

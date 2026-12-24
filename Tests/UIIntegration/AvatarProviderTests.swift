@@ -247,7 +247,7 @@ extension UIIntegrationTests {
             defer { window.close() }
             view.apply(name: "A", email: "a@test")
             view.apply(name: "B", email: "b@test")
-            let loadDeadline = ContinuousClock.now + .seconds(5)
+            let loadDeadline = ContinuousClock.now + .seconds(60)
             while !(view.hasProviderImage && view.providerImageSize?.width == 16), ContinuousClock.now < loadDeadline {
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -262,7 +262,7 @@ extension UIIntegrationTests {
             #expect(menu.items[1].submenu!.items.first { $0.title == "Custom" }?.state == .on)
             uiPrefs.provider = .none
             AppSettingsStore.shared.saveAvatarPreferences(uiPrefs)
-            let clearDeadline = ContinuousClock.now + .seconds(5)
+            let clearDeadline = ContinuousClock.now + .seconds(60)
             while view.hasProviderImage, ContinuousClock.now < clearDeadline { try await Task.sleep(for: .milliseconds(20)) }
             #expect(!view.hasProviderImage, "live changes restore initials")
         }

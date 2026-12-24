@@ -102,7 +102,7 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
     private let onCreated: (RepositoryCreationResult) -> Void
     private let sourceField = NSComboBox()
     private let destinationField = NSComboBox()
-    private let subdirectoryField = NSTextField()
+    private let subdirectoryField = NSTextField(string: "")
     private let branchField = NSComboBox()
     private let recursive = NSButton(checkboxWithTitle: "Initialize all submodules", target: nil, action: nil)
     private let fullHistory = NSButton(checkboxWithTitle: "Download full history", target: nil, action: nil)
@@ -163,21 +163,24 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
         branchField.delegate = self
         recursive.state = AppSettingsStore.shared.repositoryCreationPreferences.cloneInitializeAllSubmodules ? .on : .off
         fullHistory.state = .on
+        fullHistory.toolTip = "The default Git behavior is to download all historical revisions.\nIf you turn this off, we'll only download the latest revision for all branches.\n\nActual command line (if unchecked): --depth 1 --no-single-branch"
         personal.state = .on
         bare.state = .off
         personal.target = self; personal.action = #selector(repositoryKindChanged(_:))
         bare.target = self; bare.action = #selector(repositoryKindChanged(_:))
 
-        let sourceBrowse = NSButton(title: "Browse…", target: self, action: #selector(browseSource))
-        let destinationBrowse = NSButton(title: "Browse…", target: self, action: #selector(browseDestination))
+        let sourceBrowse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseSource))
+        let destinationBrowse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseDestination))
+        for button in [sourceBrowse, destinationBrowse] { button.title = "Browse" }
         let sourceRow = fieldAndButton(sourceField, sourceBrowse)
         let destinationRow = fieldAndButton(destinationField, destinationBrowse)
         let grid = NSGridView(views: [
             [formLabel("Repository to clone:"), sourceRow],
-            [formLabel("Destination parent directory:"), destinationRow],
+            [formLabel("Destination:"), destinationRow],
             [formLabel("Subdirectory to create:"), subdirectoryField],
             [formLabel("Branch:"), branchField]
         ])
+        grid.yPlacement = .center
         grid.rowSpacing = 9; grid.columnSpacing = 12
         grid.column(at: 0).xPlacement = .trailing
         grid.column(at: 1).xPlacement = .fill
@@ -280,21 +283,17 @@ private final class CloneRepositoryViewController: NSViewController, NSWindowDel
     private func updateDestinationStatus() {
         let parent = NSString(string: destinationField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)).expandingTildeInPath
         let name = subdirectoryField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !parent.isEmpty, !name.isEmpty else {
-            destinationStatus.stringValue = "Enter a destination directory and subdirectory."
-            return
-        }
-        let url = URL(fileURLWithPath: parent, isDirectory: true).appendingPathComponent(name, isDirectory: true)
-        var isDirectory: ObjCBool = false
-        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            let contents = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
-            destinationStatus.stringValue = isDirectory.boolValue && contents.isEmpty
-                ? "The existing empty directory will be used: \(url.path)"
-                : "Warning: the destination already exists and is not empty: \(url.path)"
-            destinationStatus.textColor = isDirectory.boolValue && contents.isEmpty ? .secondaryLabelColor : .systemOrange
+        let path = NSString(string: parent.isEmpty ? "[Destination]" : parent).appendingPathComponent(name.isEmpty ? "[Subdirectory to create]" : name)
+        let location = "The repository will be cloned to a new directory located here:\n\(path)"
+        if parent.isEmpty || name.isEmpty {
+            destinationStatus.stringValue = location
+            destinationStatus.textColor = .systemRed
+        } else if (try? FileManager.default.contentsOfDirectory(atPath: path))?.isEmpty == false {
+            destinationStatus.stringValue = location + " (Directory already exists)"
+            destinationStatus.textColor = .systemRed
         } else {
-            destinationStatus.stringValue = "A new directory will be created: \(url.path)"
-            destinationStatus.textColor = .secondaryLabelColor
+            destinationStatus.stringValue = location + " (New directory)"
+            destinationStatus.textColor = .labelColor
         }
     }
 
@@ -430,8 +429,9 @@ private final class InitializeRepositoryViewController: NSViewController, NSWind
         directoryField.delegate = self
         let last = AppSettingsStore.shared.repositoryCreationPreferences.cloneDestinationPath
         directoryField.stringValue = initialDirectory?.path ?? last
-        let browse = NSButton(title: "Browse…", target: self, action: #selector(browseDirectory))
+        let browse = AppKitFactory.folderBrowseButton(target: self, action: #selector(browseDirectory))
         let row = NSGridView(views: [[formLabel("Directory:"), fieldAndButton(directoryField, browse)]])
+        row.yPlacement = .center
         row.column(at: 0).xPlacement = .trailing; row.column(at: 1).xPlacement = .fill; row.column(at: 1).width = 390
         personal.state = .on; bare.state = .off
         personal.target = self; personal.action = #selector(repositoryKindChanged(_:))
@@ -525,6 +525,7 @@ private enum RepositoryCreationProcessDialog {
         controller.panel = panel; panel.delegate = controller
         return await withCheckedContinuation { continuation in
             controller.onClose = { result in
+                controller.onClose = nil
                 if owner.attachedSheet === panel { owner.endSheet(panel) }
                 continuation.resume(returning: result)
             }
@@ -542,6 +543,7 @@ private final class RepositoryCreationProcessViewController: NSViewController, N
     private let progress = NSProgressIndicator()
     private let status = NSTextField(labelWithString: "Waiting…")
     private let outputView = NSTextView()
+    private lazy var output = ProcessOutputWriter(textView: outputView)
     private let keepOpen = NSButton(checkboxWithTitle: "Keep dialog open", target: nil, action: nil)
     private let abortButton = NSButton(title: "Abort", target: nil, action: nil)
     private let closeButton = NSButton(title: "OK", target: nil, action: nil)
@@ -574,7 +576,7 @@ private final class RepositoryCreationProcessViewController: NSViewController, N
         closeButton.target = self; closeButton.action = #selector(close); closeButton.keyEquivalent = "\r"; closeButton.isEnabled = false
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let header = NSStackView(views: [progress, status]); header.orientation = .horizontal; header.alignment = .centerY; header.spacing = 8
-        let footer = NSStackView(views: [keepOpen, processInput.toggle, spacer, abortButton, closeButton]); footer.orientation = .horizontal; footer.alignment = .centerY; footer.spacing = 8
+        let footer = NSStackView(views: [processInput.toggle, keepOpen, spacer, closeButton, abortButton]); footer.orientation = .horizontal; footer.alignment = .centerY; footer.spacing = 8
         let bottom = processInput.bottomStack(footer: footer)
         for item in [header, scroll, bottom] { item.translatesAutoresizingMaskIntoConstraints = false; root.addSubview(item) }
         NSLayoutConstraint.activate([
@@ -608,14 +610,14 @@ private final class RepositoryCreationProcessViewController: NSViewController, N
                 result = .failure(error); status.stringValue = "Failed"; appendText("\n\(error.localizedDescription)\n", color: .systemRed)
             }
             processInput.finish()
-            progress.stopAnimation(nil); abortButton.isEnabled = false; closeButton.isEnabled = true; task = nil
+            progress.stopAnimation(nil); progress.isHidden = true; abortButton.isEnabled = false; closeButton.isEnabled = true; task = nil
             if case .success = result, keepOpen.state == .off { finish() }
         }
     }
 
     private func append(_ event: GitOutputEvent) {
         processInput.observeOutput(event.text)
-        appendText(event.text, color: event.stream == .standardError ? .systemRed : .textColor)
+        appendText(event.text, color: .textColor)
         let lines = event.text.split(whereSeparator: { $0 == "\r" || $0 == "\n" })
         if let last = lines.last, !last.isEmpty {
             let message = String(last); status.stringValue = message
@@ -625,10 +627,7 @@ private final class RepositoryCreationProcessViewController: NSViewController, N
             }
         }
     }
-    private func appendText(_ value: String, color: NSColor) {
-        outputView.textStorage?.append(NSAttributedString(string: value, attributes: [.font: AppSettingsStore.shared.fontPreferences.font(.monospace, fallback: .monospacedSystemFont(ofSize: 11, weight: .regular)), .foregroundColor: color]))
-        outputView.scrollToEndOfDocument(nil)
-    }
+    private func appendText(_ value: String, color: NSColor) { output.write(value, color: color) }
     override func cancelOperation(_ sender: Any?) { task != nil ? abort() : close() }
     @objc private func keepOpenChanged() {
         var preferences = AppSettingsStore.shared.pullPreferences

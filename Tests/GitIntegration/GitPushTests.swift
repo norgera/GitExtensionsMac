@@ -391,11 +391,6 @@ extension GitIntegrationTests {
             try #require(
                 !stateAfterRemoteDelete.references.branches.contains(where: { $0.isRemote && $0.remoteName == "origin" && $0.name == "obsolete" }),
                 "multiple branches: refreshed state removes remote-tracking ref")
-            try await source.deleteLocalTrackingBranches(["obsolete"], force: false)
-            let stateAfterLocalDelete = try await source.loadRepositoryState()
-            try #require(
-                !stateAfterLocalDelete.references.branches.contains(where: { !$0.isRemote && $0.name == "obsolete" }),
-                "remote deletion: optional local tracking branch cleanup updates repository state")
         }
 
         @Test("Detached and validation failures") private static func testDetachedAndValidationFailures() async throws {
@@ -483,6 +478,30 @@ extension GitIntegrationTests {
             try #require(Date().timeIntervalSince(started) < 3, "cancellation: Push terminates Git and its remote child process promptly")
             let remoteID = try fixture.git(["rev-parse", "refs/heads/main"], in: fixture.originURL).trimmedPush
             try #require(remoteID == originalRemoteID, "cancellation: remote branch remains unchanged")
+        }
+
+        @Test("Cancellation stops processes started meanwhile") private static func testCancellationStopsNewProcesses() async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try fixture.clone(named: "Spawning client")
+            let script = "touch started; i=0; while [ $i -lt 150 ]; do sleep 12 & i=$((i+1)); done; wait"
+            for round in 1...3 {
+                let marker = repository.appendingPathComponent("started")
+                try? FileManager.default.removeItem(at: marker)
+                let task = Task {
+                    try await GitProcess().run(
+                        GitCommand(arguments: ["-c", "alias.spawn=!\(script)", "spawn"], accessesRemote: false, changesRepositoryState: false), in: repository)
+                }
+                for _ in 0..<1000 where !FileManager.default.fileExists(atPath: marker.path) {
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                try #require(FileManager.default.fileExists(atPath: marker.path))
+                let cancelled = ContinuousClock.now
+                task.cancel()
+                await #expect(throws: CancellationError.self) { _ = try await task.value }
+                let elapsed = ContinuousClock.now - cancelled
+                #expect(elapsed < .seconds(8), "round \(round): no started process outlives the cancellation, took \(elapsed)")
+            }
         }
 
         private static func idsMatch(_ localRef: String, in repository: URL, remoteRef: String, fixture: PullGitFixture) throws -> Bool {

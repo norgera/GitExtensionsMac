@@ -6,7 +6,7 @@ import AppKit
 struct CommandLineRequest: Equatable {
     enum Verb: String, CaseIterable {
         case about, add, addfiles, apply, applypatch, blame, blamehistory, branch, browse
-        case checkout, checkoutbranch, checkoutrevision, cherry, cleanup, clone, commit, difftool
+        case checkout, checkoutbranch, checkoutrevision, cherry, cleanup, clone, commit, compare, difftool
         case filehistory, fileeditor, formatpatch, gitignore, help, initialize = "init", merge
         case mergeconflicts, mergetool, openrepo, pull, push, rebase, remotes, revert, reset
         case searchfile, settings, stash, synchronize, tag, viewdiff, viewpatch, uninstall
@@ -101,6 +101,7 @@ struct CommandLineRequest: Equatable {
         if trailing.isEmpty, let missing = Self.missingFileMessages[verb] {
             throw CLIError.message(missing.text, caption: missing.caption)
         }
+        if verb == .compare, trailing.count != 2 { throw CLIError.silent("Usage: compare <first> <second>") }
         if [.filehistory, .blamehistory].contains(verb), trailing.count > 1 {
             guard (try? ObjectID.parse(trailing[1])) != nil else { throw CLIError.silent("Invalid file-history revision: \(trailing[1])") }
             if trailing.count > 2 && trailing[2] != "--filter-by-revision" { throw CLIError.silent("Expected --filter-by-revision.") }
@@ -125,7 +126,7 @@ struct CommandLineRequest: Equatable {
 
     var succeedsOnClose: Bool {
         [.about, .help, .add, .addfiles, .apply, .applypatch, .blame, .blamehistory, .filehistory,
-         .cleanup, .clone, .commit, .formatpatch, .initialize, .merge, .mergeconflicts, .mergetool,
+         .cleanup, .clone, .commit, .compare, .formatpatch, .initialize, .merge, .mergeconflicts, .mergetool,
          .rebase, .remotes, .stash, .viewpatch, .gitignore].contains(verb)
     }
 
@@ -133,7 +134,7 @@ struct CommandLineRequest: Equatable {
         if let repository { return repository }
         if verb == .openrepo, let first = arguments.first,
            let directory = try CommandLineRepository.repositoryPathFile(path(first)) { return directory }
-        return CommandLineRepository.discover(candidate: arguments.first.map(path), currentDirectory: currentDirectory)
+        return CommandLineRepository.discover(candidate: verb == .compare ? nil : arguments.first.map(path), currentDirectory: currentDirectory)
     }
 }
 
@@ -199,6 +200,7 @@ enum CommandLineSession {
     cleanup
     clone [path]
     commit [--quiet] [--message commitmessage]
+    compare first second
     difftool filename
     filehistory filename
     fileeditor filename

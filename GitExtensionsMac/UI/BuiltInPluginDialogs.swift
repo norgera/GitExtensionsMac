@@ -7,7 +7,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
     let plugin: BuiltInPlugin
     let host: GitExtensionPluginHost
     private let stack = NSStackView()
-    private let status = NSTextField(labelWithString: "")
+    private let status = MessageLabel.make()
     private let output = NSTextView()
     private let table = NSTableView()
     private var fields: [String: NSTextField] = [:]
@@ -35,7 +35,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
         case .proxy: 180
         case .gource: 250
         case .deleteBranches: 700
-        case .releaseNotes: 500
+        case .releaseNotes: 570
         default: 500
         }
         let width: CGFloat = plugin.kind == .proxy ? 341 : 760
@@ -43,7 +43,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init(window: window)
         window.title = plugin.name; window.isReleasedWhenClosed = false; window.delegate = self
-        window.minSize = NSSize(width: 520, height: min(300, height))
+        window.minSize = NSSize(width: 520, height: plugin.kind == .releaseNotes ? 530 : min(300, height))
         window.setFrameAutosaveName("BuiltInPlugin.\(plugin.identifier)")
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 8
         stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
@@ -177,6 +177,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             check("ignoreCase", "Case insensitive", value: try plugin.flag("Is regex filter case insensitive?", in: host))
             check("invert", "Does not match", value: try plugin.flag("Search branches that does not match regex", in: host))
             check("unmerged", "Include unmerged branches", value: try plugin.flag("Delete unmerged branches", in: host))
+            check("sessionRefs", "Include agentic session refs", value: try plugin.flag("Include agentic session refs", in: host))
             let search = NSStackView(); search.orientation = .horizontal
             button("Search branches", #selector(run), in: search); stack.addArrangedSubview(search)
             buildTable([("delete", "Delete", 45), ("name", "Name", 180), ("date", "Last activity", 135), ("author", "Last author", 120), ("message", "Last message", 230)])
@@ -193,7 +194,9 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             let generateRow = NSStackView(); generateRow.orientation = .horizontal
             button("Generate", #selector(run), in: generateRow); stack.addArrangedSubview(generateRow)
             let header = NSStackView(views: [NSTextField(labelWithString: "Revisions count = "), revisionCount, NSTextField(labelWithString: "Sorting: Most recent revisions are listed on top.")])
-            header.spacing = 2
+            header.spacing = 0
+            header.setCustomSpacing(6, after: revisionCount)
+            header.setHuggingPriority(.defaultHigh - 1, for: .vertical)
             revisionCount.setAccessibilityIdentifier("ReleaseNotes.RevisionCount")
             buildOutput()
             let resultScroll = stack.arrangedSubviews.last!
@@ -204,18 +207,24 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
                 button(title, #selector(copyNotes(_:)), in: row, key: key)
                 buttons[key]?.identifier = NSUserInterfaceItemIdentifier(key); buttons[key]?.isEnabled = false
                 buttons[key]?.widthAnchor.constraint(equalToConstant: 160).isActive = true
-                let description = NSTextField(wrappingLabelWithString: note); description.preferredMaxLayoutWidth = 260; description.setContentCompressionResistancePriority(.required, for: .vertical)
+                let description = NSTextField(wrappingLabelWithString: note); description.preferredMaxLayoutWidth = 480; description.setContentCompressionResistancePriority(.required, for: .vertical)
                 row.addArrangedSubview(description); copyRows.addArrangedSubview(row)
             }
             let copyGroup = AppKitFactory.titledBox("Copy to clipboard", copyRows)
-            let body = NSStackView(views: [resultScroll, copyGroup]); body.alignment = .top
-            let resultContent = NSStackView(views: [header, body]); resultContent.orientation = .vertical; resultContent.alignment = .leading
+            copyRows.setHuggingPriority(.defaultHigh - 1, for: .vertical)
+            resultScroll.setContentHuggingPriority(.init(1), for: .vertical)
+            let resultContent = NSStackView(views: [header, resultScroll, copyGroup]); resultContent.distribution = .fill; resultContent.orientation = .vertical; resultContent.alignment = .leading
             let resultGroup = AppKitFactory.titledBox("Result", resultContent)
             resultGroup.setAccessibilityIdentifier("ReleaseNotes.Result")
             stack.addArrangedSubview(resultGroup)
             resultGroup.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
-            resultScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 160).isActive = true
-            body.widthAnchor.constraint(equalTo: resultContent.widthAnchor).isActive = true
+            resultScroll.widthAnchor.constraint(equalTo: resultContent.widthAnchor).isActive = true
+            copyGroup.widthAnchor.constraint(equalTo: resultContent.widthAnchor).isActive = true
+            stack.distribution = .fill
+            for case let row as NSStackView in stack.arrangedSubviews { row.setHuggingPriority(.defaultHigh - 1, for: .vertical) }
+            resultGroup.setContentHuggingPriority(.init(1), for: .vertical)
+            buttons["Generate"]?.keyEquivalent = "\r"
+            return
         case .proxy:
             let values = [NSTextField(string: ""), NSTextField(string: "")]
             for (key, value) in zip(["effective", "globalProxy"], values) {
@@ -244,7 +253,12 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
         case .statistics:
             let tabs = NSTabView(); statisticsTabs = tabs; stack.addArrangedSubview(tabs)
             tabs.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
-            tabs.heightAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
+            tabs.bottomAnchor.constraint(equalTo: stack.bottomAnchor, constant: -12).isActive = true
+            status.translatesAutoresizingMaskIntoConstraints = false
+            stack.addSubview(status)
+            status.centerXAnchor.constraint(equalTo: tabs.centerXAnchor).isActive = true
+            status.topAnchor.constraint(equalTo: tabs.topAnchor, constant: 40).isActive = true
+            return
         case .gource:
             field("executable", "Path to Gource", value: try plugin.value("Path to Gource", in: host))
             button("Browse", #selector(browseExecutable), in: stack.arrangedSubviews.last as! NSStackView, key: "BrowseGource")
@@ -259,7 +273,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
         }
         if plugin.kind != .proxy { stack.addArrangedSubview(status) }
         let actions = NSStackView(); actions.orientation = .horizontal; actions.spacing = 8
-        if plugin.kind == .deleteBranches { button("Settings…", #selector(showSettings), in: actions) }
+        if plugin.kind == .deleteBranches { button("Settings", #selector(showSettings), in: actions) }
         switch plugin.kind {
         case .createBranches: button("Create local tracking branches", #selector(run), in: actions)
         case .deleteBranches:
@@ -279,7 +293,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             for button in buttons.values { button.setContentHuggingPriority(.required, for: .horizontal) }
             actions.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -24).isActive = true
         }
-        let primary = buttons["Create local tracking branches"] ?? buttons["Generate"] ?? buttons["Start"]
+        let primary = buttons["Create local tracking branches"] ?? buttons["Start"]
         primary?.keyEquivalent = "\r"
         inputsChanged()
     }
@@ -354,13 +368,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
                 let alert = NSAlert(); alert.messageText = result.references == 0 ? "No remote branches found." : "\(result.references) local tracking branches have been created/updated."
                 alert.runModal(); close()
             case .deleteBranches:
-                guard let days = Int(text("days")), (0...100000).contains(days) else { throw PluginError.invalid("Enter a number of days from 0 to 100000.") }
-                let values = try await source().obsoleteBranches(base: text("base"), remote: enabled("remoteMode") ? text("remote") : nil,
-                    unmerged: enabled("unmerged"), pattern: enabled("regexMode") ? text("pattern") : nil,
-                    ignoreCase: enabled("ignoreCase"), invert: enabled("invert"))
-                try Task.checkCancellation(); branches = values
-                let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
-                selected = Set(values.filter { $0.date < cutoff }.map(\.name)); table.reloadData(); selectionStatus()
+                try await searchObsoleteBranches()
             case .largeFiles:
                 guard let mb = Double(try plugin.value("Find large files bigger than (Mb)", in: host)), mb.isFinite, mb >= 0, mb * 1_048_576 < Double(Int64.max) else { throw PluginError.invalid("Enter a non-negative file size in Mb.") }
                 let readGeneration = generation
@@ -392,11 +400,22 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             case .statistics:
                 let values = try await source().codeStatistics(pattern: plugin.value("Code files", in: host),
                     ignoredDirectories: plugin.value("Directories to ignore (EndsWith)", in: host), includeSubmodules: !plugin.flag("Ignore submodules", in: host))
-                try Task.checkCancellation(); showStatistics(values); status.stringValue = "\(values.code) Lines of code"
+                try Task.checkCancellation(); showStatistics(values); status.stringValue = ""
             case .gource: try await launchGource()
             default: break
             }
         }
+    }
+
+    private func searchObsoleteBranches() async throws {
+        guard let days = Int(text("days")), (0...100000).contains(days) else { throw PluginError.invalid("Enter a number of days from 0 to 100000.") }
+        let values = try await source().obsoleteBranches(base: text("base"), remote: enabled("remoteMode") ? text("remote") : nil,
+            unmerged: enabled("unmerged"), pattern: enabled("regexMode") ? text("pattern") : nil,
+            ignoreCase: enabled("ignoreCase"), invert: enabled("invert"),
+            sessionRefsFilters: enabled("sessionRefs") ? AppSettingsStore.shared.revisionGridPreferences.sessionRefsFilters : nil)
+        try Task.checkCancellation(); branches = values
+        let cutoff = Date().addingTimeInterval(-Double(days) * 86400)
+        selected = Set(values.filter { $0.date < cutoff }.map(\.name)); table.reloadData(); selectionStatus()
     }
 
     private func selectionStatus() {
@@ -420,12 +439,13 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             guard confirm.runModal() == .alertFirstButtonReturn else { close(); return }
         } else {
             let alert = NSAlert(); alert.alertStyle = .warning
-            alert.messageText = DeleteObsoleteBranchesPresentation.confirmation(count: selected.count)
+            alert.messageText = DeleteObsoleteBranchesPresentation.confirmation(count: selected.count,
+                sessionRefs: branches.filter { $0.isSessionRef && selected.contains($0.name) }.count)
             alert.addButton(withTitle: "Yes"); alert.addButton(withTitle: "No")
             guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
         let remoteName = text("remote")
-        if plugin.kind == .deleteBranches, enabled("remoteMode"), selected.contains(where: { $0.hasPrefix(remoteName + "/") }) {
+        if plugin.kind == .deleteBranches, enabled("remoteMode"), branches.contains(where: { !$0.isSessionRef && selected.contains($0.name) && $0.name.hasPrefix(remoteName + "/") }) {
             let danger = NSAlert(); danger.alertStyle = .warning
             danger.messageText = DeleteObsoleteBranchesPresentation.dangerousAction(remote: remoteName)
             danger.addButton(withTitle: "Yes"); danger.addButton(withTitle: "No")
@@ -447,13 +467,20 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
                 if !result.errors.isEmpty { throw PluginError.invalid(result.errors.joined(separator: "\n")) }
                 close()
             } else {
-                for branch in branches where ids.contains(branch.name) {
+                for branch in branches where !branch.isSessionRef && ids.contains(branch.name) {
                     let command = BuiltInPluginCommands.deleteBranch(branch.name, remote: enabled("remoteMode") ? text("remote") : nil, unmerged: enabled("unmerged"))
                     let result = try await source().executePluginCommand(command, standardInput: nil)
                     guard result.succeeded else { throw PluginError.invalid(result.standardErrorString) }; changed = true
                 }
-                selected.removeAll(); branches.removeAll(); table.reloadData(); status.stringValue = "Deleted. Press Search branches to reload."
+                var failures: [String] = []
+                for branch in branches where branch.isSessionRef && ids.contains(branch.name) {
+                    let result = try await source().executePluginCommand(BuiltInPluginCommands.deleteSessionRef(branch.name), standardInput: nil)
+                    if result.succeeded { changed = true }
+                    else { failures.append("\(branch.name): \(result.standardErrorString.trimmingCharacters(in: .whitespacesAndNewlines))") }
+                }
                 host.requestRepositoryRefresh(); changed = false
+                try await searchObsoleteBranches()
+                if !failures.isEmpty { throw PluginError.invalid(failures.joined(separator: "\n")) }
             }
         }
     }
@@ -511,7 +538,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
         if key == "copyHTML" { NSPasteboard.general.setString(content, forType: .html) }
     }
 
-    private func showStatistics(_ values: CodeStatistics) {
+    func showStatistics(_ values: CodeStatistics) {
         guard let tabs = statisticsTabs else { return }
         for item in tabs.tabViewItems { tabs.removeTabViewItem(item) }
         var splits: [(NSSplitView, NSSplitView)] = []
@@ -591,7 +618,9 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
                 continue
             }
             let invocation = ScriptInvocation(executable: executable, arguments: [file.path] + (try ScriptExecution.arguments(plugin.value("msbuild.exe arguments", in: host))), workingDirectory: directory, environment: [:])
-            _ = try await ScriptProcessWindow.run(invocation, title: "MSBuild — \(file.lastPathComponent)", owner: host.owner)
+            _ = try await HostingProcessDialog.readInWindow("Process (\(directory.path))", owner: host.owner, succeeded: { $0.succeeded }) { output in
+                try await ScriptExecution.run(invocation, output: output)
+            }
         }
         return false
     }
@@ -631,7 +660,17 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
             default: value = DateFormatter.localizedString(from: branch.date, dateStyle: .short, timeStyle: .short)
             }
         }
-        let label = NSTextField(labelWithString: value); label.lineBreakMode = .byTruncatingTail; label.toolTip = value; return label
+        let label = NSTextField(labelWithString: value); label.lineBreakMode = .byTruncatingTail; label.toolTip = value
+        let cell = NSTableCellView()
+        cell.textField = label
+        cell.addSubview(label)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor)
+        ])
+        return cell
     }
     @objc private func toggleRow(_ button: NSButton) {
         let id = plugin.kind == .largeFiles ? objects[button.tag].id.string : branches[button.tag].name
@@ -762,7 +801,11 @@ enum GourcePresentation {
 
 enum DeleteObsoleteBranchesPresentation {
     static func instruction(mergedInto branch: String) -> String { "Choose branches to delete. Only branches that are fully merged in '\(branch)' will be deleted." }
-    static func confirmation(count: Int) -> String { "Are you sure to delete \(count) selected branches?" }
+    static func confirmation(count: Int, sessionRefs: Int = 0) -> String {
+        let question = "Are you sure to delete \(count) selected branches?"
+        guard sessionRefs > 0 else { return question }
+        return question + "\n\n\(sessionRefs) of them are agentic session refs.\nAI agents may still need these refs, e.g. for the checkpoints of an active session.\nDo not delete them while an agentic session is in progress."
+    }
     static func dangerousAction(remote: String) -> String { "DANGEROUS ACTION!\nBranches will be deleted on the remote '\(remote)'. This can not be undone.\nAre you sure you want to continue?" }
     static func selection(selected: Int, total: Int) -> String { "\(selected)/\(total) branches selected." }
 }

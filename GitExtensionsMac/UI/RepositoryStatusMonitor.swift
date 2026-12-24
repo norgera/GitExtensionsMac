@@ -80,6 +80,7 @@ final class RepositoryStatusMonitor {
     private var revisionIndexPath: String?
     private var revisionRefsPath: String?
     private(set) var revisionsChanged = false
+    private var revisionsResetAt = Date.distantPast
     private var requiresStreamRestart = false
     private var stream: RepositoryEventStream?
     private var scheduled: Task<Void, Never>?
@@ -130,20 +131,22 @@ final class RepositoryStatusMonitor {
         polling?.cancel(); polling = nil
         requiresStreamRestart = false
         stream = nil; paths = []; repositoryID = nil; due = nil
-        revisionIndexPath = nil; revisionRefsPath = nil; revisionsChanged = false
+        revisionIndexPath = nil; revisionRefsPath = nil; revisionsChanged = false; revisionsResetAt = .distantPast
         earliest = .now; errors = 0; stoppedAfterErrors = false
         pendingInteractive = false
         state.reset(); onStateChanged?()
     }
 
     func revisionsRefreshed() {
+        revisionsResetAt = Date(timeIntervalSinceNow: -0.02)
         guard revisionsChanged else { return }
         revisionsChanged = false
         onStateChanged?()
     }
 
     func receive(path: String, flags: FSEventStreamEventFlags) {
-        if !revisionsChanged, path == revisionIndexPath || revisionRefsPath.map({ path == $0 || path.hasPrefix($0 + "/") }) == true {
+        if !revisionsChanged, path == revisionIndexPath || revisionRefsPath.map({ path == $0 || path.hasPrefix($0 + "/") }) == true,
+           Self.modificationDate(path) >= revisionsResetAt {
             revisionsChanged = true
             onStateChanged?()
         }
@@ -151,10 +154,28 @@ final class RepositoryStatusMonitor {
         if flags & FSEventStreamEventFlags(kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped) != 0 {
             changed(); return
         }
-        if URL(fileURLWithPath: path).lastPathComponent == "index.lock" { return }
+        if URL(fileURLWithPath: path).lastPathComponent == "index.lock" || isFSMonitorDaemonPath(path) { return }
         if flags & FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) != 0,
            paths.contains(path) || path.contains("/.git/modules/") { return }
         changed()
+    }
+
+    private static func modificationDate(_ path: String) -> Date {
+        for path in [path, (path as NSString).deletingLastPathComponent] {
+            if let date = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date { return date }
+        }
+        return .distantFuture
+    }
+
+    private func isFSMonitorDaemonPath(_ path: String) -> Bool {
+        guard path.contains("fsmonitor--daemon/cookies") else { return false }
+        let cookies = #"(worktrees/[^/]+/)?(modules/.+/)?fsmonitor--daemon/cookies(/[^/]+)?$"#
+        let gitDirectories = [revisionIndexPath, revisionRefsPath].compactMap { $0.map { ($0 as NSString).deletingLastPathComponent } }
+        return gitDirectories.contains { directory in
+            path.hasPrefix(directory + "/") && path.dropFirst(directory.count + 1).range(of: "^" + cookies, options: .regularExpression) != nil
+        } || paths.contains { directory in
+            path.hasPrefix(directory + "/") && path.dropFirst(directory.count).range(of: #"/\.git/"# + cookies, options: .regularExpression) != nil
+        }
     }
 
     func changed(interactive: Bool = false) {

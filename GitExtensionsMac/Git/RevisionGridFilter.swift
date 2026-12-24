@@ -107,7 +107,8 @@ package struct RevisionGridFilter: Codable, Equatable, Sendable {
     }
 
     package func revisionArguments(currentCheckout: ObjectID?, defaultCommitsLimit: Int, showStashes: Bool,
-                                   showGitNotes: Bool, showSessionRefs: Bool) -> [String] {
+                                   showGitNotes: Bool, showSessionRefs: Bool,
+                                   sessionRefsFilters: String = RevisionReadOptions.defaultSessionRefsFilters) -> [String] {
         var arguments: [String] = []
 
         let limit = effectiveCommitsLimit(default: defaultCommitsLimit)
@@ -146,13 +147,8 @@ package struct RevisionGridFilter: Codable, Equatable, Sendable {
                 arguments.append(wildcard && !branch.hasPrefix("--") && !branch.contains("..") ? "--branches=\(branch)" : branch)
             }
         } else {
-            if !showGitNotes { arguments.append("--exclude=refs/notes/commits") }
-            if !showStashes { arguments.append("--exclude=refs/stash") }
-            if !showSessionRefs {
-                arguments.append("--exclude=refs/agents/**")
-                arguments.append("--exclude=refs/sessions/**")
-                arguments.append("--exclude=refs/copilot/checkpoints/**")
-            }
+            arguments += Self.optionalReferenceFilters(showStashes: showStashes, showGitNotes: showGitNotes,
+                                                       showSessionRefs: showSessionRefs, sessionRefsFilters: sessionRefsFilters)
             arguments.append("--all")
 
             if !effectiveMessage.trimmingCharacters(in: .whitespaces).isEmpty
@@ -162,6 +158,12 @@ package struct RevisionGridFilter: Codable, Equatable, Sendable {
         }
         if let lastRevisionToDisplay, !lastRevisionToDisplay.isEmpty { arguments.append("..." + lastRevisionToDisplay) }
         return arguments
+    }
+
+    package static func optionalReferenceFilters(showStashes: Bool, showGitNotes: Bool, showSessionRefs: Bool,
+                                                 sessionRefsFilters: String) -> [String] {
+        (showGitNotes ? [] : ["--exclude=refs/notes/commits"]) + (showStashes ? [] : ["--exclude=refs/stash"])
+            + (showSessionRefs ? [] : splitOptions(sessionRefsFilters))
     }
 
     package static func splitOptions(_ text: String) -> [String] {
@@ -215,6 +217,14 @@ package struct RevisionGridFilter: Codable, Equatable, Sendable {
 }
 
 package enum RevisionLogCommands {
+    package static func otherReferences(options: RevisionReadOptions) -> GitCommand {
+        GitCommand(
+            arguments: ["--no-optional-locks", "for-each-ref", "--format=%(objectname) %(refname)",
+                        "--exclude=refs/heads", "--exclude=refs/remotes", "--exclude=refs/tags", "--exclude=refs/bisect", "--exclude=refs/stash"]
+                + RevisionGridFilter.optionalReferenceFilters(showStashes: true, showGitNotes: options.showGitNotes,
+                                                              showSessionRefs: options.showSessionRefs, sessionRefsFilters: options.sessionRefsFilters),
+            accessesRemote: false, changesRepositoryState: false)
+    }
     package static func format(notes: Bool) -> String {
         "--format=%H%x00%P%x00%at%x00%ct%x00%aN%x00%aE%x00%cN%x00%cE%x00%B" + (notes ? "%x00%N" : "")
     }

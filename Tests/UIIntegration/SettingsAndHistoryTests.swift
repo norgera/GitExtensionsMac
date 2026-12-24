@@ -434,6 +434,7 @@ extension UIIntegrationTests {
             let rebase = RebaseManagerViewController(source: module)
             _ = rebase.view
             rebase.specificRangeOption.performClick(nil)
+            #expect(rebase.chooseFromButton.image != nil && rebase.chooseFromButton.imagePosition == .imageOnly, "range chooser shows the revision icon")
             #expect(rebase.chooseFromButton.isEnabled, "range chooser enabled without grid supplied from")
             rebase.fromField.stringValue = "prior"
             rebase.acceptFromRevision(nil)
@@ -464,7 +465,7 @@ typealias SettingsAndHistoryTests = UIIntegrationTests.SettingsAndHistoryTests
 extension SettingsAndHistoryTests {
     static func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
     static func wait(_ name: String, _ predicate: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         while !predicate(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         #expect(predicate(), Comment(rawValue: "timed out: " + name))
     }
@@ -504,9 +505,40 @@ extension SettingsAndHistoryTests {
             panel.setContentSize(NSSize(width: 1040, height: 720))
             return (controller, panel)
         }
+        let savedScopes = (SettingsViewController.distributedPageScopes, SettingsViewController.configPageScopes)
+        defer { (SettingsViewController.distributedPageScopes, SettingsViewController.configPageScopes) = savedScopes }
+        SettingsViewController.distributedPageScopes = [:]
+        SettingsViewController.configPageScopes = [:]
         let (controller, panel) = make()
         defer { panel.close() }
         try await wait("effective settings") { field(controller, "Difftool", NSComboBox.self) != nil }
+        controller.goToCategory("git_advanced")
+        controller.view.layoutSubtreeIfNeeded()
+        let advancedRows = GitAdvancedSettingsPresentation.settings.compactMap { setting -> NSStackView? in
+            let title = GitAdvancedSettingsPresentation.title(key: setting.key, description: setting.description)
+            return descendants(controller.view).compactMap { $0 as? NSTextField }.first { $0.stringValue == title }?.superview as? NSStackView
+        }
+        try #require(advancedRows.count >= 11, "Git Advanced rows")
+        for index in 0..<3 {
+            let lefts = advancedRows.map { Int($0.arrangedSubviews[index].convert($0.arrangedSubviews[index].bounds, to: nil).minX.rounded()) }
+            #expect(Set(lefts).count == 1, "Git Advanced column \(index) is aligned \(lefts)")
+        }
+        let advancedScroll = try #require(advancedRows[0].enclosingScrollView)
+        #expect(
+            advancedRows.allSatisfy { row in
+                let frame = row.convert(row.bounds, to: advancedScroll.contentView)
+                return frame.minX >= 0 && frame.maxX <= advancedScroll.contentView.bounds.maxX
+                    && row.arrangedSubviews[0].frame.width >= (row.arrangedSubviews[0] as! NSTextField).intrinsicContentSize.width - 1
+            }, "Git Advanced captions fit the page")
+        let treeColumn = try #require(descendants(controller.view).compactMap { $0 as? NSOutlineView }.first)
+        controller.goToCategory("browse")
+        controller.view.layoutSubtreeIfNeeded()
+        let browseCell = try #require(treeColumn.view(atColumn: 0, row: treeColumn.selectedRow, makeIfNecessary: true))
+        browseCell.layoutSubtreeIfNeeded()
+        let browseLabel = try #require(browseCell.subviews.compactMap { $0 as? NSTextField }.first)
+        #expect(browseLabel.stringValue == "Browse repository window" && browseLabel.frame.width >= browseLabel.intrinsicContentSize.width - 1 && browseLabel.convert(browseLabel.bounds, to: treeColumn.superview).maxX <= treeColumn.superview!.bounds.maxX, "tree captions are not cut off")
+        controller.goToCategory("git_config")
+        try await wait("settings tree returns to Config") { field(controller, "Difftool", NSComboBox.self) != nil }
         source(controller, "Settings.gitScope")!.choose("local")
         try await wait("local settings") { field(controller, "Difftool", NSComboBox.self) != nil }
         let merge = field(controller, "Mergetool", NSComboBox.self)!

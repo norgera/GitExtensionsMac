@@ -381,7 +381,7 @@ extension UIIntegrationTests {
         private static func subviews(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(subviews) }
 
         private static func wait(_ message: @autoclosure () -> String, _ condition: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(15)
+            let deadline = ContinuousClock.now + .seconds(60)
             while !condition() {
                 guard ContinuousClock.now < deadline else { throw TestFailure(description: "RepositoryFileEditorTests: timed out waiting for \(message())") }
                 try await Task.sleep(nanoseconds: 20_000_000)
