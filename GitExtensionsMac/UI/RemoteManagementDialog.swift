@@ -211,7 +211,7 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         deleteButton.target = self
         deleteButton.action = #selector(deleteRemote)
         deleteButton.toolTip = "Delete the selected remote"
-        toggleButton.image = AppKitFactory.resourceImage("EyeOpened", accessibilityDescription: "Activate or deactivate remote")
+        toggleButton.image = AppKitFactory.resourceImage("EyeOpened", accessibilityDescription: "Activate or deactivate remote", adaptLightness: true)
         toggleButton.bezelStyle = .texturedRounded
         toggleButton.target = self
         toggleButton.action = #selector(toggleRemote)
@@ -492,7 +492,7 @@ private final class RemoteManagementViewController: NSViewController, NSWindowDe
         toggleButton.isEnabled = true
         toggleButton.toolTip = remote.isDisabled
             ? "Activate the selected remote" : "Deactivate the selected remote.\nInactive remote is completely invisible to git."
-        toggleButton.image = AppKitFactory.resourceImage(remote.isDisabled ? "EyeOpened" : "EyeClosed", accessibilityDescription: toggleButton.toolTip ?? "")
+        toggleButton.image = AppKitFactory.resourceImage(remote.isDisabled ? "EyeOpened" : "EyeClosed", accessibilityDescription: toggleButton.toolTip ?? "", adaptLightness: true)
         updateSaveButtonState()
     }
 

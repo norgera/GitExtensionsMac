@@ -636,7 +636,7 @@ final class ChangedFileCellView: NSTableCellView {
             let icon = submodule.flatMap { Self.submoduleImage($0, file: file) } ?? node.imageName
             statusImage.image = usesFileTypeIcon && !file.isSubmodule && !file.isStatusOnly
                 ? FileAssociatedIconProvider.shared.icon(path: file.path)
-                : AppKitFactory.resourceImage(icon, accessibilityDescription: file.changeType.description)
+                : AppKitFactory.resourceImage(icon, accessibilityDescription: file.changeType.description, adaptLightness: icon.hasPrefix("FileStatusRenamed"))
         } else {
             statusImage.image = node.folderPath != nil ? FileAssociatedIconProvider.shared.icon(path: node.folderPath!, isDirectory: true)
                 : node.isGroupKey && node.imageName == "File" && node.descendantFiles.first != nil
@@ -664,7 +664,7 @@ final class ChangedFileCellView: NSTableCellView {
         textField?.stringValue = title ?? file.path
         textField?.font = AppSettingsStore.shared.applicationFont(size: 11)
         let imageName = ChangedFilesViewController.imageName(for: file, isGrep: false)
-        statusImage.image = AppKitFactory.resourceImage(imageName, accessibilityDescription: file.changeType.description)
+        statusImage.image = AppKitFactory.resourceImage(imageName, accessibilityDescription: file.changeType.description, adaptLightness: imageName.hasPrefix("FileStatusRenamed"))
     }
 }
 

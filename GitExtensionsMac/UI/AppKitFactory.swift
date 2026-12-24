@@ -274,19 +274,21 @@ enum BrowserMetrics {
 }
 
 enum AppKitFactory {
+    nonisolated(unsafe) static var imageBundle = Bundle.main
+
     @MainActor
     static func applyRevisionCopyImages(to menu: NSMenu) {
         for (id, image) in [("revision.copy", "CopyToClipboard"), ("revision.copy.hash", "CommitId"),
                             ("revision.copy.message", "Message"), ("revision.copy.author", "Author"),
                             ("revision.copy.date", "Date"), ("revision.copy.authorDate", "Date"), ("revision.copy.commitDate", "Date")] {
-            if let item = menuItem(withIdentifier: id, in: menu) { setMenuImage(image, for: item) }
+            if let item = menuItem(withIdentifier: id, in: menu) { setMenuImage(image, for: item, adaptLightness: image == "Author") }
         }
         guard let submenu = menuItem(withIdentifier: "revision.copy", in: menu)?.submenu else { return }
         var image: String?
         for item in submenu.items {
             if item.identifier?.rawValue == "revision.copy.caption.branches" { image = "Branch" }
             if item.identifier?.rawValue == "revision.copy.caption.tags" { image = "Tag" }
-            if item.identifier?.rawValue.hasPrefix("revision.copy.value.") == true, let image { setMenuImage(image, for: item) }
+            if item.identifier?.rawValue.hasPrefix("revision.copy.value.") == true, let image { setMenuImage(image, for: item, adaptLightness: image == "Branch") }
         }
     }
 
@@ -336,7 +338,7 @@ enum AppKitFactory {
         adaptLightness: Bool = false
     ) -> NSImage? {
         let loadedImage: NSImage?
-        if let url = Bundle.main.url(forResource: name, withExtension: "png") ?? Bundle.main.url(forResource: name, withExtension: "ico") {
+        if let url = imageBundle.url(forResource: name, withExtension: "png") ?? imageBundle.url(forResource: name, withExtension: "ico") {
             loadedImage = NSImage(contentsOf: url)
         } else {
             loadedImage = nil
@@ -383,11 +385,12 @@ enum AppKitFactory {
         tooltip: String,
         width: CGFloat = 23,
         isTemplate: Bool = false,
+        adaptLightness: Bool = false,
         target: AnyObject?,
         action: Selector?
     ) -> NSButton {
         let button = NSButton(
-            image: resourceImage(imageName, accessibilityDescription: tooltip, isTemplate: isTemplate) ?? NSImage(),
+            image: resourceImage(imageName, accessibilityDescription: tooltip, isTemplate: isTemplate, adaptLightness: adaptLightness) ?? NSImage(),
             target: target,
             action: action
         )

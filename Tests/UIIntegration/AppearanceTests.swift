@@ -55,6 +55,49 @@ extension UIIntegrationTests {
             }
         }
 
+        @Test("Black icons are lightened in a dark appearance") @MainActor static func darkIcons() throws {
+            let original = NSApp.appearance
+            let bundle = AppKitFactory.imageBundle
+            defer {
+                NSApp.appearance = original
+                AppKitFactory.imageBundle = bundle
+            }
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+            AppKitFactory.imageBundle = try #require(Bundle(url: TestResources.images))
+            func isAdapted(_ image: NSImage?, _ name: String) -> Bool {
+                guard let actual = image?.tiffRepresentation,
+                      let plain = AppKitFactory.resourceImage(name)?.tiffRepresentation,
+                      let adapted = AppKitFactory.resourceImage(name, adaptLightness: true)?.tiffRepresentation else { return false }
+                return actual == adapted && actual != plain
+            }
+            func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }
+            var file = ChangedFile(id: "r", path: "new.txt", oldPath: "old.txt", changeType: .renamed, additions: 0, deletions: 0)
+            file.renameCopyPercentage = "100"
+            let node = try #require(ChangedFileListTreeBuilder.build(
+                files: [file], grouping: .path, isTreeMode: false, usesDenseTree: true, showsGroupNodesInFlatList: false
+            ).first)
+            let cell = ChangedFileCellView()
+            cell.apply(node: node)
+            let nodeImages = descendants(cell).compactMap { ($0 as? NSImageView)?.image }
+            #expect(nodeImages.contains { isAdapted($0, "FileStatusRenamed") })
+            cell.apply(file: file)
+            let fileImages = descendants(cell).compactMap { ($0 as? NSImageView)?.image }
+            #expect(fileImages.contains { isAdapted($0, "FileStatusRenamed") })
+
+            let outline = RepositoryOutlineViewController()
+            let collapse = descendants(outline.view).compactMap { $0 as? NSButton }.first { $0.toolTip == "Collapse all" }
+            let collapseImage = collapse?.image
+            #expect(isAdapted(collapseImage, "CollapseAll"))
+
+            let menu = NSMenu()
+            let author = NSMenuItem(title: "Author", action: nil, keyEquivalent: "")
+            author.identifier = .init("revision.copy.author")
+            menu.addItem(author)
+            AppKitFactory.applyRevisionCopyImages(to: menu)
+            let authorImage = author.image
+            #expect(isAdapted(authorImage, "Author"))
+        }
+
         static var sourceThemes: URL {
             TestResources.themes
         }

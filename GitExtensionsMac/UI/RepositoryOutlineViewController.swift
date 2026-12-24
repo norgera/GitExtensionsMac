@@ -823,7 +823,7 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         toolbarStack.alignment = .centerY
         toolbarStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let collapse = AppKitFactory.resourceButton("CollapseAll", tooltip: "Collapse all", width: 29, target: self, action: #selector(collapseAll))
+        let collapse = AppKitFactory.resourceButton("CollapseAll", tooltip: "Collapse all", width: 29, adaptLightness: true, target: self, action: #selector(collapseAll))
         toolbarStack.addArrangedSubview(collapse)
         let rootButtons: [(RepositoryTreeRoot, String)] = [
             (.branches, "LocalBranchRoot"),
@@ -1208,7 +1208,8 @@ final class RepositoryOutlineViewController: NSViewController, NSOutlineViewData
         case .remote(let remote) where remote.isDisabled: "EyeClosed"
         default: node.symbolName
         }
-        let image = AppKitFactory.resourceImage(symbolName, accessibilityDescription: node.title)
+        let adaptsLightness = ["Branch", "EyeClosed", "EyeOpened", "RemoteEnableAndFetch"].contains(symbolName)
+        let image = AppKitFactory.resourceImage(symbolName, accessibilityDescription: node.title, adaptLightness: adaptsLightness)
             ?? NSImage(systemSymbolName: symbolName, accessibilityDescription: node.title)
         image?.isTemplate = false
         cell.imageView?.image = image

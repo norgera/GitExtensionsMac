@@ -491,7 +491,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         authorStatus.translatesAutoresizingMaskIntoConstraints = false
         authorStatus.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         authorStatus.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        branchIcon.image = AppKitFactory.resourceImage("Branch", accessibilityDescription: "Branch")
+        branchIcon.image = AppKitFactory.resourceImage("Branch", accessibilityDescription: "Branch", adaptLightness: true)
         for label in [branchNameLabel, stagedCountLabel, stagedCountValue, cursorLineLabel, cursorLineValue, cursorColumnLabel, cursorColumnValue] {
             label.font = AppSettingsStore.shared.applicationFont(size: 11)
             label.lineBreakMode = .byClipping
