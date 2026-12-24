@@ -395,8 +395,10 @@ private final class PushDialogViewController: NSViewController,
             column.title = title
             column.width = width
             column.minWidth = identifier == "local" || identifier == "remote" ? 80 : width
+            if column.minWidth == width { column.maxWidth = width }
             branchTable.addTableColumn(column)
         }
+        branchTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         let menu = NSMenu(title: "Push selection")
         menu.addItem(withTitle: "Unselect all", action: #selector(unselectAllRows), keyEquivalent: "")
         menu.addItem(withTitle: "Select tracked", action: #selector(selectTrackedRows), keyEquivalent: "")

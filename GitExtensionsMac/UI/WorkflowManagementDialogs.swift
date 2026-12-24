@@ -578,12 +578,24 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
                     }
                     task = nil; setBusy(false, status: result.message); finish(true)
                 } else {
-                    await loadState(); task = nil; setBusy(false, status: result.message)
+                    settle(result.message)
                 }
             } catch is CancellationError {
-                task = nil; setBusy(false, status: "Rebase operation cancelled."); await loadState()
+                settle("Rebase operation cancelled.")
             } catch {
-                task = nil; setBusy(false, status: error.localizedDescription); await loadState()
+                settle(error.localizedDescription)
+            }
+        }
+    }
+
+    private func settle(_ message: String) {
+        task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let state = try? await source.loadRebaseState()
+            if let state, !state.inProgress, !state.hasConflicts {
+                task = nil; setBusy(false, status: message); finish(true)
+            } else {
+                await loadState(); task = nil; setBusy(false, status: message)
             }
         }
     }
@@ -649,19 +661,16 @@ final class RebaseManagerViewController: NSViewController, NSTableViewDataSource
                             branch: branch,
                             window: panel
                           ) else {
-                        if showsAdvancedOptions {
-                            status.stringValue = "Rebase cancelled."
-                        } else {
-                            finish(repositoryChanged)
-                        }
+                        finish(repositoryChanged)
                         return
                     }
                     execute(status: "Rebasing interactively…") { try await $0.interactiveRebase(request) }
                 } catch is CancellationError {
                     task = nil; setBusy(false, status: "Rebase cancelled.")
-                    if !showsAdvancedOptions { finish(repositoryChanged) }
+                    finish(repositoryChanged)
                 } catch {
                     task = nil; setBusy(false, status: error.localizedDescription); await showError(error, title: "Rebase failed")
+                    finish(repositoryChanged)
                 }
             }
         } else {

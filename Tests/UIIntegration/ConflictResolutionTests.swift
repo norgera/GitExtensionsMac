@@ -603,7 +603,8 @@ extension UIIntegrationTests {
             }
         }
 
-        @Test("Starting a rebase follows upstream's checks") private static func startingRebase() async throws {
+        @Test("Starting a rebase follows upstream's checks", arguments: ["missing", "cancelled", "incomplete range"])
+        private static func startingRebase(_ attempt: String) async throws {
             let fixture = try Fixture()
             defer { fixture.remove() }
             let repo = try fixture.conflictRepository()
@@ -648,35 +649,34 @@ extension UIIntegrationTests {
             try await wait("missing branch message", seconds: 5) { shows("Please select a branch") }
             try await answer("OK")
 
-            updateRefs.performClick(nil)
-            target.stringValue = "does-not-exist"
-            start.performClick(nil)
-            try await wait("failed rebase can be closed") {
-                panel.attachedSheet.map { controls(NSButton.self, in: $0).contains { $0.title == "OK" && $0.isEnabled } } ?? false
+            switch attempt {
+            case "missing":
+                target.stringValue = "does-not-exist"
+                start.performClick(nil)
+                try await wait("failed rebase can be closed") {
+                    panel.attachedSheet.map { controls(NSButton.self, in: $0).contains { $0.title == "OK" && $0.isEnabled } } ?? false
+                }
+                try await answer("OK")
+                try await wait("a failed rebase closes the window") { closed != nil }
+            case "cancelled":
+                try button("Interactive Rebase", in: panel).performClick(nil)
+                target.stringValue = "main"
+                start.performClick(nil)
+                try await wait("todo editor opens", seconds: 15) { shows("Edit Git’s rebase todo") }
+                try await answer("Cancel")
+                try await wait("a cancelled todo closes the window") { closed != nil }
+            default:
+                target.stringValue = "main"
+                controller.specificRangeOption.performClick(nil)
+                controller.fromField.stringValue = ""
+                start.performClick(nil)
+                try await wait("rebase without a complete range", seconds: 20) {
+                    if let sheet = panel.attachedSheet, let ok = controls(NSButton.self, in: sheet).first(where: { $0.title == "OK" }), ok.isEnabled { ok.performClick(nil) }
+                    return closed == true
+                }
+                let parent = try fixture.git(["rev-parse", "side^"], in: repo)
+                #expect(try parent == fixture.git(["rev-parse", "main"], in: repo), "an incomplete range rebases the whole branch")
             }
-            try await answer("OK")
-            try await wait("ready again") { start.isEnabled }
-            try await Task.sleep(for: .seconds(1))
-            #expect(updateRefs.state == .off, "a failed attempt keeps the chosen options")
-
-            let interactive = try button("Interactive Rebase", in: panel)
-            interactive.performClick(nil)
-            target.stringValue = "main"
-            start.performClick(nil)
-            try await wait("todo editor opens", seconds: 15) { shows("Edit Git’s rebase todo") }
-            try await answer("Cancel")
-            try await wait("ready after the editor") { start.isEnabled }
-            interactive.performClick(nil)
-
-            controller.specificRangeOption.performClick(nil)
-            controller.fromField.stringValue = ""
-            start.performClick(nil)
-            try await wait("rebase without a complete range", seconds: 20) {
-                if let sheet = panel.attachedSheet, let ok = controls(NSButton.self, in: sheet).first(where: { $0.title == "OK" }), ok.isEnabled { ok.performClick(nil) }
-                return closed == true
-            }
-            let parent = try fixture.git(["rev-parse", "side^"], in: repo)
-            #expect(try parent == fixture.git(["rev-parse", "main"], in: repo), "an incomplete range rebases the whole branch")
         }
 
         @Test("Rebase window opens Add files") private static func rebaseAddFiles() async throws {
