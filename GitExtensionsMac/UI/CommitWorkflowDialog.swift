@@ -2210,14 +2210,17 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
                                                                          skipWorktree: showsSkipWorktreeFiles).filter { !existing.contains($0.path) }
                     guard !Task.isCancelled else { return }
                 }
+                let submodulePaths = Set(context.submodules.map(\.path))
                 unstaged = (worktreeValue.files + discovered).map { file in
                     var file = file
                     file.staged = .workTree
+                    if submodulePaths.contains(file.path) { file.isSubmodule = true }
                     return file
                 }
                 staged = indexValue.files.map { file in
                     var file = file
                     file.staged = .index
+                    if submodulePaths.contains(file.path) { file.isSubmodule = true }
                     return file
                 }
                 reloadFileTrees(preserveSelection: false)

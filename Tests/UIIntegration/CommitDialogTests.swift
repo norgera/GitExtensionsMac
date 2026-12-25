@@ -703,6 +703,44 @@ extension UIIntegrationTests {
             #expect(files.map(\.path) == ["new.txt"] && files.allSatisfy { !$0.isTracked }, "a new file is not tracked")
         }
 
+        @Test("Commit dialog submodule files") private static func commitDialogSubmoduleFiles() async throws {
+            let fixture = try Fixture()
+            defer { fixture.remove() }
+            let (superproject, submodule) = try fixture.superprojectWithSubmodule()
+            _ = try fixture.git(["commit", "-q", "--allow-empty", "-m", "staged update"], in: submodule)
+            _ = try fixture.git(["add", "sub"], in: superproject)
+            _ = try fixture.git(["commit", "-q", "--allow-empty", "-m", "unstaged update"], in: submodule)
+            let module = GitRepositoryModule(repositoryURL: superproject)
+            _ = try await module.loadRepositoryState()
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            let controller = CommitWorkflowDialog.present(
+                source: module, initialMode: .normal, head: nil, draft: nil, owner: owner,
+                onRepositoryChanged: { _ in }, onClose: {})
+            let window = controller.window!
+            defer { window.close() }
+            func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+            func rows() -> [(table: NSOutlineView, row: Int, file: ChangedFile)] {
+                descendants(window.contentView!).compactMap { $0 as? NSOutlineView }.flatMap { table in
+                    (0..<table.numberOfRows).compactMap { row in (table.item(atRow: row) as? ChangedFileNode)?.file.map { (table, row, $0) } }
+                }
+            }
+            let deadline = ContinuousClock.now + .seconds(60)
+            while rows().count != 2 {
+                try #require(ContinuousClock.now < deadline, "the submodule is listed as unstaged and staged")
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(rows().map(\.file.path) == ["sub", "sub"] && rows().allSatisfy { $0.file.isSubmodule }, "both lists know the submodule")
+            for (table, row, _) in rows() {
+                table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                let menu = try #require(table.menu)
+                menu.delegate?.menuNeedsUpdate?(menu)
+                #expect(menuItem(withIdentifier: "file.openSubmodule", in: menu) != nil, "a submodule can be opened")
+                #expect(menuItem(withIdentifier: "file.blame", in: menu)?.isEnabled != true, "a submodule has no blame")
+            }
+        }
+
         @Test("Commit dialog superproject") private static func commitDialogSuperproject() async throws {
             let fixture = try Fixture()
             defer { fixture.remove() }
