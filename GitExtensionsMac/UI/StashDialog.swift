@@ -7,6 +7,12 @@ struct StashDialogResult: Sendable {
     let repositoryChanged: Bool
 }
 
+struct StashFileCommands {
+    var repositoryURL: URL?
+    var changes: RepositoryChangedNotifier?
+    var perform: @MainActor (FileStatusListCommand, NSWindow) -> Void
+}
+
 @MainActor
 enum StashDialog {
     static func present(
@@ -16,6 +22,7 @@ enum StashDialog {
         initialStash: String?,
         owner: NSWindow,
         openWithDifftool: (@MainActor (Commit, ChangedFile) -> Void)?,
+        fileCommands: StashFileCommands? = nil,
         handleMergeConflicts: @escaping @MainActor (NSWindow) async -> Bool
     ) async -> StashDialogResult {
         let controller = StashViewController(
@@ -24,6 +31,7 @@ enum StashDialog {
             manageStashes: manageStashes,
             initialStash: initialStash,
             openWithDifftool: openWithDifftool,
+            fileCommands: fileCommands,
             handleMergeConflicts: handleMergeConflicts
         )
         let panel = NSWindow(
@@ -86,9 +94,11 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
     private let initialStash: String?
     private let handleMergeConflicts: @MainActor (NSWindow) async -> Bool
     private let openWithDifftool: (@MainActor (Commit, ChangedFile) -> Void)?
+    private let fileCommands: StashFileCommands?
+    private var changesSubscription: RepositoryChangedSubscription?
 
     private let leadingController = NSViewController()
-    private let filesController = ChangedFilesViewController()
+    private let filesController = ChangedFilesViewController(mode: .diff)
     private let diffController = DiffContentViewController()
     private let selector = NSPopUpButton()
     private let messageView = NSTextView()
@@ -102,8 +112,10 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
     private let progress = NSProgressIndicator()
 
     private var displayFiles: [String: DisplayFileContext] = [:]
+    private var submodulePaths: Set<String>?
     private var mutationTask: Task<Void, Never>?
     private var selectionTask: Task<Void, Never>?
+    private var refreshTask: Task<Void, Never>?
     private var diffTask: Task<Void, Never>?
     private var keyMonitor: Any?
     private var didClose = false
@@ -121,6 +133,7 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         manageStashes: Bool,
         initialStash: String?,
         openWithDifftool: (@MainActor (Commit, ChangedFile) -> Void)?,
+        fileCommands: StashFileCommands?,
         handleMergeConflicts: @escaping @MainActor (NSWindow) async -> Bool
     ) {
         self.source = source
@@ -128,6 +141,7 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         selectsFirstStash = manageStashes
         self.initialStash = initialStash
         self.openWithDifftool = openWithDifftool
+        self.fileCommands = fileCommands
         self.handleMergeConflicts = handleMergeConflicts
         super.init(resizeBehavior: .fixedLeadingPane)
     }
@@ -190,15 +204,75 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
             self?.showDiff(for: file)
         }
 
-        filesController.onSelection = { [weak self] file in
-            self?.showDiff(for: file)
-            self?.updateButtonStates()
+        filesController.onSelectionChanged = { [weak self] items, _ in
+            guard let self else { return }
+            if let file = items.first?.file { showDiff(for: file) } else { clearDiff() }
+            updateButtonStates()
         }
+        configureFileCommands()
 
         let preferences = AppSettingsStore.shared.stashPreferences
         keepIndex.state = preferences.keepIndex ? .on : .off
         includeUntracked.state = preferences.includeUntracked ? .on : .off
         reloadSelector(initial: true)
+    }
+
+    private func configureFileCommands() {
+        filesController.supportsFindInCommitFilesGitGrep = false
+        filesController.canCherryPick = true
+        filesController.supportLinePatching = { [weak self] in self?.diffController.linePatchingSupported() ?? false }
+        filesController.onRefreshArtificial = { [weak self] in self?.refreshWorkingDirectoryIfSelected() }
+        guard let fileCommands else { return }
+        filesController.repositoryURL = fileCommands.repositoryURL
+        filesController.canFileHistory = true
+        filesController.blameOpensHistory = true
+        filesController.canOpenSubmodule = true
+        filesController.currentLineNumber = { [weak self] in self?.diffController.scriptLineNumber }
+        filesController.onCommand = { [weak self] in self?.performFileCommand($0) }
+        filesController.onDoubleClick = { [weak self] item in
+            let opensSubmodule = item.file.isSubmodule && AppSettingsStore.shared.preferences.openSubmoduleDiffInSeparateWindow
+            self?.performFileCommand(FileStatusListCommand(
+                identifier: opensSubmodule ? "file.openSubmodule" : "file.history", items: [item], folder: nil, tool: nil, focused: item, remembered: nil))
+        }
+        changesSubscription = fileCommands.changes?.subscribe { [weak self] _, _ in self?.reloadAfterFileCommand() }
+        if let files = source as? any RepositoryFileStatusDataSource {
+            Task { [weak self] in
+                let tools = AppSettingsStore.shared.fileViewerPreferences.availableDiffTools((try? await files.loadDiffTools()) ?? [])
+                self?.filesController.diffTools = tools
+            }
+        }
+    }
+
+    private func performFileCommand(_ command: FileStatusListCommand) {
+        guard !isBusy, let panel else { return }
+        guard ["file.stage", "file.unstage"].contains(command.identifier) else {
+            fileCommands?.perform(command, panel)
+            return
+        }
+        guard let source = source as? any RepositoryBrowserMutationDataSource else { return }
+        let stages = command.identifier == "file.stage"
+        let paths = command.items.filter { $0.file.staged == (stages ? .workTree : .index) }.map(\.file.path)
+        guard !paths.isEmpty else { return }
+        Task { @MainActor [weak self, weak panel] in
+            do {
+                _ = stages ? try await source.stage(paths: paths) : try await source.unstage(paths: paths)
+            } catch {
+                if let panel { await MutationDialogs.showError(error, title: stages ? "Stage failed" : "Unstage failed", window: panel) }
+            }
+            self?.reloadAfterFileCommand()
+        }
+    }
+
+    private func reloadAfterFileCommand() {
+        guard !didClose, !isMutating else { return }
+        repositoryChanged = true
+        refreshTask?.cancel()
+        refreshTask = Task { @MainActor [weak self] in
+            guard let self, let refreshed = try? await source.loadRepositoryState().stashContext, !Task.isCancelled else { return }
+            context = refreshed
+            submodulePaths = nil
+            reloadSelector()
+        }
     }
 
     override func viewDidAppear() {
@@ -388,14 +462,19 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         loadSelectedEntry()
     }
 
-    private func loadSelectedEntry() {
-        selectionTask?.cancel()
+    private func clearDiff() {
         diffTask?.cancel()
-        displayFiles.removeAll()
         diffController.apply(
             file: ChangedFile(id: "empty", path: "Select a changed file", oldPath: nil, changeType: .modified, additions: 0, deletions: 0),
             diff: nil
         )
+    }
+
+    private func loadSelectedEntry() {
+        selectionTask?.cancel()
+        diffTask?.cancel()
+        displayFiles.removeAll()
+        clearDiff()
 
         let requestedSelection = selection
         configureMessage(for: requestedSelection)
@@ -403,13 +482,11 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         selectionTask = Task { @MainActor [weak self] in
             guard let self else { return }
             do {
-                let sections = try await makeSections(for: requestedSelection)
+                let groups = try await makeGroups(for: requestedSelection)
                 guard !Task.isCancelled, selection == requestedSelection else { return }
                 filesController.apply(
-                    sections: sections,
-                    scope: requestedSelection == .workingDirectory ? .workingTree : .revision
-                )
-                setBusy(false, statusText: sections.isEmpty ? "No changes." : "", mutation: false)
+                    groups: groups, revisions: groups.map(\.second), preferredPaths: filesController.currentlySelectedFiles().map(\.path))
+                setBusy(false, statusText: groups.isEmpty ? "No changes." : "", mutation: false)
             } catch is CancellationError {
                 return
             } catch {
@@ -419,7 +496,10 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         }
     }
 
-    private func makeSections(for selection: Selection) async throws -> [ChangedFileSection] {
+    private func makeGroups(for selection: Selection) async throws -> [FileStatusGroup] {
+        if submodulePaths == nil {
+            submodulePaths = Set(try await source.loadRepositoryState().navigation.submodules.map(\.path))
+        }
         switch selection {
         case .workingDirectory:
             let artificial = RevisionCommitBuilder.artificialRevisions(headID: context.headID)
@@ -429,21 +509,11 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
             async let indexDetails = source.loadRevisionDetails(for: indexCommit)
             async let workspaceDetails = source.loadRevisionDetails(for: worktreeCommit)
             let (index, workspace) = try await (indexDetails, workspaceDetails)
-            let indexFiles = register(index.files, commit: indexCommit, prefix: "index")
-            let workspaceFiles = register(workspace.files, commit: worktreeCommit, prefix: "workspace")
+            let indexFiles = register(index.files, commit: indexCommit, prefix: "index", staged: .index)
+            let workspaceFiles = register(workspace.files, commit: worktreeCommit, prefix: "workspace", staged: .workTree)
             return [
-                ChangedFileSection(
-                    id: "workspace",
-                    title: "Working directory",
-                    imageName: "Diff",
-                    files: workspaceFiles
-                ),
-                ChangedFileSection(
-                    id: "index",
-                    title: "Commit index",
-                    imageName: "CommitSummary",
-                    files: indexFiles
-                )
+                FileStatusGroup(first: .index, second: .workingDirectory, summary: "Working directory", files: workspaceFiles),
+                FileStatusGroup(first: context.headID.map(RevisionID.object), second: .index, summary: "Commit index", files: indexFiles)
             ]
 
         case .stash(let commitID):
@@ -453,18 +523,18 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
             let commit = RevisionCommitBuilder.stashRevision(stash)
             let details = try await source.loadRevisionDetails(for: commit)
             let files = register(details.files, commit: commit, prefix: stash.selector)
-            return [ChangedFileSection(
-                id: stash.selector,
-                title: FileStatusDiffCalculator.diffWithParent + (stash.parentID?.shortString ?? ""),
-                imageName: "Diff",
-                files: files
-            )]
+            return [FileStatusGroup(
+                first: stash.parentID.map(RevisionID.object), second: .object(stash.commitID),
+                summary: FileStatusDiffCalculator.diffWithParent + (stash.parentID?.shortString ?? ""), files: files)]
         }
     }
 
-    private func register(_ files: [ChangedFile], commit: Commit, prefix: String) -> [ChangedFile] {
+    private func register(_ files: [ChangedFile], commit: Commit, prefix: String, staged: FileStagedStatus = .none) -> [ChangedFile] {
         files.map { file in
+            var file = file
+            file.isSubmodule = submodulePaths?.contains(file.path) == true
             var display = file
+            display.staged = staged
             display.id = "\(prefix)\u{0}\(file.id)"
             displayFiles[display.id] = DisplayFileContext(commit: commit, sourceFile: file)
             return display
@@ -719,6 +789,8 @@ private final class StashViewController: RetainingSplitViewController, NSWindowD
         mutationTask?.cancel()
         selectionTask?.cancel()
         diffTask?.cancel()
+        refreshTask?.cancel()
+        changesSubscription?.cancel()
         if let keyMonitor {
             NSEvent.removeMonitor(keyMonitor)
             self.keyMonitor = nil

@@ -399,16 +399,23 @@ final class ApplicationHostViewController: NSViewController {
     private func presentCloneShell() {
         guard let window = view.window else { return }
         let creator = repositoryCreator()
-        let context = (activeController as? RepositoryBrowserViewController)?.networkContext
-        let trackingRemote = context?.branches.first(where: { $0.isCurrent })?.remoteName
-        let suggestedRemote = context?.remotes.first(where: { $0.name == trackingRemote })
-            ?? context?.remotes.first(where: { $0.name.caseInsensitiveCompare("origin") == .orderedSame })
-            ?? context?.remotes.first
+        let repository = (activeController as? RepositoryBrowserViewController)?.networkContext
+            .map { URL(fileURLWithPath: $0.repository.path, isDirectory: true) }
+        let git = GitProcess(executableURL: URL(fileURLWithPath: store.preferences.gitExecutablePath))
+        Task { @MainActor [weak self, weak window] in
+            var remote: String?
+            if let repository { remote = await CloneStartingValues.currentRemoteURL(git: git, in: repository) }
+            guard let self, let window else { return }
+            presentClone(source: creator, owner: window, currentRemote: remote, currentRepository: repository)
+        }
+    }
+
+    private func presentClone(source creator: GitRepositoryCreator, owner window: NSWindow, currentRemote: String?, currentRepository: URL?) {
         GitUICommands.startCloneRepository(
             source: creator,
             owner: window,
-            currentRemote: suggestedRemote?.fetchURL,
-            currentRepository: context.map { URL(fileURLWithPath: $0.repository.path, isDirectory: true) }
+            currentRemote: currentRemote,
+            currentRepository: currentRepository
         ) { [weak self, weak window] result in
             guard let self else { return }
             store.recordRecentRepository(result.repositoryURL)

@@ -266,8 +266,12 @@ package enum FileStatusCommands {
     }
 
     package static func grepFile(_ arguments: [String], revision: RevisionID, path: String, options: GitGrepOptions,
-                                 viewer: FileDiffOptions = FileDiffOptions()) throws -> GitCommand {
-        var command = ["grep", "--line-number", "--show-function", "--no-color", "-h",
+                                 viewer: FileDiffOptions = FileDiffOptions(), configuredColors: Set<String> = []) throws -> GitCommand {
+        var command = viewer.useGitColoring ? ["-c", "color.grep.linenumber=", "-c", "color.grep.separator=", "-c", "color.grep.function="] : []
+        if viewer.useGitColoring, viewer.reverseGitColoring, !configuredColors.contains("color.grep.matchselected") {
+            command += ["-c", "color.grep.matchselected=red bold reverse"]
+        }
+        command += ["grep", "--line-number", "--show-function", viewer.useGitColoring ? "--color=always" : "--no-color", "-h",
                        "--context=\(viewer.showsEntireFile ? 100_000 : viewer.contextLines)"]
         if viewer.treatsAllFilesAsText { command.append("--text") }
         command += try userArguments(options)
@@ -426,7 +430,7 @@ package enum FileStatusCommands {
         }
     }
 
-    package static func parseGrepFile(_ output: String) -> [DiffLine] {
+    package static func parseGrepFile(_ output: String, reverse: Bool = true) -> [DiffLine] {
         var lines: [DiffLine] = []
         var pendingSeparator = false
         var skipNextSeparator = false
@@ -443,14 +447,14 @@ package enum FileStatusCommands {
                 continue
             }
             let kind = line[digits.endIndex]
-            let text = String(line[line.index(after: digits.endIndex)...])
+            let parsed = AnsiEscapeParser.parse(String(line[line.index(after: digits.endIndex)...]), themeColors: reverse)
             skipNextSeparator = kind == "="
             if pendingSeparator && !skipNextSeparator {
                 lines.append(DiffLine(id: String(lines.count), oldLineNumber: nil, newLineNumber: nil, kind: .hunk, text: "--"))
             }
             pendingSeparator = false
             let lineKind: DiffLine.Kind = kind == "=" ? .hunk : kind == ":" ? .addition : .context
-            lines.append(DiffLine(id: String(lines.count), oldLineNumber: nil, newLineNumber: number, kind: lineKind, text: text))
+            lines.append(DiffLine(id: String(lines.count), oldLineNumber: nil, newLineNumber: number, kind: lineKind, text: parsed.text, styles: parsed.styles))
         }
         return lines
     }

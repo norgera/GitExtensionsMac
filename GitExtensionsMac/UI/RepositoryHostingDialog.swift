@@ -57,7 +57,12 @@ final class GitHubAccountSettingsController: NSViewController {
     private let status = NSTextField(wrappingLabelWithString: "")
     private let generated: NSViewController?
     private let embeddedCredentials: Bool
-    init(host: GitExtensionPluginHost?, settings: [GitExtensionPluginSetting], embeddedCredentials: Bool = false) {
+    private let loadToken: () -> String
+    private let saveToken: (String?) throws -> Void
+    init(host: GitExtensionPluginHost?, settings: [GitExtensionPluginSetting], embeddedCredentials: Bool = false,
+         loadToken: @escaping () -> String = { RepositoryHostCredentials.gitHubToken },
+         saveToken: @escaping (String?) throws -> Void = { try RepositoryHostCredentials.save($0, for: RepositoryHostCredentials.gitHubAccount) }) {
+        self.loadToken = loadToken; self.saveToken = saveToken
         self.embeddedCredentials = embeddedCredentials
         generated = embeddedCredentials ? nil : host.map { PluginSettingsViewController(settings: settings, host: $0) }
         super.init(nibName: nil, bundle: nil)
@@ -67,7 +72,7 @@ final class GitHubAccountSettingsController: NSViewController {
         view = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 520))
         let stack = NSStackView(); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 10
         stack.addArrangedSubview(NSTextField(labelWithString: "Personal Access Token"))
-        showStoredState(!RepositoryHostCredentials.gitHubToken.isEmpty)
+        showStoredState(!loadToken().isEmpty)
         stack.addArrangedSubview(token)
         let actions = NSStackView()
         for (title, action) in [("Save token", #selector(save)), ("Remove token", #selector(remove))] {
@@ -101,13 +106,16 @@ final class GitHubAccountSettingsController: NSViewController {
     }
     @objc private func save() {
         guard !token.stringValue.isEmpty else { status.stringValue = "Enter a token to replace the existing credential."; return }
-        do { try RepositoryHostCredentials.save(token.stringValue, for: RepositoryHostCredentials.gitHubAccount); token.stringValue = ""; showStoredState(true); status.stringValue = "Token saved in Keychain." }
+        do { try saveToken(token.stringValue); token.stringValue = ""; showStoredState(true); status.stringValue = "Token saved in Keychain." }
         catch { NSAlert(error: error).runModal() }
     }
     @objc private func remove() {
         let alert = NSAlert(); alert.messageText = "Remove the GitHub credential?"; alert.addButton(withTitle: "Cancel"); alert.addButton(withTitle: "Remove")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
-        do { try RepositoryHostCredentials.save(nil, for: RepositoryHostCredentials.gitHubAccount); showStoredState(false); status.stringValue = "Token removed." }
+        removeStoredToken()
+    }
+    func removeStoredToken() {
+        do { try saveToken(nil); showStoredState(false); status.stringValue = "Token removed." }
         catch { NSAlert(error: error).runModal() }
     }
     @objc private func closeWindow() { view.window?.close() }
@@ -239,6 +247,8 @@ struct GitHubHostingContext {
     var unlockNotifier: () -> Void = {}
     var changed: () -> Void = {}
     var repositoryURL: URL?
+    var isBareRepository = false
+    var fileCommand: ((FileStatusListCommand, NSWindow?) -> Void)?
 }
 
 private actor ProcessDialogResult<Value: Sendable> {
@@ -585,6 +595,16 @@ final class PullRequestsWindowController: NSWindowController, NSWindowDelegate, 
         files.supportsFindInCommitFilesGitGrep = false
         files.canAutoRefresh = false
         files.repositoryURL = context.repositoryURL
+        files.isBareRepository = context.isBareRepository
+        files.canShowInFileTree = false; files.canFilterInGrid = false
+        if let perform = context.fileCommand {
+            files.canFileHistory = true
+            files.blameOpensHistory = true
+            files.onCommand = { [weak self] in perform($0, self?.window) }
+            files.onDoubleClick = { [weak self] item in
+                perform(FileStatusListCommand(identifier: "file.history", items: [item], folder: nil, tool: nil, focused: item, remembered: nil), self?.window)
+            }
+        }
         files.onSelectionChanged = { [weak self] items, _ in self?.showSelectedFile(items.first) }
         diff.onScrollBoundary = { [weak self] forward in
             guard let self, files.selectAdjacentVisibleFile(forward: forward), !forward else { return }

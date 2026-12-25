@@ -624,14 +624,14 @@ extension UIIntegrationTests {
         }
 
         @MainActor
-        private static func pullRequestContext(_ router: Router, source: FakeHostingSource, remotes: [HostedRemote], changed: @escaping () -> Void)
+        private static func pullRequestContext(_ router: Router, source: FakeHostingSource, remotes: [HostedRemote], fileCommand: ((FileStatusListCommand, NSWindow?) -> Void)? = nil, changed: @escaping () -> Void)
             -> GitHubHostingContext
         {
             GitHubHostingContext(
                 remotes: remotes, currentRemote: "upstream", protocolRemoteURL: "https://github.com/contributor/repo.git",
                 source: source, saveRemote: { try await source.saveRemote($0) },
                 client: { RepositoryHostClient(identity: $0, token: "fixture", transport: { try await router.send($0) }) },
-                changed: changed)
+                changed: changed, fileCommand: fileCommand)
         }
 
         @MainActor
@@ -654,7 +654,9 @@ extension UIIntegrationTests {
             await router.on("PATCH", "/repos/owner/repo/pulls/7", pullRequestJSON())
             let source = FakeHostingSource()
             var changes = 0
-            let controller = PullRequestsWindowController(context: pullRequestContext(router, source: source, remotes: [origin, upstream]) { changes += 1 })
+            var fileCommands: [(FileStatusListCommand, NSWindow?)] = []
+            let controller = PullRequestsWindowController(
+                context: pullRequestContext(router, source: source, remotes: [origin, upstream], fileCommand: { fileCommands.append(($0, $1)) }) { changes += 1 })
             controller.showWindow(nil)
             let window = controller.window!
             let tables = descendants(window.contentView!).compactMap { $0 as? NSTableView }
@@ -673,6 +675,15 @@ extension UIIntegrationTests {
             try await wait { fileTitles().contains("file.txt") && files.selectedRow >= 0 && discussion.string.contains("Looks good") }
             #expect(discussion.string.contains("contributor") && discussion.string.contains("Description"))
             #expect(messages.isEmpty, "no errors: \(messages)")
+            let fileMenu = try #require(files.menu)
+            fileMenu.delegate?.menuNeedsUpdate?(fileMenu)
+            let history = try #require(fileMenu.items.first { $0.identifier?.rawValue == "file.history" })
+            let historyAction = try #require(history.action)
+            #expect(fileMenu.items.first { $0.identifier?.rawValue == "file.blame" }?.isEnabled == true, "Blame opens the file history")
+            #expect(history.isEnabled && NSApp.sendAction(historyAction, to: history.target, from: history))
+            #expect(
+                fileCommands.count == 1 && fileCommands[0].0.identifier == "file.history" && fileCommands[0].0.items.map(\.file.path) == ["file.txt"]
+                    && fileCommands[0].1 === window, "file commands reach the repository")
 
             click(button("Close pull request", in: window))
             try await wait { await router.matching("PATCH", "/repos/owner/repo/pulls/7").count == 1 }
@@ -891,6 +902,20 @@ extension UIIntegrationTests {
             try await wait { results.numberOfRows >= 100 }
             #expect(shown(results) == expected)
             #expect(await router.matching("GET", "/search/repositories").count == 1, "upstream's search returns one page of 100")
+        }
+
+        @MainActor
+        @Test("The token field tells whether a token is stored") private static func testTokenHint() throws {
+            var stored = ""
+            let controller = GitHubAccountSettingsController(host: nil, settings: [], loadToken: { stored }, saveToken: { stored = $0 ?? "" })
+            let field = try #require(descendants(controller.view).compactMap { $0 as? NSSecureTextField }.first)
+            let window = NSWindow(contentViewController: controller)
+            #expect(field.placeholderString == "Not set")
+            field.stringValue = "fixture"
+            click(button("Save token", in: window))
+            #expect(stored == "fixture" && field.stringValue.isEmpty && field.placeholderString == "Stored in Keychain — enter a replacement")
+            controller.removeStoredToken()
+            #expect(stored.isEmpty && field.placeholderString == "Not set")
         }
 
         @MainActor private static func frame(_ view: NSView, in window: NSWindow) -> NSRect {

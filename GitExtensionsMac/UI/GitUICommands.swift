@@ -108,10 +108,15 @@ final class GitUICommands {
             controller.showWindow(nil); controller.window?.makeKeyAndOrderFront(nil)
         case .about: await AboutWindowController.show()
         case .clone:
-            startCloneRepository(source: GitRepositoryCreator(git: GitProcess(executableURL: executable)), owner: owner,
+            let git = GitProcess(executableURL: executable)
+            let repository = CommandLineRepository.discover(
+                candidate: request.arguments.first.map(request.path), currentDirectory: request.currentDirectory)
+            var remote: String?
+            if let repository { remote = await CloneStartingValues.currentRemoteURL(git: git, in: repository) }
+            startCloneRepository(source: GitRepositoryCreator(git: git), owner: owner,
                                  requested: request.arguments.first,
-                                 currentRepository: CommandLineRepository.discover(
-                                    candidate: request.arguments.first.map(request.path), currentDirectory: request.currentDirectory),
+                                 currentRemote: remote,
+                                 currentRepository: repository,
                                  workingDirectory: request.currentDirectory) { result in
                 AppSettingsStore.shared.recordRecentRepository(result.repositoryURL)
                 openRepository(result.repositoryURL)
@@ -433,7 +438,9 @@ final class GitUICommands {
             lockNotifier: { [weak self] in self?.repositoryChangedNotifier.lock() },
             unlockNotifier: { [weak self] in self?.repositoryChangedNotifier.unlock(requestNotify: false) },
             changed: { [weak self] in self?.notifyRepositoryChanged(preferredCommitID: self?.browser?.selectedCommitID) },
-            repositoryURL: browser?.repositoryIdentity.map { URL(fileURLWithPath: $0.currentRepository.path, isDirectory: true) })
+            repositoryURL: browser?.repositoryIdentity.map { URL(fileURLWithPath: $0.currentRepository.path, isDirectory: true) },
+            isBareRepository: browser?.repositoryIdentity?.currentRepository.isBare ?? false,
+            fileCommand: { [weak self] in self?.performFileStatusCommand($0, owner: $1) })
     }
 
     private func withRepositoryHost(_ action: @escaping @MainActor (GitHubHostingContext) -> Void, noHost: String) {
@@ -1823,16 +1830,17 @@ final class GitUICommands {
         let items = command.items
         let externalCommand = AppSettingsStore.shared.preferences.externalDiffToolPath
         switch command.identifier {
-        case "file.history":
+        case "file.history", "file.blame":
+            let showBlame = command.identifier == "file.blame"
             if let path = command.folder ?? items.first?.file.path {
                 let id = items.first?.second
                 if let object = id?.objectID, !browser.revisions.contains(where: { $0.id == id }),
                    let revisions = repositoryModule as? any RepositoryBlameDataSource {
                     Task { @MainActor [weak self] in
-                        do { self?.startFileHistory(file: path, revision: try await revisions.loadBlameRevision(object), owner: owner) }
+                        do { self?.startFileHistory(file: path, revision: try await revisions.loadBlameRevision(object), showBlame: showBlame, owner: owner) }
                         catch { await MutationDialogs.showError(error, title: "File History", window: owner) }
                     }
-                } else { startFileHistory(file: path, revision: browser.revisions.first { $0.id == id }, owner: owner) }
+                } else { startFileHistory(file: path, revision: browser.revisions.first { $0.id == id }, showBlame: showBlame, owner: owner) }
             }
         case "file.reset", "file.reset.first": resetFileStatusItems(items, toFirst: true, root: root, source: source, owner: owner)
         case "file.reset.second": resetFileStatusItems(items, toFirst: false, root: root, source: source, owner: owner)
@@ -3282,7 +3290,12 @@ final class GitUICommands {
                 initialStash: initialStash,
                 openWithDifftool: { [weak self] commit, file in
                     self?.startDifftool(commit: commit, file: file)
-                }, scriptHooks: scriptHooks
+                },
+                fileCommands: StashFileCommands(
+                    repositoryURL: browser.repositoryIdentity.map { URL(fileURLWithPath: $0.currentRepository.path, isDirectory: true) },
+                    changes: repositoryChangedNotifier,
+                    perform: { [weak self] in self?.performFileStatusCommand($0, owner: $1) }),
+                scriptHooks: scriptHooks
             )
             if result.repositoryChanged {
                 self.notifyRepositoryChanged(

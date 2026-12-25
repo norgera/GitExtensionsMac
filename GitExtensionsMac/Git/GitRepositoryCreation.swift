@@ -299,6 +299,26 @@ package struct CloneStartingValues: Equatable, Sendable {
         }
         return value
     }
+
+    package static func currentRemoteURL(git: any GitCommandRunning, in directory: URL) async -> String? {
+        func read(_ arguments: [String]) async -> String? {
+            let command = GitCommand(arguments: arguments, accessesRemote: false, changesRepositoryState: false)
+            guard let result = try? await git.run(command, in: directory), result.succeeded else { return nil }
+            let value = result.standardOutputString.trimmingCharacters(in: .newlines)
+            return value.isEmpty ? nil : value
+        }
+        var remote: String?
+        if let branch = await read(["symbolic-ref", "--short", "--quiet", "HEAD"]) {
+            remote = await read(["config", "--get", "branch.\(branch).remote"])
+        }
+        if remote == nil {
+            let remotes = await read(["remote"])?.components(separatedBy: .newlines) ?? []
+            remote = remotes.first { $0.caseInsensitiveCompare("origin") == .orderedSame } ?? remotes.first
+        }
+        guard let remote else { return nil }
+        if let pushURL = await read(["config", "--get", "remote.\(remote).pushurl"]) { return pushURL }
+        return await read(["config", "--get", "remote.\(remote).url"])
+    }
 }
 
 package enum CloneSourcePath {

@@ -74,8 +74,6 @@ struct FileStatusListCommand {
 
 enum FileStatusListMode {
 
-    case plain
-
     case diff
 
     case fileTree
@@ -251,7 +249,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         """
 
 
-    var onSelection: ((ChangedFile) -> Void)?
     var isBareRepository = false
 
     let mode: FileStatusListMode
@@ -276,6 +273,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     var canFilterInGrid = false
     var canBlame = false
     var canFileHistory = false
+    var blameOpensHistory = false
     var hasFileTreeBlameHandoff = false
     var isBlameShown = false
     var canOpenSubmodule = false
@@ -286,7 +284,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         }
     }
     var canAutoRefresh = true { didSet { updateToolbar() } }
-    var canUseFindInCommitFilesGitGrep: Bool { supportsFindInCommitFilesGitGrep && mode != .plain }
+    var canUseFindInCommitFilesGitGrep: Bool { supportsFindInCommitFilesGitGrep }
 
     var showsUntrackedFiles = true
     private(set) var showsSkipWorktreeFiles = false
@@ -345,12 +343,8 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     var isLoading = false
     private var pendingFindFile = false
 
-    private var plainFiles: [ChangedFile] = []
-    private var plainSections: [ChangedFileSection]?
-    private var plainTitle = "Diff with parent"
-    private var selectionScope: ChangedFileSelectionScope = .revision
 
-    init(mode: FileStatusListMode = .plain) {
+    init(mode: FileStatusListMode) {
         self.mode = mode
         super.init(nibName: nil, bundle: nil)
     }
@@ -387,7 +381,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         outlineView.intercellSpacing = .zero
         outlineView.delegate = self
         outlineView.dataSource = self
-        outlineView.allowsEmptySelection = mode != .plain
+        outlineView.allowsEmptySelection = true
         outlineView.allowsMultipleSelection = true
         outlineView.selectionHighlightStyle = .regular
         outlineView.backgroundColor = .controlBackgroundColor
@@ -896,26 +890,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         return button
     }
 
-    func apply(files: [ChangedFile], scope: ChangedFileSelectionScope, comparisonTitle: String) {
-        let selectedIDs = selectedFileIDs()
-        selectionScope = scope
-        plainFiles = files
-        plainSections = nil
-        plainTitle = comparisonTitle
-        revisions = []
-        reloadNodes(preferredIDs: selectedIDs, causedByFilter: true)
-    }
-
-    func apply(sections: [ChangedFileSection], scope: ChangedFileSelectionScope) {
-        let selectedIDs = selectedFileIDs()
-        selectionScope = scope
-        plainFiles = sections.flatMap(\.files)
-        plainSections = sections
-        plainTitle = "Changes"
-        revisions = []
-        reloadNodes(preferredIDs: selectedIDs, causedByFilter: true)
-    }
-
     func apply(groups: [FileStatusGroup], revisions: [RevisionID], preferredPaths: [String] = []) {
         submoduleStatuses.removeAll()
         self.groups = groups
@@ -947,7 +921,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     }
 
     func currentlySelectedFiles() -> [ChangedFile] {
-        mode == .plain ? selectedNodeFiles() : selectedItems().map(\.file)
+        selectedItems().map(\.file)
     }
 
     var allItems: [FileStatusListItem] { groups.flatMap { group in group.files.map { FileStatusListItem(group: group, file: $0) } } }
@@ -1015,18 +989,10 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
 
     private func reloadNodes(preferredIDs: Set<String>, causedByFilter: Bool, preferredPaths: [String] = []) {
         guard isViewLoaded else { _ = view; return reloadNodes(preferredIDs: preferredIDs, causedByFilter: causedByFilter, preferredPaths: preferredPaths) }
-        let expandedStates: [ChangedFileNode: Bool]
-        let showNoFiles: Bool
-        if mode == .plain {
-            rootNodes = makePlainNodes()
-            expandedStates = Dictionary(uniqueKeysWithValues: rootNodes.map { ($0, true) })
-            showNoFiles = false
-        } else {
-            let result = makeGroupNodes()
-            rootNodes = result.nodes
-            expandedStates = result.states
-            showNoFiles = !result.filesPresent && groups.count <= 1 && mode != .fileTree
-        }
+        let result = makeGroupNodes()
+        rootNodes = result.nodes
+        let expandedStates = result.states
+        let showNoFiles = !result.filesPresent && groups.count <= 1 && mode != .fileTree
         noFilesLabel.isHidden = !showNoFiles
         scrollView.isHidden = showNoFiles
         filterBox.isHidden = showNoFiles && grepText.isEmpty
@@ -1056,7 +1022,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
             return
         }
         for path in preferredPaths where selectFileOrFolder(path, firstGroupOnly: true) { return }
-        if mode == .plain || !causedByFilter || outlineView.selectedRowIndexes.isEmpty {
+        if !causedByFilter || outlineView.selectedRowIndexes.isEmpty {
             selectFirstVisibleItem()
         }
     }
@@ -1090,24 +1056,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         }
         outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         notifySelection()
-    }
-
-    private func makePlainNodes() -> [ChangedFileNode] {
-        if let plainSections {
-            return plainSections.compactMap { section in
-                let sectionFiles = section.files.filter(isFilterMatch)
-                guard !sectionFiles.isEmpty || plainSections.count > 1 else { return nil }
-                let children = ChangedFileListTreeBuilder.build(files: sectionFiles, grouping: grouping, isTreeMode: isTreeMode,
-                                                                usesDenseTree: usesDenseTree, showsGroupNodesInFlatList: showsGroupNodesInFlatList)
-                return ChangedFileNode(id: "section:\(section.id)", title: "(\(sectionFiles.count)) \(section.title)",
-                                       imageName: section.imageName, children: children)
-            }
-        }
-        let files = plainFiles.filter(isFilterMatch)
-        let leaves = ChangedFileListTreeBuilder.build(files: files, grouping: grouping, isTreeMode: isTreeMode,
-                                                      usesDenseTree: usesDenseTree, showsGroupNodesInFlatList: showsGroupNodesInFlatList)
-        guard isTreeMode, !leaves.isEmpty else { return leaves }
-        return [ChangedFileNode(id: "diff-root", title: "(\(files.count)) \(plainTitle)", imageName: "Diff", children: leaves)]
     }
 
     private func makeGroupNodes() -> (nodes: [ChangedFileNode], states: [ChangedFileNode: Bool], filesPresent: Bool) {
@@ -1325,10 +1273,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     }
 
     private func notifySelection() {
-        if mode == .plain {
-            if let first = selectedNodeFiles().first { onSelection?(first) }
-            return
-        }
         onSelectionChanged?(selectedItems(), selectedFolder)
     }
 
@@ -1336,7 +1280,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         let row = outlineView.clickedRow
         guard row >= 0, let node = outlineView.item(atRow: row) as? ChangedFileNode else { return }
         if let file = node.file {
-            if mode == .plain { return }
             if let item = itemsByNodeFileID[file.id], item.file.isTracked { onDoubleClick?(item) }
         } else if outlineView.isItemExpanded(node) {
             outlineView.collapseItem(node)
@@ -1386,11 +1329,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     }
 
     func menuContext() -> ChangedFileContextMenuContext {
-        if mode == .plain {
-            var context = ChangedFileContextMenuContext(selectedFiles: selectedNodeFiles())
-            context.isBareRepository = isBareRepository
-            return context
-        }
         let items = selectedItems()
         var context = ChangedFileContextMenuContext(selectedFiles: items.map(\.file), firstRevisions: items.map(\.first), secondRevisions: items.map(\.second))
         context.selectedFolder = selectedFolder
@@ -1400,9 +1338,9 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         context.supportLinePatching = items.count == 1 && supportLinePatching()
         context.canShowInFileTree = canShowInFileTree
         context.canFilterInGrid = canFilterInGrid
-        context.canBlame = canBlame
+        context.canBlame = canBlame || blameOpensHistory
         context.canFileHistory = canFileHistory
-        context.blameInFileTree = !AppSettingsStore.shared.blamePreferences.useDiffViewerForBlame
+        context.blameInFileTree = !blameOpensHistory && !AppSettingsStore.shared.blamePreferences.useDiffViewerForBlame
         context.isBlameShown = isBlameShown
         context.canCherryPick = canCherryPick
         context.canUseGrep = canUseFindInCommitFilesGitGrep
@@ -1421,7 +1359,7 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     private func populateFileMenu(_ menu: NSMenu) {
         let items = selectedItems()
 
-        if mode != .plain, items.count == 1, items[0].file.isStatusOnly, !items[0].file.isRangeDiff {
+        if items.count == 1, items[0].file.isStatusOnly, !items[0].file.isRangeDiff {
             menu.removeAllItems()
             return
         }
@@ -1432,16 +1370,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
             for item in menu.items {
                 if let submenu = item.submenu { bind(submenu); continue }
                 guard let id = item.identifier?.rawValue, item.isEnabled else { continue }
-                if mode == .plain {
-
-                    if id.hasPrefix("file.copyPaths") || id == "file.find" || id.hasPrefix("tree.") {
-                        item.target = self
-                        item.action = #selector(performMenuItem(_:))
-                    } else {
-                        item.isEnabled = false
-                    }
-                    continue
-                }
                 guard onCommand != nil || Self.isHandledLocally(id) else { item.isEnabled = false; continue }
                 item.target = self
                 item.action = #selector(performMenuItem(_:))
@@ -1449,16 +1377,14 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
         }
         bind(menu)
         FileStatusContextMenu.applyImages(to: menu)
-        if mode != .plain {
-            menuItem(withIdentifier: "file.showFindCommit", in: menu)?.state = grepBox.isHidden ? .off : .on
-            menuItem(withIdentifier: "file.blame", in: menu)?.state = isBlameShown ? .on : .off
-            if let history = menuItem(withIdentifier: "file.history", in: menu), hasFileTreeBlameHandoff,
-               !(items.first?.file.isSubmodule == true && AppSettingsStore.shared.preferences.openSubmoduleDiffInSeparateWindow) {
-                history.attributedTitle = NSAttributedString(string: history.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
-            }
-            FileStatusContextMenu.applyPresentation(to: menu, items: items, grouping: grouping, isTreeMode: isTreeMode)
+        menuItem(withIdentifier: "file.showFindCommit", in: menu)?.state = grepBox.isHidden ? .off : .on
+        menuItem(withIdentifier: "file.blame", in: menu)?.state = isBlameShown ? .on : .off
+        if let history = menuItem(withIdentifier: "file.history", in: menu), hasFileTreeBlameHandoff,
+           !(items.first?.file.isSubmodule == true && AppSettingsStore.shared.preferences.openSubmoduleDiffInSeparateWindow) {
+            history.attributedTitle = NSAttributedString(string: history.title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
         }
-        if onScript != nil, mode != .plain {
+        FileStatusContextMenu.applyPresentation(to: menu, items: items, grouping: grouping, isTreeMode: isTreeMode)
+        if onScript != nil {
             let scriptItems = Self.userScriptItems(((try? ApplicationScriptsStore.shared.load()) ?? []).filter(\.enabled), target: self, action: #selector(runFileScript(_:)))
             if !scriptItems.isEmpty {
                 if let index = menu.items.firstIndex(where: { $0.identifier?.rawValue == "tree.collapseRootFolders" || $0.identifier?.rawValue == "sort.menu" }) {
@@ -1550,7 +1476,6 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     }
 
     private func performShortcut(_ command: String) -> Bool {
-        guard mode != .plain else { return false }
         switch command {
         case "file.selectFirstGroup":
             selectItems(firstGroupItems)
@@ -1592,16 +1517,14 @@ final class ChangedFilesViewController: NSViewController, NSOutlineViewDelegate,
     private func findFile() {
         guard !isLoading else { pendingFindFile = true; return }
         guard let window = view.window else { return }
-        let candidates: [ChangedFile] = mode == .plain ? plainFiles : groups.flatMap(\.files)
+        let candidates = groups.flatMap(\.files)
         let workingDirectory = repositoryURL?.path ?? ""
         FileSearchWindow.present(owner: window, candidates: { pattern in
             let predicate = FileSearchWindow.predicate(pattern, workingDirectory: workingDirectory)
             return candidates.filter { predicate($0.path) || predicate($0.oldPath) }
         }) { [weak self] file in
             guard let self else { return }
-            if mode == .plain {
-                selectRows { $0.path == file.path }
-            } else if let item = allItems.first(where: { $0.file.id == file.id }) {
+            if let item = allItems.first(where: { $0.file.id == file.id }) {
                 selectItems([item])
             }
             outlineView.scrollRowToVisible(outlineView.selectedRow)

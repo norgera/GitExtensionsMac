@@ -11,6 +11,7 @@ enum WorkflowManagementDialogs {
         manageStashes: Bool = true,
         initialStash: String? = nil,
         openWithDifftool: (@MainActor (Commit, ChangedFile) -> Void)? = nil,
+        fileCommands: StashFileCommands? = nil,
         scriptHooks: ApplicationScriptHooks? = nil
     ) async -> StashDialogResult {
         await StashDialog.present(
@@ -20,6 +21,7 @@ enum WorkflowManagementDialogs {
             initialStash: initialStash,
             owner: window,
             openWithDifftool: openWithDifftool,
+            fileCommands: fileCommands,
             handleMergeConflicts: { stashWindow in
                 await handleMergeConflicts(source: source, window: stashWindow, offerCommit: false, scriptHooks: scriptHooks)
             }

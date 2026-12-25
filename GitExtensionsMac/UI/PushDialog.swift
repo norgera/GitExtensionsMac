@@ -143,6 +143,8 @@ private final class PushDialogViewController: NSViewController,
     private let branchTable = NSTableView()
     private var branchRows: [PushBranchRow] = []
     private var branchRowsRemote: String?
+    private var appliedLocalBranch: String?
+    private var appliedRemote: String?
     private let pullButton = NSButton(title: "Pull", target: nil, action: nil)
     private let pushButton = LeadingImageButton(title: "Push", target: nil, action: nil)
     private let statusLabel = NSTextField(labelWithString: "Loading repository state…")
@@ -441,6 +443,7 @@ private final class PushDialogViewController: NSViewController,
         urlChoice.target = self; urlChoice.action = #selector(destinationModeChanged(_:))
         manageRemotesButton.target = self; manageRemotesButton.action = #selector(manageRemotes)
         browseButton.target = self; browseButton.action = #selector(browseForDestination)
+        remoteCombo.setAccessibilityIdentifier("Push.Remote")
         localBranchCombo.setAccessibilityIdentifier("Push.LocalBranch")
         remoteBranchCombo.setAccessibilityIdentifier("Push.RemoteBranch")
         destinationCombo.setAccessibilityIdentifier("Push.URL")
@@ -567,6 +570,8 @@ private final class PushDialogViewController: NSViewController,
     private func updateRemoteBranchForLocalSelection() {
         guard let state = pushState else { return }
         let local = selectedLocalBranch()
+        appliedLocalBranch = local
+        appliedRemote = remoteCombo.stringValue
         remoteBranchCombo.removeAllItems()
         if !local.isEmpty, local != Self.allRefs, local != Self.head { remoteBranchCombo.addItem(withObjectValue: local) }
         let remoteName = remoteCombo.stringValue
@@ -755,8 +760,8 @@ private final class PushDialogViewController: NSViewController,
             return
         }
         guard let combo = notification.object as? NSComboBox else { return }
-        if combo === remoteCombo { updateRemoteSelection(resetBranch: true) }
-        else if combo === localBranchCombo { updateRemoteBranchForLocalSelection() }
+        if combo === remoteCombo, remoteCombo.stringValue != appliedRemote { updateRemoteSelection(resetBranch: true) }
+        else if combo === localBranchCombo { localBranchChanged() }
     }
 
     @objc private func destinationModeChanged(_ sender: NSButton) {
@@ -765,7 +770,9 @@ private final class PushDialogViewController: NSViewController,
         updateSourceControls()
     }
 
-    @objc private func localBranchChanged() { updateRemoteBranchForLocalSelection() }
+    @objc private func localBranchChanged() {
+        if selectedLocalBranch() != appliedLocalBranch { updateRemoteBranchForLocalSelection() }
+    }
 
     @objc private func showAdvancedOptions() {
         setAdvancedOptionsVisible(true, resize: true)

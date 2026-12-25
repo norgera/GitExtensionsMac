@@ -555,7 +555,7 @@ extension UIIntegrationTests {
             try #require(
                 abs(orphan.convert(orphan.bounds, to: nil).midY - button(branchWindow, "Clear working directory and index").convert(orphan.bounds, to: nil).midY) <= 2,
                 "Create Branch shows both orphan options on one row")
-            for (name, message) in [("", "Enter branch name."), (currentBranch, "A branch named '\(currentBranch)' already exists.")] {
+            for (name, message) in [("", "Enter branch name.")] {
                 branchWindow.makeFirstResponder(nil)
                 branchName.stringValue = name
                 button(branchWindow, "Create branch").performClick(nil)
@@ -566,11 +566,12 @@ extension UIIntegrationTests {
                 button(alert, "OK").performClick(nil)
                 try await RepositoryWorkflowTests.waitUntil("Create Branch stays open") { branchWindow.attachedSheet == nil && button(branchWindow, "Create branch").isEnabled }
             }
-            branchName.stringValue = "draft-branch"
+            branchName.stringValue = currentBranch
             button(branchWindow, "Create branch").performClick(nil)
             let branchRequest = await branch.value
+            try #require(branchRequest?.name == currentBranch, "Create Branch leaves an existing name to Git")
             try #require(
-                branchRequest?.sourceRevision == headID.string && branchRequest?.name == "draft-branch",
+                branchRequest?.sourceRevision == headID.string,
                 "Create Branch returns selected ObjectID without display-label parsing")
             try fixture.git(["tag", "a-tag"])
             func reject(_ window: NSWindow, _ title: String, _ message: String) async throws {
@@ -613,22 +614,20 @@ extension UIIntegrationTests {
             button(owner.attachedSheet!, "Cancel").performClick(nil)
             try #require(await !cancelledDeletion.value && owner.attachedSheet == nil, "Cancel closes Delete Branch without deleting")
             let cancelledRename = Task {
-                await CheckoutBranchDialogs.renameBranch(name: "topic", existingNames: ["topic"], source: module, owner: owner)
+                await CheckoutBranchDialogs.renameBranch(name: "topic", source: module, owner: owner)
             }
             try await RepositoryWorkflowTests.waitUntil("Rename Branch can be cancelled") { owner.attachedSheet?.title == "Rename branch" }
             button(owner.attachedSheet!, "Cancel").performClick(nil)
             try #require(await cancelledRename.value == nil && owner.attachedSheet == nil, "Cancel closes Rename Branch")
             let rename = Task {
-                await CheckoutBranchDialogs.renameBranch(name: "topic", existingNames: ["topic", currentBranch], source: module, owner: owner)
+                await CheckoutBranchDialogs.renameBranch(name: "topic", source: module, owner: owner)
             }
             try await RepositoryWorkflowTests.waitUntil("Rename Branch opens") { owner.attachedSheet?.title == "Rename branch" }
             let renameWindow = owner.attachedSheet!
             let renameField = try #require(descendants(renameWindow.contentView!).compactMap { $0 as? NSTextField }.first { $0.isEditable })
             renameField.stringValue = currentBranch
-            try await reject(renameWindow, "Rename", "A branch named '\(currentBranch)' already exists.")
-            renameField.stringValue = "renamed"
             button(renameWindow, "Rename").performClick(nil)
-            try #require(await rename.value == RepositoryRenameBranchRequest(oldName: "topic", newName: "renamed"), "Rename Branch accepts a valid name")
+            try #require(await rename.value == RepositoryRenameBranchRequest(oldName: "topic", newName: currentBranch), "Rename Branch leaves an existing name to Git")
             _ = try fixture.git(["update-ref", "refs/heads/ahead", headID.string])
             let resettable = try await module.loadRepositoryState().branchContext.branches.filter { $0.name == "ahead" }
             var resetAttempts = 0
@@ -802,7 +801,7 @@ extension UIIntegrationTests {
             }
             let groups = (0..<outline!.numberOfRows).compactMap { outline!.item(atRow: $0) as? ChangedFileNode }.filter { $0.file == nil }
             try #require(groups.map(\.title) == ["(2) Working directory", "(0) Commit index"], "opening reads the current changes, with the empty index group after workspace")
-            try #require(groups.last?.children.isEmpty == true, "empty index has no selectable phantom file")
+            try #require(groups.last?.children.allSatisfy { $0.file?.isStatusOnly == true } == true, "the empty index lists no files")
             window!.contentView!.layoutSubtreeIfNeeded()
             let opened = descendants(window!.contentView!).compactMap { $0 as? NSButton }
             let openedKeep = try #require(opened.first { $0.title == "Keep index" })
@@ -866,6 +865,94 @@ extension UIIntegrationTests {
             }
             manager!.performClose(nil)
             _ = await managing.value
+        }
+
+        @Test("Stash files offer the repository's file commands") private static func stashFileCommands() async throws {
+            let fixture = try FileStatusFixture.make()
+            defer { fixture.remove() }
+            try fixture.write("tracked.txt", "initial\n")
+            try fixture.commitAll("base")
+            try fixture.write("tracked.txt", "stashed\n")
+            _ = try fixture.git(["stash"])
+            try fixture.write("tracked.txt", "modified\n")
+            let module = GitRepositoryModule(repositoryURL: fixture.repo, git: FileStatusFixtureGit())
+            let state = try await module.loadRepositoryState()
+            let stashID = try #require(state.stashContext.stashes.first?.commitID)
+            let owner = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+            owner.isReleasedWhenClosed = false
+            defer { owner.close() }
+            let preferences = AppSettingsStore.shared.stashPreferences
+            defer { AppSettingsStore.shared.saveStashPreferences(preferences) }
+            var performed: [FileStatusListCommand] = []
+            let changes = RepositoryChangedNotifier {}
+            let stash = Task {
+                await StashDialog.present(
+                    source: module, context: state.stashContext, manageStashes: false, initialStash: nil, owner: owner, openWithDifftool: nil,
+                    fileCommands: StashFileCommands(repositoryURL: fixture.repo, changes: changes) { command, _ in performed.append(command) },
+                    handleMergeConflicts: { _ in false })
+            }
+            var window: NSWindow?
+            func outline() -> NSOutlineView? { window?.contentView.map(allSubviews)?.compactMap { $0 as? NSOutlineView }.first }
+            func files() -> [(row: Int, node: ChangedFileNode)] {
+                guard let outline = outline() else { return [] }
+                return (0..<outline.numberOfRows).compactMap { row in (outline.item(atRow: row) as? ChangedFileNode).map { (row, $0) } }.filter { $0.node.file?.path == "tracked.txt" }
+            }
+            func titles() -> [String] {
+                guard let outline = outline() else { return [] }
+                return (0..<outline.numberOfRows).compactMap { (outline.item(atRow: $0) as? ChangedFileNode)?.title }
+            }
+            func menuItem(_ identifier: String) throws -> NSMenuItem {
+                let menu = try #require(outline()?.menu)
+                menu.delegate?.menuNeedsUpdate?(menu)
+                return try #require(menu.items.first { $0.identifier?.rawValue == identifier }, "\(identifier) is offered")
+            }
+            func perform(_ identifier: String) throws {
+                let item = try menuItem(identifier)
+                try #require(item.isEnabled, "\(identifier) is enabled")
+                #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
+            }
+            try await RepositoryWorkflowTests.waitUntil("changes load") {
+                window = NSApp.windows.first { $0.title == "Stash" && $0.isVisible }
+                return titles().contains("(1) Working directory") && files().count == 1
+            }
+            outline()!.selectRowIndexes([files()[0].row], byExtendingSelection: false)
+            try perform("file.history")
+            try perform("file.blame")
+            #expect(performed.map(\.identifier) == ["file.history", "file.blame"] && performed.allSatisfy { $0.items.map(\.second) == [.workingDirectory] })
+            try perform("file.stage")
+            try await RepositoryWorkflowTests.waitUntil("the staged file moves to the index") {
+                titles().contains("(0) Working directory") && titles().contains("(1) Commit index")
+            }
+            #expect(try fixture.git(["diff", "--cached", "--name-only"]).hasPrefix("tracked.txt"))
+            _ = try fixture.git(["reset", "-q"])
+            changes.notify()
+            try await RepositoryWorkflowTests.waitUntil("a repository change reloads the list") { titles().contains("(1) Working directory") }
+
+            let selector = try #require(allSubviews(window!.contentView!).compactMap { $0 as? NSPopUpButton }.first { $0.itemTitles.first == "Current working directory changes" })
+            selector.selectItem(at: 1)
+            NSApp.sendAction(selector.action!, to: selector.target, from: selector)
+            try await RepositoryWorkflowTests.waitUntil("the stash loads") { titles().contains { $0.contains("Diff with A") } && files().count == 1 }
+            outline()!.selectRowIndexes([files()[0].row], byExtendingSelection: false)
+            try perform("file.history")
+            #expect(performed.last?.items.map(\.second) == [.object(stashID)] && performed.last?.items.map(\.file.path) == ["tracked.txt"])
+
+            selector.selectItem(at: 0)
+            NSApp.sendAction(selector.action!, to: selector.target, from: selector)
+            try await RepositoryWorkflowTests.waitUntil("the changes load again") { titles().contains("(1) Working directory") }
+            let identity = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+            _ = try fixture.git(["init", "-q", "child"])
+            _ = try fixture.git(["-C", "child"] + identity + ["commit", "-q", "--allow-empty", "-m", "one"])
+            try fixture.write(".gitmodules", "[submodule \"child\"]\n\tpath = child\n\turl = ./child\n")
+            _ = try fixture.git(["-c", "advice.addEmbeddedRepo=false", "add", ".gitmodules", "child"])
+            _ = try fixture.git(identity + ["commit", "-q", "-m", "submodule"])
+            _ = try fixture.git(["-C", "child"] + identity + ["commit", "-q", "--allow-empty", "-m", "two"])
+            changes.notify()
+            try await RepositoryWorkflowTests.waitUntil("the submodule is listed") { titles().contains("(2) Working directory") }
+            let submodule = try #require((0..<outline()!.numberOfRows).first { (outline()!.item(atRow: $0) as? ChangedFileNode)?.file?.path == "child" })
+            outline()!.selectRowIndexes([submodule], byExtendingSelection: false)
+            #expect(try menuItem("file.openSubmodule").isEnabled && !menuItem("file.blame").isEnabled, "a submodule offers its own commands")
+            window!.performClose(nil)
+            #expect(await stash.value.repositoryChanged, "staging in the window refreshes the browser")
         }
 
         private struct ProcessFixtureGit: GitCommandRunning {

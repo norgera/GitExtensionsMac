@@ -530,10 +530,12 @@ private final class MergeDialogViewController: NSViewController, NSWindowDelegat
         }
 
         var preferences = settings.mergePreferences
-        preferences.noFastForward = noFastForward.state == .on
+        if distributedSettings == nil { preferences.noFastForward = noFastForward.state == .on }
         preferences.noCommit = noCommit.state == .on
         settings.saveMergePreferences(preferences)
         saveLogPreferences()
+        do { try distributedSettings?.saveNoFastForward(noFastForward.state == .on, store: settings) }
+        catch { Task { await MutationDialogs.showError(error, title: "Save merge preferences", window: window) } }
 
         let allowsFastForward = fastForward.state == .on
         let squashes = squash.state == .on

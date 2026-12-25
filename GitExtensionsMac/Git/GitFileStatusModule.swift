@@ -180,8 +180,13 @@ extension GitRepositoryModule: RepositoryFileStatusDataSource {
             return try await FilePreview.prepare(length: text.utf16.count, defersLargeContent: defersLargeContent) { .text(text) }
         }
         if group.isGrep, let text = file.grepString, !text.isEmpty {
+            var configured: Set<String> = []
+            if options.useGitColoring {
+                let result = try await run(GitCommand(arguments: ["config", "--get-regexp", "^color\\.grep\\."], accessesRemote: false, changesRepositoryState: false))
+                if result.succeeded { configured = GitDiffAppearance.configuredKeys(fromGetRegexp: result.standardOutputString) }
+            }
             let command = try FileStatusCommands.grepFile(try FileStatusCommands.grepArguments(for: text), revision: group.second,
-                                                          path: file.path, options: grep, viewer: options)
+                                                          path: file.path, options: grep, viewer: options, configuredColors: configured)
             let result = try await run(command)
             guard result.succeeded else {
                 return .ready(.text("\(result.standardErrorString)\nGit command (exit code: \(result.exitStatus)): git \(result.arguments.joined(separator: " "))\n"))
@@ -190,7 +195,7 @@ extension GitRepositoryModule: RepositoryFileStatusDataSource {
             let text = encoding == .utf8 ? result.standardOutputString : (String(data: result.standardOutput, encoding: encoding) ?? result.standardOutputString)
             let normalize = try await copyNormalizesLineEndings(in: fileStatusRoot())
             return try await FilePreview.prepare(length: text.utf16.count, defersLargeContent: defersLargeContent) {
-                var diff = FileDiff(id: file.id, fileID: file.id, lines: FileStatusCommands.parseGrepFile(text), contentEncoding: encoding)
+                var diff = FileDiff(id: file.id, fileID: file.id, lines: FileStatusCommands.parseGrepFile(text, reverse: options.reverseGitColoring), contentEncoding: encoding)
                 diff.isTextOnly = true
                 diff.normalizesCopyLineEndings = normalize
                 return .diff(diff)

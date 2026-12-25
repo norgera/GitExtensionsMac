@@ -425,7 +425,6 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
                 pullState = state
                 unshallow.isHidden = !state.isShallow
                 conflictsButton.isEnabled = !state.conflictedPaths.isEmpty || state.rebaseInProgress || state.mergeInProgress
-                stashButton.isEnabled = state.hasTrackedChanges || state.hasUntrackedFiles
                 statusLabel.stringValue = state.isDetached ? "Detached HEAD" : ""
                 updateEnabledState()
                 operationTask = nil

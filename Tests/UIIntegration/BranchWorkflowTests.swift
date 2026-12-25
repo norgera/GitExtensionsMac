@@ -247,6 +247,47 @@ extension UIIntegrationTests {
             #expect(try fixture.git(["branch", "--list", "other"], in: repository).contains("other"))
         }
 
+        @Test("A failed submodule update does not undo a finished command", arguments: ["Create branch", "Checkout branch"])
+        private static func failedSubmoduleUpdate(_ title: String) async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try repository(fixture)
+            let missing = repository.deletingLastPathComponent().appendingPathComponent("missing.git").path
+            let head = try fixture.git(["rev-parse", "topic"], in: repository).trimmingCharacters(in: .whitespacesAndNewlines)
+            for branch in ["main", "topic"] {
+                try fixture.git(["checkout", "-q", branch], in: repository)
+                try fixture.git(["config", "-f", ".gitmodules", "submodule.child.path", "child"], in: repository)
+                try fixture.git(["config", "-f", ".gitmodules", "submodule.child.url", missing], in: repository)
+                try fixture.git(["add", ".gitmodules"], in: repository)
+                try fixture.git(["update-index", "--add", "--cacheinfo", "160000,\(head),child"], in: repository)
+                try fixture.git(["commit", "-q", "-m", "Submodule on \(branch)"], in: repository)
+            }
+            try fixture.git(["checkout", "-q", "main"], in: repository)
+            let store = AppSettingsStore.shared
+            let saved = store.checkoutBranchPreferences
+            defer { store.saveCheckoutBranchPreferences(saved) }
+            var preferences = saved
+            preferences.alwaysShowDialog = true
+            preferences.updateSubmodulesOnCheckout = true
+            store.saveCheckoutBranchPreferences(preferences)
+            let session = try await Session(repository)
+            defer { session.owner.close() }
+            let creates = title == "Create branch"
+            if creates {
+                let module = GitRepositoryModule(repositoryURL: repository)
+                _ = try await module.loadRepositoryState()
+                let topic = try await module.comparisonTarget("topic")
+                session.coordinator.createBranch(sourceRevision: topic, suggestedPrefix: "child", onFinished: { session.finished = $0 })
+            } else {
+                session.coordinator.checkoutBranch(initialTarget: .local(try session.local("topic")), onFinished: { session.finished = $0 })
+            }
+            let dialog = try await session.dialog(title)
+            try session.press(creates ? "Create branch" : "Checkout", in: dialog)
+            try await session.waitForEnd()
+            #expect(session.finished == true, "the finished command counts as done")
+            #expect(try fixture.git(["branch", "--show-current"], in: repository).hasPrefix(creates ? "child" : "topic"))
+        }
+
         @Test("A failed rename keeps the typed name") private static func failedRename() async throws {
             let fixture = try PullGitFixture.make()
             defer { fixture.remove() }

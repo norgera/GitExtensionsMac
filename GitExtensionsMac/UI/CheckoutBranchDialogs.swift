@@ -126,12 +126,11 @@ enum CheckoutBranchDialogs {
 
     static func renameBranch(
         name: String,
-        existingNames: Set<String>,
         source: any RepositoryCheckoutBranchDataSource,
         owner: NSWindow,
         perform: BranchFormAction<RepositoryRenameBranchRequest>? = nil
     ) async -> RepositoryRenameBranchRequest? {
-        let controller = RenameBranchViewController(name: name, existingNames: existingNames, source: source)
+        let controller = RenameBranchViewController(name: name, source: source)
         return await present(
             controller,
             title: "Rename branch",
@@ -839,10 +838,6 @@ private final class CreateBranchViewController: BranchFormViewController<Reposit
                     await reject("“\(branchName)” is not valid branch name.")
                     return
                 }
-                if context.branches.contains(where: { !$0.isRemote && $0.name == branchName }) {
-                    await reject("A branch named '\(branchName)' already exists.")
-                    return
-                }
                 if let revision = selectedRevision,
                    !(try await sourceCapability.isValidRevision(revision)) {
                     await reject("Select an existing revision.")
@@ -1099,12 +1094,11 @@ final class MultipleBranchSelectionViewController:
 @MainActor
 private final class RenameBranchViewController: BranchFormViewController<RepositoryRenameBranchRequest> {
     private let oldName: String
-    private let existingNames: Set<String>
     private let source: any RepositoryCheckoutBranchDataSource
     private let name: NSTextField
     private let renameButton = NSButton(title: "Rename", target: nil, action: nil)
-    init(name: String, existingNames: Set<String>, source: any RepositoryCheckoutBranchDataSource) {
-        oldName = name; self.existingNames = existingNames; self.source = source
+    init(name: String, source: any RepositoryCheckoutBranchDataSource) {
+        oldName = name; self.source = source
         self.name = NSTextField(string: name); super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { nil }
@@ -1127,10 +1121,6 @@ private final class RenameBranchViewController: BranchFormViewController<Reposit
         }
         name.stringValue = value
         guard value != oldName else { finish(nil); return }
-        guard !existingNames.contains(value) else {
-            reject("A branch named '\(value)' already exists.", restoring: renameButton)
-            return
-        }
         renameButton.isEnabled = false
         Task { @MainActor [weak self] in
             guard let self else { return }

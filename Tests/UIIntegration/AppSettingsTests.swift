@@ -75,11 +75,6 @@ extension UIIntegrationTests {
             window.makeKeyAndOrderFront(nil)
             defer { window.close() }
             let scroll = try #require(descendants(controller.view).compactMap { $0 as? NSScrollView }.first { $0.documentView is TopAlignedDocumentView })
-            window.contentMaxSize = SettingsViewController.maximumContentSize
-            window.setContentSize(NSSize(width: 4000, height: 3000))
-            #expect(window.contentRect(forFrameRect: window.frame).size.width <= SettingsViewController.maximumContentSize.width + 0.5, "Settings has a defined maximum width")
-            controller.view.layoutSubtreeIfNeeded()
-            #expect(controller.view.fittingSize.width <= SettingsViewController.maximumContentSize.width, "maximum size accommodates the minimum layout")
             var checkedRows = 0
             for (width, page) in [CGFloat(1040), 0].flatMap({ width in controller.categoryIDs.filter { $0 != "application" }.map { (width, $0) } }) {
                 window.setContentSize(NSSize(width: width, height: 720))
@@ -315,6 +310,19 @@ extension UIIntegrationTests {
             #expect(try a.mergePreferences(store).logMessagesCount == 31, "reset both overrides reveals global")
             #expect(
                 try a.effectiveWriteScope(key: count, value: "32", global: DistributedSettings.globalValues(store)) == .global, "absent overrides write global")
+            let noFastForward = DistributedSettings.noFastForward
+            try a.saveNoFastForward(true, store: store)
+            #expect(try store.mergePreferences.noFastForward && DistributedSettings.read(a.localURL)[noFastForward] == nil, "no override writes global")
+            try DistributedSettings.write([noFastForward: "false"], to: a.distributedURL)
+            #expect(try !a.mergePreferences(store).noFastForward && b.mergePreferences(store).noFastForward, "repositories keep their own merge choice")
+            try a.saveNoFastForward(true, store: store)
+            #expect(
+                try DistributedSettings.read(a.localURL)[noFastForward] == "true" && DistributedSettings.read(a.distributedURL)[noFastForward] == "false",
+                "a distributed choice is overridden locally")
+            try a.saveNoFastForward(false, store: store)
+            #expect(try DistributedSettings.read(a.localURL)[noFastForward] == "false" && store.mergePreferences.noFastForward, "a local choice stays local")
+            try DistributedSettings.write([noFastForward: nil], to: a.localURL)
+            try DistributedSettings.write([noFastForward: nil], to: a.distributedURL)
             try DistributedSettings.write([count: "2147483648"], to: a.localURL)
             #expect(try a.mergePreferences(store).logMessagesCount == 20, "invalid scoped Int32 uses upstream default, not lower-priority value")
             try DistributedSettings.write([count: "50"], to: a.localURL)

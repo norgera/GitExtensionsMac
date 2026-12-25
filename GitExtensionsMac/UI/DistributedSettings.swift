@@ -19,6 +19,7 @@ struct DistributedSettings {
     static let remoteBranches = "Detailed.GetRemoteBranchesDirectlyFromRemote"
     static let mergeLog = "Detailed.AddMergeLogMessages"
     static let mergeLogCount = "Detailed.MergeLogMessagesCount"
+    static let noFastForward = "NoFastForwardMerge"
     static let aiDiffPrefix = "Detailed.AI.Diff.AiDiffPromptPrefix"
     static let aiDiffSuffix = "Detailed.AI.Diff.AiDiffPromptSuffix"
     static let aiDiffDefaults = [
@@ -193,7 +194,21 @@ struct DistributedSettings {
         var preferences = store.mergePreferences
         preferences.addLogMessages = values[Self.mergeLog]?.lowercased() == "true"
         preferences.logMessagesCount = Int(values[Self.mergeLogCount] ?? "") ?? 20
+        let noFastForward = [Self.noFastForward: String(store.mergePreferences.noFastForward)]
+        preferences.noFastForward = try self.values(.effective, global: noFastForward)[Self.noFastForward]?.lowercased() == "true"
         return preferences
+    }
+
+    func saveNoFastForward(_ value: Bool, store: AppSettingsStore) throws {
+        let global = [Self.noFastForward: String(store.mergePreferences.noFastForward)]
+        switch try effectiveWriteScope(key: Self.noFastForward, value: String(value), global: global) {
+        case .local: try Self.write([Self.noFastForward: String(value)], to: localURL)
+        case .global:
+            var preferences = store.mergePreferences
+            preferences.noFastForward = value
+            store.saveMergePreferences(preferences)
+        default: break
+        }
     }
 
     func saveMergeLog(_ preferences: MergePreferences, store: AppSettingsStore) throws {

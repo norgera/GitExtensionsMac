@@ -76,6 +76,10 @@ extension GitIntegrationTests {
                 grepLines.map { "\($0.kind)|\($0.newLineNumber.map(String.init) ?? "")|\($0.text)" }
                     == ["hunk|3|func f() {", "context|4|  a", "addition|5|  needle", "hunk||--", "addition|9|needle"],
                 "grep file parser \(grepLines.map(\.text))")
+            let colored = FileStatusCommands.parseGrepFile("5:  \u{1b}[1;31mneedle\u{1b}[m x\n6-plain\n")
+            #expect(
+                colored.map(\.text) == ["  needle x", "plain"] && colored[0].styles.map(\.location) == [2] && colored[0].styles.map(\.length) == [6]
+                    && colored[1].styles.isEmpty, "grep matches keep Git's colour \(colored)")
             #expect(
                 FileStatusCommands.parseGrepFiles("\(a.string):x.txt\0\(a.string):dir/y.txt\0", revision: .object(a), grepText: "t").map(\.path) == [
                     "x.txt", "dir/y.txt",
@@ -217,10 +221,11 @@ extension GitIntegrationTests {
                 first: nil, second: .object(main), summary: "grep", kind: .grep,
                 files: FileStatusCommands.parseGrepFiles("\(main.string):shared.txt\0", revision: .object(main), grepText: "main"))
             if case .diff(let grepDiff?) = try await module.loadFileStatusDiff(
-                group: grepGroup, file: grepGroup.files[0], options: FileDiffOptions(), grep: GitGrepOptions())
+                group: grepGroup, file: grepGroup.files[0], options: FileDiffOptions(useGitColoring: true), grep: GitGrepOptions())
             {
                 let lines = grepDiff.lines.map { "\($0.newLineNumber ?? 0)\($0.kind == .addition ? ":" : "-")\($0.text)" }
                 #expect(lines == ["1:main", "2-one"], "grep lines with context \(lines)")
+                #expect(grepDiff.lines[0].styles.map(\.length) == [4] && grepDiff.lines[1].styles.isEmpty, "the match is coloured")
             } else {
                 Issue.record("grep content")
             }

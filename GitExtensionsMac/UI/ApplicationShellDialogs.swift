@@ -21,7 +21,6 @@ enum ApplicationShellDialogs {
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 1040, height: 720))
         panel.minSize = NSSize(width: 900, height: 620)
-        panel.contentMaxSize = SettingsViewController.maximumContentSize
         controller.panel = panel
         panel.delegate = controller
         let response: NSApplication.ModalResponse = await withCheckedContinuation { continuation in
@@ -515,7 +514,6 @@ final class SettingsViewController: NSViewController, NSOutlineViewDataSource, N
     static func isInstantSavePage(_ id: String) -> Bool { id == "application" }
 
     private let instantSaveNotice = NSTextField(labelWithString: instantSaveNoticeText)
-    static let maximumContentSize = NSSize(width: 1280, height: 880)
 
     private func showCategory(_ node: SettingsNode) {
         view.window?.makeFirstResponder(nil)

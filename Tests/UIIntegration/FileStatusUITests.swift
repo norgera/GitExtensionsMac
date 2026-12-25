@@ -48,7 +48,7 @@ extension UIIntegrationTests {
             let savedPreferences = AppSettingsStore.shared.fileStatusListPreferences
             AppSettingsStore.shared.saveFileStatusListPreferences(FileStatusListPreferences())
             defer { AppSettingsStore.shared.saveFileStatusListPreferences(savedPreferences) }
-            try testPlainListing()
+            try testListingWithoutCommands()
             try await testDiffTab()
             try await testUntrackedConfiguration()
             try await testAIPrompt()
@@ -113,20 +113,19 @@ extension UIIntegrationTests {
             }
         }
 
-        private static func testPlainListing() throws {
-            let controller = ChangedFilesViewController()
+        private static func testListingWithoutCommands() throws {
+            let controller = ChangedFilesViewController(mode: .diff)
             let window = NSWindow(contentViewController: controller)
             window.setContentSize(NSSize(width: 480, height: 500))
             defer { window.close() }
             let file = ChangedFile(id: "file.txt", path: "file.txt", oldPath: nil, changeType: .modified, additions: 1, deletions: 0)
-            controller.apply(files: [file], scope: .workingTree, comparisonTitle: "Working directory")
+            controller.apply(groups: [FileStatusGroup(first: .index, second: .workingDirectory, summary: "Working directory", files: [file])], revisions: [.workingDirectory])
             let list = outline(controller)
             select(list) { $0.file != nil }
             let menu = list.menu!
             controller.menuNeedsUpdate(menu)
-            for item in items(menu) where item.submenu == nil && item.isEnabled {
-                guard let id = item.identifier?.rawValue else { continue }
-                #expect(id.hasPrefix("file.copyPaths") || id == "file.find", "plain list enabled \(id)")
+            for id in ["file.reset", "file.save", "file.move", "file.history", "file.blame"] {
+                #expect(items(menu).first { $0.identifier?.rawValue == id && $0.submenu == nil }?.isEnabled != true, "a list without commands enables \(id)")
             }
             let copy = items(menu).first { $0.identifier?.rawValue == "file.copyPaths" }
             #expect(
@@ -135,7 +134,7 @@ extension UIIntegrationTests {
             let defaultAction = copy?.submenu?.items.last
             let font = defaultAction?.attributedTitle?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
             #expect(font?.fontDescriptor.symbolicTraits.contains(.bold) == true, "full native default is bold")
-            #expect(controller.currentlySelectedFiles().map(\.path) == ["file.txt"], "plain selection")
+            #expect(controller.currentlySelectedFiles().map(\.path) == ["file.txt"], "selection")
         }
 
         private static func makeController(_ mode: FileStatusListMode, fixture: FileStatusFixture, module: GitRepositoryModule) -> (

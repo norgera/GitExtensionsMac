@@ -205,8 +205,13 @@ final class CheckoutBranchWorkflowCoordinator {
                 }
                 if popsStash {
                     onStatus("Reapplying stashed changes…")
-                    result = try await MutationProcessDialog.perform(source: source, window: window) { try await stashSource.popStash(nil) }
-                    await publish(selected: result.selectedCommitID)
+                    do {
+                        result = try await MutationProcessDialog.perform(source: source, window: window) { try await stashSource.popStash(nil) }
+                        await publish(selected: result.selectedCommitID)
+                    } catch {
+                        await refreshAfterFailure(previousSelection: previousSelection)
+                        if !(error is CancellationError) { await showError(error, title: "Auto stash", owner: window) }
+                    }
                 }
                 if case .conflicts = result.outcome, let conflictSource = source as? any RepositoryConflictResolutionDataSource {
                     hasOfferedStashConflicts = true
@@ -215,7 +220,7 @@ final class CheckoutBranchWorkflowCoordinator {
                     }
                 }
             }
-            result = try await updateSubmodulesIfRequested(result, previousContext: previousContext, owner: window)
+            result = await updateSubmodulesIfRequested(result, previousContext: previousContext, owner: window)
             present(result)
             _ = await scriptHooks?.run(.afterCheckout)
             return (.succeeded, result)
@@ -262,7 +267,7 @@ final class CheckoutBranchWorkflowCoordinator {
                 do {
                     var result = try await runCheckout(request, window: window)
                     await publish(selected: result.selectedCommitID)
-                    result = try await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: window)
+                    result = await updateSubmodulesIfRequested(result, previousContext: startingContext, owner: window)
                     present(result)
                     completed = result
                 } catch is CancellationError {
@@ -345,7 +350,7 @@ final class CheckoutBranchWorkflowCoordinator {
             var result = try await MutationProcessDialog.perform(source: source, window: window) { try await source.createBranch(request) }
             await publish(selected: result.selectedCommitID ?? previousSelection)
             if request.checkoutAfterCreation {
-                result = try await updateSubmodulesIfRequested(result, previousContext: previousContext, owner: window)
+                result = await updateSubmodulesIfRequested(result, previousContext: previousContext, owner: window)
             }
             onStatus(result.message)
             return .succeeded
@@ -435,10 +440,8 @@ final class CheckoutBranchWorkflowCoordinator {
         let previousSelection = startingContext.headID.map(RevisionID.object)
         replaceTask { [weak self, weak owner] in
             guard let self, let owner else { return }
-            let names = Set(startingContext.branches.filter { !$0.isRemote }.map(\.name))
             let request = await CheckoutBranchDialogs.renameBranch(
                 name: name,
-                existingNames: names,
                 source: source,
                 owner: owner
             ) { [weak self] request, window in
@@ -573,15 +576,22 @@ final class CheckoutBranchWorkflowCoordinator {
         _ result: RepositoryMutationResult,
         previousContext: RepositoryBranchContext,
         owner: NSWindow
-    ) async throws -> RepositoryMutationResult {
+    ) async -> RepositoryMutationResult {
         let previousHEAD = previousContext.headID
-        let refreshedContext = try await source.loadRepositoryState().branchContext
+        guard let refreshedContext = try? await source.loadRepositoryState().branchContext else { return result }
         context = refreshedContext
         let currentHEAD = refreshedContext.headID
         guard previousHEAD != currentHEAD,
               await shouldUpdateSubmodules(context: refreshedContext, owner: owner) else { return result }
         let source = source
-        let updated = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.updateSubmodulesAfterCheckout() }
+        let updated: RepositoryMutationResult
+        do {
+            updated = try await MutationProcessDialog.perform(source: source, window: owner) { try await source.updateSubmodulesAfterCheckout() }
+        } catch {
+            await publish(selected: result.selectedCommitID)
+            if !(error is CancellationError) { await showError(error, title: "Update submodules", owner: owner) }
+            return result
+        }
         await publish(selected: updated.selectedCommitID ?? result.selectedCommitID)
         return RepositoryMutationResult(
             selectedCommitID: updated.selectedCommitID ?? result.selectedCommitID,

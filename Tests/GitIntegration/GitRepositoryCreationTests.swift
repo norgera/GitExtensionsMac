@@ -76,6 +76,24 @@ extension GitIntegrationTests {
             #expect(values(workingDirectory: "/work") == ["", "/work"])
         }
 
+        @Test("Clone suggests the push address of the current branch's remote") private static func testCloneCurrentRemote() async throws {
+            let fixture = try CreationFixture.make()
+            defer { fixture.remove() }
+            let repository = fixture.root.appendingPathComponent("suggest", isDirectory: true)
+            try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+            _ = try fixture.git(["init", "-q", "-b", "main"], in: repository)
+            func suggestion() async -> String? { await CloneStartingValues.currentRemoteURL(git: GitProcess(), in: repository) }
+            #expect(await suggestion() == nil)
+            _ = try fixture.git(["remote", "add", "alpha", "https://example.invalid/alpha.git"], in: repository)
+            #expect(await suggestion() == "https://example.invalid/alpha.git", "the first remote")
+            _ = try fixture.git(["remote", "add", "origin", "https://example.invalid/origin.git"], in: repository)
+            #expect(await suggestion() == "https://example.invalid/origin.git", "origin before others")
+            _ = try fixture.git(["config", "remote.origin.pushurl", "https://example.invalid/push.git"], in: repository)
+            #expect(await suggestion() == "https://example.invalid/push.git", "the push address first")
+            _ = try fixture.git(["config", "branch.main.remote", "alpha"], in: repository)
+            #expect(await suggestion() == "https://example.invalid/alpha.git", "the current branch's remote first")
+        }
+
         @Test("Clone variants and remote branches") private static func testCloneVariantsAndRemoteBranches() async throws {
             let fixture = try CreationFixture.make()
             defer { fixture.remove() }

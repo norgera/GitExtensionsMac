@@ -229,6 +229,20 @@ extension UIIntegrationTests {
             try await reload()
             #expect(local.stringValue == "topic" && remote.stringValue == "review/topic", "the chosen branches stay: \(local.stringValue) to \(remote.stringValue)")
             #expect(lease.state == .off, "force with lease stays off")
+            func leave(_ combo: NSComboBox) {
+                window.delegate?.perform(#selector(NSControlTextEditingDelegate.controlTextDidEndEditing(_:)),
+                                         with: Notification(name: NSControl.textDidEndEditingNotification, object: combo))
+                if let action = combo.action { NSApp.sendAction(action, to: combo.target, from: combo) }
+            }
+            let remoteName = try find(NSComboBox.self, "Remote")
+            leave(local)
+            leave(remoteName)
+            #expect(remote.stringValue == "review/topic", "leaving unchanged fields keeps the typed branch: \(remote.stringValue)")
+            local.stringValue = "main"
+            leave(local)
+            #expect(remote.stringValue == "main", "another local branch suggests its own destination")
+            local.stringValue = "topic"
+            leave(local)
 
             tabs.selectTabViewItem(withIdentifier: "tags")
             let tag = try find(NSComboBox.self, "Tag")

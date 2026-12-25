@@ -570,13 +570,6 @@ enum RevisionDescription {
     }
 }
 
-struct ChangedFileSection: Sendable {
-    let id: String
-    let title: String
-    let imageName: String
-    let files: [ChangedFile]
-}
-
 final class ChangedFileCellView: NSTableCellView {
     static let chrome: CGFloat = 25
     private let statusImage = NSImageView()
