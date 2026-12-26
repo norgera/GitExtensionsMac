@@ -8,7 +8,7 @@ enum SubmoduleDialogs {
                     operation: @escaping @Sendable (@escaping GitOutputHandler) async throws -> RepositorySubmoduleResult) async -> RepositorySubmoduleResult {
         await withCheckedContinuation { continuation in
             let controller = SubmoduleProcessViewController(operation: operation) { continuation.resume(returning: $0) }
-            let panel = NSPanel(contentViewController: controller)
+            let panel = FormPanel(contentViewController: controller)
             panel.title = title; panel.styleMask = [.titled, .closable, .resizable]
             panel.setContentSize(NSSize(width: 700, height: 430)); panel.minSize = NSSize(width: 520, height: 300)
             controller.panel = panel; panel.delegate = controller
@@ -33,7 +33,7 @@ enum SubmoduleDialogs {
                        closed: @escaping () -> Void) -> NSWindowController {
         let controller = SubmoduleManagerViewController(source: source, changed: changed, open: open, closed: closed)
         controller.pullRepository = pullRepository
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.title = "Submodules"; window.setContentSize(NSSize(width: 782, height: 372))
         window.contentMinSize = NSSize(width: 694, height: 311)
@@ -47,7 +47,7 @@ enum SubmoduleDialogs {
     static func add(source: any RepositorySubmoduleManagingDataSource, owner: NSWindow, changed: @escaping () -> Void) async {
         await withCheckedContinuation { continuation in
             let controller = AddSubmoduleViewController(source: source, changed: changed) { continuation.resume() }
-            let panel = NSPanel(contentViewController: controller)
+            let panel = FormPanel(contentViewController: controller)
             panel.title = "Add submodule"; panel.styleMask = [.titled, .closable]
             panel.setContentSize(NSSize(width: 550, height: 230))
             controller.panel = panel; panel.delegate = controller

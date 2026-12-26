@@ -385,7 +385,7 @@ final class ImpactWindowController: NSWindowController, NSWindowDelegate {
 
     init(source: any RepositoryImpactDataSource, firstDayOfWeek: Int = ImpactLog.currentFirstDayOfWeek) {
         loader = ImpactLoader(source: source, respectMailmap: true, firstDayOfWeek: firstDayOfWeek)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 863, height: 484),
+        let window = FormWindow(contentRect: NSRect(x: 0, y: 0, width: 863, height: 484),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Impact"
         window.isReleasedWhenClosed = false

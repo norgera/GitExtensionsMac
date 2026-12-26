@@ -431,9 +431,6 @@ extension GitIntegrationTests {
             try #require(
                 (try? fixture.git(["show-ref", "--verify", "refs/remotes/backup/topic"], in: repository)) == nil,
                 "remotes: old remote-tracking namespace is gone")
-            let advertisedBranches = try await source.loadRemoteBranchNames(named: "upstream")
-            try #require(advertisedBranches.contains("main") && advertisedBranches.contains("topic"), "remotes: branch query is scoped to the selected remote")
-
             try await source.setRemote(named: "upstream", disabled: true)
             remotes = try await source.loadRemoteConfigurations()
             let disabled = try #require(remotes.first(where: { $0.name == "upstream" }), "remotes: disabled remote loads")
@@ -525,12 +522,6 @@ extension GitIntegrationTests {
                 try fixture.git(["config", "--local", "--get", "remote.unavailable.url"], in: repository).trimmed == unavailableURL,
                 "remotes: URLs are preserved for Git to validate during network operations"
             )
-            do {
-                _ = try await source.loadRemoteBranchNames(named: "unavailable")
-                throw MutationFixtureError("remotes: unavailable URL unexpectedly passed remote inspection")
-            } catch GitError.commandFailed(let arguments, let status, _) {
-                try #require(arguments.first == "ls-remote" && status != 0, "remotes: invalid URL preserves the failing Git inspection command")
-            }
             try await source.deleteRemote(named: "unavailable", disabled: false)
             do {
                 try await source.setRemote(named: "missing", disabled: true)

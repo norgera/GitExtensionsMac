@@ -58,6 +58,17 @@ package struct CommandLogEntry: Sendable, Identifiable, Equatable {
                 Self.padded(exit, 3), displayCommand].joined(separator: " ") + (cancelled ? "  cancelled" : "")
     }
 
+    package func fullLine(separator: String) -> String {
+        let elapsed = duration.map { String(format: "%.0f", $0 * 1000) } ?? ""
+        let exit = exitStatus.map(String.init) ?? (failedToExecute || cancelled ? "exc" : "")
+        let fields = [
+            startedAt.ISO8601Format(.init(includingFractionalSeconds: true, timeZone: .current)), elapsed, processID.map(String.init) ?? "",
+            isOnMainThread ? "UI" : "", exit, executable, Self.quoted(arguments), directory
+        ]
+        let error = cancelled ? ["cancelled"] : failedToExecute ? ["could not be started"] : []
+        return ([fields.joined(separator: separator)] + callStack + error).joined(separator: "\n")
+    }
+
     package var detail: String {
         let error = cancelled ? "cancelled" : failedToExecute ? "could not be started" : "not captured"
         let elapsed = duration.map { (Self.detailFormatter.string(from: NSNumber(value: $0 * 1000)) ?? "") + " ms" } ?? "still running"

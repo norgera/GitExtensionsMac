@@ -113,8 +113,10 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
     var onShowChanges: ((ObjectID) -> Void)?
     var onFileStatusCommand: ((FileStatusListCommand) -> Void)?
     private let loadButton = SplitToolbarPopUpButton(frame: .zero, pullsDown: true)
-    private let fullHistoryButton = NSPopUpButton(frame: .zero, pullsDown: true)
-    private let blameOptionsButton = NSPopUpButton(frame: .zero, pullsDown: true)
+    private let loadSeparator = AppKitFactory.separator()
+    private let toolStripHighlight = ToolStripHighlightView()
+    private let fullHistoryButton = ToolStripPopUpButton(frame: .zero, pullsDown: true)
+    private let blameOptionsButton = ToolStripPopUpButton(frame: .zero, pullsDown: true)
     private var commandTab: NSTabViewItem!
     private var diffTab: NSTabViewItem!
     private var viewTab: NSTabViewItem!
@@ -138,23 +140,24 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 748, height: 444))
         root.autoresizingMask = [.width, .height]
-        let toolbar = NSStackView(); toolbar.spacing = 4
+        let toolbar = NSStackView(); toolbar.spacing = 0
         toolbar.translatesAutoresizingMaskIntoConstraints = false
         filters.grid = grid
         for control in filters.views { toolbar.addArrangedSubview(control) }
-        configureMenuButton(loadButton, title: "Load file history", image: "ReloadRevisions", width: 32)
+        toolbar.addArrangedSubview(loadSeparator)
+        configureMenuButton(loadButton, title: "Load file history", image: "ReloadRevisions", width: ToolStripHighlightView.imageDropDownWidth)
         loadButton.onPrimaryClick = { [weak self] in self?.reload() }
-        configureMenuButton(fullHistoryButton, title: "Show Full History", image: "FileHistory", width: 29)
-        configureMenuButton(blameOptionsButton, title: "Blame options", image: "Blame", width: 29)
+        configureMenuButton(fullHistoryButton, title: "Show Full History", image: "FileHistory", width: ToolStripHighlightView.imageDropDownWidth)
+        configureMenuButton(blameOptionsButton, title: "Blame options", image: "Blame", width: ToolStripHighlightView.imageDropDownWidth)
         for control in [loadButton, fullHistoryButton, blameOptionsButton] { toolbar.addArrangedSubview(control) }
-        let log = NSButton(title: "Command log", target: self, action: #selector(logClicked))
+        let log = AppKitFactory.resourceButton("GitCommandLog", tooltip: "Git command log", target: self, action: #selector(logClicked))
         toolbar.addArrangedSubview(log)
         toolbar.addArrangedSubview(toolbarOverflow.button)
         toolbarOverflow.isAvailable = { [weak self] control in
             guard let self else { return false }
             return control !== blameOptionsButton || tabs.tabViewItems.contains(blameTab)
         }
-        toolbarOverflow.attach(to: toolbar, groups: filters.overflowGroups + [[loadButton], [fullHistoryButton], [blameOptionsButton], [log]])
+        toolbarOverflow.attach(to: toolbar, groups: filters.overflowGroups + [[loadSeparator, loadButton], [fullHistoryButton], [blameOptionsButton], [log]])
         grid.onSelection = { [weak self] _ in self?.selectionChanged() }
         grid.onRefreshRequested = { [weak self] in self?.reload() }
         grid.onFilterChanged = { [weak self] in self?.filters.filterChanged($0) }
@@ -262,7 +265,18 @@ final class FileHistoryViewController: NSViewController, NSMenuDelegate {
         split.setRetainedPosition(101)
         addChild(split); split.view.translatesAutoresizingMaskIntoConstraints = false
         status.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(toolbar); root.addSubview(split.view); root.addSubview(status)
+        ToolStripHighlightView.flatten(toolbar)
+        toolStripHighlight.stack = toolbar
+        toolStripHighlight.checkedButtons = [filters.reflogButton, filters.firstParentButton]
+        toolStripHighlight.splitPairs = [(filters.advancedButton, filters.advancedArrow)]
+        toolStripHighlight.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(toolStripHighlight)
+        root.addSubview(toolbar)
+        NSLayoutConstraint.activate([
+            toolStripHighlight.leadingAnchor.constraint(equalTo: toolbar.leadingAnchor), toolStripHighlight.trailingAnchor.constraint(equalTo: toolbar.trailingAnchor),
+            toolStripHighlight.topAnchor.constraint(equalTo: toolbar.topAnchor), toolStripHighlight.bottomAnchor.constraint(equalTo: toolbar.bottomAnchor)
+        ])
+        root.addSubview(split.view); root.addSubview(status)
         NSLayoutConstraint.activate([
             toolbar.topAnchor.constraint(equalTo: root.topAnchor, constant: 4), toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 4),
             toolbar.heightAnchor.constraint(equalToConstant: 28),

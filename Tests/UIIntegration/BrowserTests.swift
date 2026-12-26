@@ -34,31 +34,36 @@ extension UIIntegrationTests {
             let popUps = items.compactMap { $0 as? NSPopUpButton }
             #expect(popUps.count >= 5 && popUps.allSatisfy { !$0.isBordered }, "toolbar dropdowns have no resting bezel")
             #expect(items.compactMap { $0 as? NSButton }.allSatisfy { !$0.isBordered }, "toolbar buttons have no resting bezel")
-            #expect(items.contains { $0 is FlatSegmentedControl }, "stash split button draws without segment bezels")
+            #expect(highlight.splitPairs.contains { $0.0.toolTip?.hasPrefix("Manage stashes") == true }, "the stash highlight covers its icon and arrow only")
             #expect(highlight.checkedButtons.count == 4, "layout, reflog and first-parent toggles show a checked box when on")
-            #expect(highlight.splitPairs.count == 4 && highlight.splitPairs.allSatisfy { pair in
-                (pair.1 as? NSButton).map { $0.title.isEmpty && $0.image != nil && $0.frame.width == ToolStripHighlightView.dropDownWidth } ?? false
+            #expect(highlight.splitPairs.count == 5 && highlight.splitPairs.allSatisfy { pair in
+                (pair.1 as? NSButton).map { $0.title.isEmpty && $0.image != nil && $0.frame.width == ToolStripLayout.dropDownWidth } ?? false
             }, "split buttons pair with compact solid-arrow dropdowns")
             #expect(popUps.allSatisfy { ($0.cell as? NSPopUpButtonCell)?.arrowPosition == .noArrow }, "dropdowns use the toolstrip arrow")
-            let probeImage = NSImage(size: NSSize(width: 16, height: 16))
+            for popUp in popUps where !popUp.title.isEmpty && ["main", "All branches"].contains(popUp.title) {
+                let shown = (popUp.cell as? NSPopUpButtonCell).flatMap { $0.usesItemFromMenu ? popUp.item(at: 0) : $0.menuItem }
+                shown?.image = NSImage(size: NSSize(width: 16, height: 16))
+            }
             for popUp in popUps where !popUp.isHiddenOrHasHiddenAncestor {
-                let cell = try #require(popUp.cell as? NSPopUpButtonCell)
-                let arrowStart = popUp.bounds.maxX - ToolStripHighlightView.dropDownWidth + 1
+                let cell = try #require(popUp.cell as? ToolStripPopUpButtonCell)
+                let arrowStart = popUp.bounds.maxX - ToolStripLayout.dropDownWidth + 2
                 if popUp.title.isEmpty {
-                    let saved = popUp.image
-                    popUp.image = probeImage
-                    #expect(cell.imageRect(forBounds: popUp.bounds).maxX <= arrowStart, "\(popUp.toolTip ?? ""): icon stays clear of its drop-down arrow")
-                    popUp.image = saved
+                    #expect(popUp.frame.width == 32, "\(popUp.toolTip ?? ""): icon with a drop-down is as wide as upstream's \(popUp.frame.width)")
+                    #expect(arrowStart - cell.imageRect(forBounds: popUp.bounds).maxX == 4, "\(popUp.toolTip ?? ""): arrow sits by its own icon")
                 } else {
-                    let text = ceil((popUp.title as NSString).size(withAttributes: [.font: popUp.font!]).width)
-                    let image: CGFloat = popUp.imagePosition == .imageLeading ? 20 : 0
-                    let textEnd = cell.titleRect(forBounds: popUp.bounds).minX + image + text
-                    #expect(textEnd <= arrowStart, "\(popUp.title): text ends before the drop-down arrow")
-                    #expect(popUp.frame.width - textEnd <= ToolStripHighlightView.dropDownWidth + 12, "\(popUp.title): arrow sits close to the text \(popUp.frame.width - textEnd)")
+                    #expect(arrowStart - cell.titleRect(forBounds: popUp.bounds).maxX == 8, "\(popUp.title): arrow sits by its own text")
                 }
             }
-            let iconButtons = items.compactMap { $0 as? NSButton }.filter { !($0 is NSPopUpButton) && $0.title.isEmpty && $0.image != nil && $0.frame.width > ToolStripHighlightView.dropDownWidth }
-            #expect(Set(iconButtons.map { $0.frame.width }).count <= 1, "icon buttons share one width \(iconButtons.map { $0.frame.width })")
+            #expect(Set(popUps.filter { !$0.title.isEmpty }.map { $0.font!.pointSize }).count == 1, "toolbar text has one size")
+            #expect(highlight.splitPairs.allSatisfy { $0.0.frame.width + $0.1.frame.width == 32 }, "split buttons are as wide as upstream's")
+            let primaries = highlight.splitPairs.flatMap { [$0.0, $0.1] }
+            let iconButtons = items.compactMap { $0 as? NSButton }.filter { button in
+                !(button is NSPopUpButton) && (button.title.isEmpty || button.imagePosition == .imageOnly) && !button.isHiddenOrHasHiddenAncestor && !primaries.contains { $0 === button }
+            }
+            #expect(iconButtons.count >= 7 && iconButtons.allSatisfy { $0.frame.width == 23 }, "icon buttons are as wide as upstream's \(iconButtons.map { $0.frame.width })")
+            let commit = try #require(items.compactMap { $0 as? ToolStripButton }.first { $0.title.hasPrefix("Commit") })
+            let commitCell = try #require(commit.cell as? ToolStripButtonCell)
+            #expect(commitCell.imageRect(forBounds: commit.bounds).minX == 3 && commit.bounds.maxX - commitCell.titleRect(forBounds: commit.bounds).maxX == 3, "Commit has even padding")
             let branch = try #require(popUps.first { $0.title == "main" })
             highlight.hover(at: highlight.convert(NSPoint(x: branch.bounds.midX, y: branch.bounds.midY), from: branch))
             #expect(highlight.hoveredControl === branch, "hover highlights the control under the pointer")

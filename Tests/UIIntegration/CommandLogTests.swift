@@ -281,6 +281,10 @@ extension UIIntegrationTests {
                     "Error:       ", "Call stack:  ",
                 ], "detail labels and order")
             #expect(detail[0].hasSuffix("git") && detail[1].hasSuffix("-c color.ui=never log -1") && detail[6].hasSuffix("4 ms") && detail[7].hasSuffix("0"))
+            let exported = entry.fullLine(separator: ";").components(separatedBy: ";")
+            #expect(Array(exported.dropFirst()) == ["4", "4321", "UI", "0", "git", "-c color.ui=never log -1", "/tmp/repo"], "exported columns follow upstream")
+            entry.callStack = ["frame one", "frame two"]
+            #expect(entry.fullLine(separator: "\t").hasSuffix("\t/tmp/repo\nframe one\nframe two"), "the call stack follows on its own lines")
             entry.exitStatus = nil
             entry.failedToExecute = true
             #expect(entry.columnLine.contains(" UI exc git"), "a command that could not start shows exc")

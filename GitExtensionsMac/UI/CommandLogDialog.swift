@@ -268,17 +268,9 @@ final class CommandLogWindowController: NSWindowController, NSWindowDelegate, NS
     @objc private func exportLog() {
         let panel = NSSavePanel(); panel.nameFieldStringValue = "commands.txt"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let separator = url.pathExtension.lowercased() == "csv" ? "," : "\t"
-        let text = CommandLog.shared.snapshot().map { entry in
-            let duration = entry.duration.map { String($0 * 1000) } ?? ""
-            let pid = entry.processID.map { String($0) } ?? ""
-            let exit = entry.exitStatus.map { String($0) } ?? ""
-            let fields: [String] = [entry.startedAt.ISO8601Format(), duration, pid,
-                                   entry.isOnMainThread ? "UI" : "", exit, entry.commandLine,
-                                   entry.directory, entry.cancelled ? "cancelled" : "",
-                                   entry.callStack.joined(separator: "\n")]
-            return fields.map { "\"" + $0.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }.joined(separator: separator)
-        }.joined(separator: "\n")
+        let listSeparator = Locale.current.decimalSeparator == "," ? ";" : ","
+        let separator = url.pathExtension.lowercased() == "csv" ? listSeparator : "\t"
+        let text = CommandLog.shared.snapshot().map { $0.fullLine(separator: separator) + "\n" }.joined()
         do { try text.write(to: url, atomically: true, encoding: .utf8) }
         catch { NSAlert(error: error).runModal() }
     }

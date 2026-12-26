@@ -1420,8 +1420,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
         control.spacing = 0
         control.alignment = .centerY
         let tree = AppKitFactory.resourceButton("FileTree", tooltip: "Toggle flat list / tree", target: self, action: #selector(toggleFileTree(_:)))
-        tree.setButtonType(.pushOnPushOff)
-        tree.state = fileTreeMode ? .on : .off
+        tree.image = fileTreeButtonImage()
         fileTreeButtons.append(tree)
         let button = NSPopUpButton(frame: .zero, pullsDown: true)
         button.isBordered = false
@@ -1663,7 +1662,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
             }
         }
         let spacer = NSView(); spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let bar = NSStackView(views: [unstageAll, unstage, spacer, stage, stageAll])
+        let bar = NSStackView(views: [unstageAll, AppKitFactory.separator(), unstage, spacer, stage, AppKitFactory.separator(), stageAll])
         bar.orientation = .horizontal; bar.alignment = .centerY; bar.spacing = 5
         bar.edgeInsets = NSEdgeInsets(top: 3, left: 5, bottom: 3, right: 5)
         return bar
@@ -1682,6 +1681,10 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
 
     private func selectedChangedFile() -> ChangedFile? {
         selectedLeafFile(in: unstagedTable) ?? selectedLeafFile(in: stagedTable)
+    }
+
+    private func fileTreeButtonImage() -> NSImage? {
+        AppKitFactory.resourceImage(fileTreeMode ? "FileTree" : "DocumentTree", accessibilityDescription: "Toggle flat list / tree", adaptLightness: !fileTreeMode)
     }
 
     @objc private func toggleFileTree(_ sender: NSButton) {
@@ -1741,7 +1744,7 @@ private final class CommitWorkflowViewController: NSViewController, NSOutlineVie
     }
 
     private func updateFileGroupingControls() {
-        fileTreeButtons.forEach { $0.state = fileTreeMode ? .on : .off }
+        fileTreeButtons.forEach { $0.image = fileTreeButtonImage() }
         fileGroupingButtons.forEach { button in
             let grouping: FileStatusGrouping = switch button.tag {
             case 1: .fileExtension

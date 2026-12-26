@@ -19,7 +19,7 @@ enum RemoteManagementDialog {
             onFetchRemote: onFetchRemote,
             onRepositoryChanged: onRepositoryChanged
         )
-        let window = NSWindow(contentViewController: content)
+        let window = FormWindow(contentViewController: content)
         window.title = "Remote repositories"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         let geometry = AppSettingsStore.shared.remoteManagementPreferences

@@ -43,7 +43,7 @@ extension ApplicationShellDialogs {
             onRepositoryChanged: onRepositoryChanged
         )
         controller.scriptHooks = scriptHooks
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.title = "Pull (\(context.repository.path))"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         let helpWidth: CGFloat = AppSettingsStore.shared.pullPreferences.helpExpanded ? 307 : 80
@@ -79,7 +79,6 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
     private let onRepositoryChanged: (RevisionID?) -> Void
     private let settings = AppSettingsStore.shared
     private var pullState: RepositoryPullState?
-    private var remoteBranchTask: Task<Void, Never>?
     private var operationTask: Task<Void, Never>?
     private var didClose = false
     private var didBecomeKeyOnce = false
@@ -138,7 +137,6 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
 
     required init?(coder: NSCoder) { nil }
     deinit {
-        remoteBranchTask?.cancel()
         operationTask?.cancel()
     }
 
@@ -457,11 +455,10 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         rebaseMode.isEnabled = !all
         if all { setMode(.fetch, resetLocal: resetRemoteBranch) }
         populateRemoteBranches(preserveSelection: !resetRemoteBranch)
-        loadAdvertisedRemoteBranches()
         updateEnabledState()
     }
 
-    private func populateRemoteBranches(advertised: [String]? = nil, preserveSelection: Bool = true) {
+    private func populateRemoteBranches(preserveSelection: Bool = true) {
         let selected = preserveSelection ? remoteBranchCombo.stringValue : ""
         let remoteName = remoteCombo.stringValue
         remoteBranchCombo.removeAllItems()
@@ -476,31 +473,8 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
         let cached = remote?.branches.map {
             $0.name.hasPrefix(prefix) ? String($0.name.dropFirst(prefix.count)) : $0.name
         }.filter { $0 != "HEAD" } ?? []
-        let names = Array(Set(advertised ?? cached)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
-        names.forEach { remoteBranchCombo.addItem(withObjectValue: $0) }
+        cached.reversed().forEach { remoteBranchCombo.addItem(withObjectValue: $0) }
         remoteBranchCombo.stringValue = selected
-    }
-
-    private func loadAdvertisedRemoteBranches() {
-        remoteBranchTask?.cancel()
-        guard remoteChoice.state == .on else { return }
-        let remote = remoteCombo.stringValue
-        guard !remote.isEmpty, remote != "[ All ]", context.remotes.contains(where: { $0.name == remote }) else { return }
-        remoteBranchCombo.toolTip = "Loading branches from \(remote)…"
-        remoteBranchTask = Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                let names = try await source.loadRemoteBranchNames(named: remote)
-                guard !Task.isCancelled, remoteCombo.stringValue == remote else { return }
-                populateRemoteBranches(advertised: names, preserveSelection: true)
-                remoteBranchCombo.toolTip = nil
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled, remoteCombo.stringValue == remote else { return }
-                remoteBranchCombo.toolTip = "Could not query \(remote): \(error.localizedDescription)"
-            }
-        }
     }
 
     private var selectedMode: RepositoryPullMode {
@@ -557,7 +531,6 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
     }
 
     private func populateURLBranches(preserveSelection: Bool = true) {
-        remoteBranchTask?.cancel()
         let selected = preserveSelection ? remoteBranchCombo.stringValue : ""
         remoteBranchCombo.removeAllItems()
         remoteBranchCombo.addItem(withObjectValue: "")
@@ -1017,7 +990,7 @@ private final class PullDialogViewController: NSViewController, NSWindowDelegate
     private func finish() {
         guard !didClose else { return }
         didClose = true
-        remoteBranchTask?.cancel(); operationTask?.cancel(); onCompletion?(lastPullCompleted); onClose?()
+        operationTask?.cancel(); onCompletion?(lastPullCompleted); onClose?()
     }
 }
 
@@ -1110,7 +1083,7 @@ enum PullProcessDialog {
         operation: @escaping Operation
     ) async -> Result<RepositoryPullResult, Error>? {
         let controller = PullProcessViewController(initialStatus: initialStatus, operation: operation)
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = title
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 700, height: 430))

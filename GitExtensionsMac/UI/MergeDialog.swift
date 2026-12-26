@@ -24,7 +24,7 @@ enum MergeDialog {
         )
         controller.scriptHooks = scriptHooks
         controller.onSquashed = onSquashed
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.title = "Merge branches"
         window.styleMask = [.titled, .closable]
         window.setContentSize(NSSize(width: controller.initialWindowWidth, height: 460))
@@ -658,7 +658,7 @@ private enum MergeTargetSelectionDialog {
         owner: NSWindow
     ) async -> [String]? {
         let controller = MergeTargetSelectionViewController(choices: choices, selected: selected)
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = "Select multiple branches"
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 320, height: 300))
@@ -779,7 +779,7 @@ private enum MergeProcessDialog {
         let controller = MergeProcessViewController {
             try await source.performMerge(request, output: $0)
         }
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = "Merge"
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 700, height: 430))

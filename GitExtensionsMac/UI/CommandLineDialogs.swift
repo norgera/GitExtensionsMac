@@ -30,7 +30,7 @@ final class CommandLineHelpWindow: NSWindowController {
 final class CommandLineAddFilesWindow: NSWindowController {
     init(source: any RepositoryAddingFilesDataSource, paths: [String], changed: @escaping () -> Void) {
         let controller = AddFilesController(source: source, paths: paths, changed: changed)
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.title = "Add files"
         window.styleMask = [.titled, .closable, .resizable]
         window.setContentSize(NSSize(width: 552, height: 73))

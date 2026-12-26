@@ -30,7 +30,7 @@ private final class BrowserShortcutRootView: NSView {
     }
 }
 
-final class BrowserBranchPopUpButton: NSPopUpButton {
+final class BrowserBranchPopUpButton: ToolStripPopUpButton {
     var onCheckout: (() -> Void)?
     override func rightMouseUp(with event: NSEvent) { onCheckout?() }
     override func rightMouseDown(with event: NSEvent) {}
@@ -87,7 +87,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     private var layout = AppSettingsStore.shared.browserLayoutPreferences
     private let toggleLeftPanelButton = AppKitFactory.resourceButton("LayoutSidebarLeft", tooltip: "Toggle left panel", target: nil, action: nil)
     private let toggleSplitViewButton = AppKitFactory.resourceButton("LayoutFooter", tooltip: "Toggle split view layout", target: nil, action: nil)
-    private let commitPositionButton = AppKitFactory.resourceButton("LayoutFooterTab", tooltip: "Commit info below graph", target: nil, action: nil)
+    private let commitPositionButton = AppKitFactory.resourceButton("LayoutFooterTab", tooltip: "Commit info below graph", width: ToolStripLayout.splitButtonWidth, target: nil, action: nil)
     private static let commitPositionItems: [(title: String, image: String)] = [
         ("Commit info below graph", "LayoutFooterTab"),
         ("Commit info left of graph", "LayoutSidebarTopLeft"),
@@ -103,15 +103,17 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     private let pullPopUp = SplitToolbarPopUpButton()
     let shellPopUp = SplitToolbarPopUpButton()
     var shellProvider = NativeShellProvider.shared
-    private let stashSplitButton = FlatSegmentedControl()
+    private let stashButton = ToolStripButton()
+    private let stashDropdown = NSButton()
+    private lazy var stashIconWidth = stashButton.widthAnchor.constraint(equalToConstant: ToolStripLayout.splitButtonWidth)
     private let toolStripHighlight = ToolStripHighlightView()
     let stashMenu = NSMenu(title: "Stash")
-    private let pushButton = NSButton()
+    private let pushButton = ToolStripButton()
     private var pushRefreshWidth: NSLayoutConstraint?
-    private let levelUpButton = AppKitFactory.resourceButton("SubmodulesManage", tooltip: "Submodules", target: nil, action: nil)
-    private let worktreeButton = AppKitFactory.resourceButton("WorkTree", tooltip: "Worktrees", target: nil, action: nil)
+    private let levelUpButton = AppKitFactory.resourceButton("SubmodulesManage", tooltip: "Submodules", width: ToolStripLayout.splitButtonWidth, target: nil, action: nil)
+    private let worktreeButton = AppKitFactory.resourceButton("WorkTree", tooltip: "Worktrees", width: ToolStripLayout.splitButtonWidth, target: nil, action: nil)
     private let worktreeDropdownButton = NSButton()
-    private let commitButton = NSButton()
+    private let commitButton = ToolStripButton()
     private var workingDirectoryWidthConstraint: NSLayoutConstraint?
     private var branchWidthConstraint: NSLayoutConstraint?
     private(set) var repositoryIdentity: RepositoryIdentityState?
@@ -947,20 +949,13 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         stack.addArrangedSubview(pullPopUp)
         configureDynamicToolbarButton(pushButton, imageName: "Push", tooltip: "Push", action: #selector(pushToolbarButton(_:)))
         stack.addArrangedSubview(pushButton)
-        let pushCommitGap = NSView()
-        pushCommitGap.translatesAutoresizingMaskIntoConstraints = false
-        pushCommitGap.widthAnchor.constraint(equalToConstant: 3).isActive = true
-        stack.addArrangedSubview(pushCommitGap)
         configureDynamicToolbarButton(commitButton, imageName: "RepoStateClean", tooltip: "Commit", action: #selector(commitToolbarButton(_:)))
         commitButton.title = "Commit (0)"
         stack.addArrangedSubview(commitButton)
-        let commitStashGap = NSView()
-        commitStashGap.translatesAutoresizingMaskIntoConstraints = false
-        commitStashGap.widthAnchor.constraint(equalToConstant: 4).isActive = true
-        stack.addArrangedSubview(commitStashGap)
 
         configureStashSplitButton()
-        stack.addArrangedSubview(stashSplitButton)
+        stack.addArrangedSubview(stashButton)
+        stack.addArrangedSubview(stashDropdown)
         stack.addArrangedSubview(AppKitFactory.separator())
         stack.addArrangedSubview(AppKitFactory.resourceButton("BrowseFileExplorer", tooltip: "File Explorer (Finder)", target: self, action: #selector(fileExplorerToolbar(_:))))
         configureCompactPopUp(shellPopUp, items: [""], width: ToolStripHighlightView.imageDropDownWidth, action: #selector(shellProviderSelected(_:)))
@@ -973,7 +968,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
 
         let toolbarGap = NSView()
         toolbarGap.translatesAutoresizingMaskIntoConstraints = false
-        toolbarGap.widthAnchor.constraint(equalToConstant: 10).isActive = true
+        toolbarGap.widthAnchor.constraint(equalToConstant: 6).isActive = true
         stack.addArrangedSubview(toolbarGap)
 
         standardToolbarViews = stack.arrangedSubviews
@@ -987,8 +982,11 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         }
         filterOverflow.attach(to: stack, groups: filterToolbar.overflowGroups)
 
-        let scripts = AppKitFactory.popUp("Scripts", width: 58)
-        scripts.pullsDown = true
+        let scripts = ToolStripPopUpButton(frame: .zero, pullsDown: true)
+        scripts.font = AppSettingsStore.shared.applicationFont(size: 11)
+        scripts.translatesAutoresizingMaskIntoConstraints = false
+        scripts.widthAnchor.constraint(equalToConstant: ToolStripHighlightView.popUpWidth(scripts, title: "Scripts", minimum: 40, includesLeadingImage: false)).isActive = true
+        scripts.heightAnchor.constraint(equalToConstant: 22).isActive = true
         scripts.menu = ApplicationScriptsMenu(placement: .toolbar,
             execute: { [weak self] in self?.uiCommands.startScript($0) },
             manage: { [weak self] in self?.uiCommands.startScripts() })
@@ -1003,7 +1001,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         toolStripHighlight.stack = stack
         toolStripHighlight.checkedButtons = [toggleLeftPanelButton, toggleSplitViewButton, filterToolbar.reflogButton, filterToolbar.firstParentButton]
         toolStripHighlight.splitPairs = [(commitPositionButton, commitPositionDropdown), (levelUpButton, submoduleDropdown),
-                                         (worktreeButton, worktreeDropdownButton), (filterToolbar.advancedButton, filterToolbar.advancedArrow)]
+                                         (worktreeButton, worktreeDropdownButton), (filterToolbar.advancedButton, filterToolbar.advancedArrow), (stashButton, stashDropdown)]
         toolStripHighlight.translatesAutoresizingMaskIntoConstraints = false
 
         background.addSubview(toolStripHighlight)
@@ -1074,7 +1072,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         button.font = AppSettingsStore.shared.applicationFont(size: 11)
         button.bezelStyle = .texturedRounded
         if let imageName {
-            let image = AppKitFactory.resourceImage(imageName, accessibilityDescription: items.first)
+            let image = AppKitFactory.resourceImage(imageName, accessibilityDescription: items.first, adaptLightness: true)
             button.image = image
             button.itemArray.forEach { $0.image = image }
             button.imagePosition = .imageLeading
@@ -1116,25 +1114,18 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         button.target = self
         button.action = action
         button.setButtonType(.momentaryPushIn)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.setContentCompressionResistancePriority(.required, for: .horizontal)
         button.translatesAutoresizingMaskIntoConstraints = false
         button.heightAnchor.constraint(equalToConstant: 22).isActive = true
     }
 
     private func configureStashSplitButton() {
-        stashSplitButton.segmentCount = 2
-        stashSplitButton.trackingMode = .momentary
-        stashSplitButton.segmentStyle = .texturedRounded
-        stashSplitButton.controlSize = .small
-        stashSplitButton.target = self
-        stashSplitButton.action = #selector(selectStashSegment(_:))
-        stashSplitButton.setImage(AppKitFactory.resourceImage("stash", accessibilityDescription: "Manage stashes"), forSegment: 0)
-        stashSplitButton.setImage(ToolStripHighlightView.dropDownImage("Stash actions"), forSegment: 1)
-        stashSplitButton.setWidth(23, forSegment: 0)
-        stashSplitButton.setWidth(ToolStripHighlightView.dropDownWidth, forSegment: 1)
-        stashSplitButton.setToolTip("Manage stashes", forSegment: 0)
-        stashSplitButton.setToolTip("Stash actions", forSegment: 1)
-        stashSplitButton.translatesAutoresizingMaskIntoConstraints = false
-        stashSplitButton.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        configureDynamicToolbarButton(stashButton, imageName: "stash", tooltip: "Manage stashes", action: #selector(manageStashes))
+        stashIconWidth.isActive = true
+        ToolStripHighlightView.configureDropDown(stashDropdown, tooltip: "Stash actions")
+        stashDropdown.target = self
+        stashDropdown.action = #selector(showStashMenu(_:))
 
         let actions = ["Stash", "Stash staged", "Stash pop", "Manage stashes…", "Create a stash…"]
         for (index, title) in actions.enumerated() {
@@ -1177,13 +1168,12 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
 
         let stashCount = repositoryNavigation.stashes.count
         let showStashCount = AppSettingsStore.shared.stashPreferences.showStashCount && !repositoryIdentity.currentRepository.isBare
-        stashSplitButton.setLabel(showStashCount ? "(\(stashCount))" : "", forSegment: 0)
-        stashSplitButton.setWidth(showStashCount ? CGFloat(41 + String(stashCount).count * 7) : 23, forSegment: 0)
-        stashSplitButton.setToolTip(
-            stashCount == 1 ? "Manage stashes — 1 stash" : "Manage stashes — \(stashCount) stashes",
-            forSegment: 0
-        )
-        stashSplitButton.isEnabled = !repositoryIdentity.currentRepository.isBare
+        stashIconWidth.isActive = false
+        stashButton.title = showStashCount ? "(\(stashCount))" : ""
+        stashIconWidth.isActive = !showStashCount
+        stashButton.toolTip = stashCount == 1 ? "Manage stashes — 1 stash" : "Manage stashes — \(stashCount) stashes"
+        stashButton.isEnabled = !repositoryIdentity.currentRepository.isBare
+        stashDropdown.isEnabled = stashButton.isEnabled
 
         let branch = repositoryReferences.branches.first(where: \.isCurrent)?.name
         let chord = ApplicationHotkeys.chord("push", overrides: AppSettingsStore.shared.hotkeyOverrides)
@@ -1256,7 +1246,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
                 .fetchAll: "Fetch branches and tags from all remote repositories",
                 .fetchPruneAll: "Fetch branches and tags from all remote repositories also prune deleted branches"
             ][action]
-            item.image = AppKitFactory.resourceImage(imageName, accessibilityDescription: title)
+            AppKitFactory.setMenuImage(imageName, for: item)
             if action == .openDialog {
                 item.keyEquivalent = String(UnicodeScalar(NSDownArrowFunctionKey)!)
                 item.keyEquivalentModifierMask = [.control]
@@ -1275,7 +1265,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             item.representedObject = action.rawValue
             item.identifier = .init("pull.default." + action.rawValue)
             item.state = action == preferences.defaultAction ? .on : .off
-            item.image = AppKitFactory.resourceImage(imageName, accessibilityDescription: title)
+            AppKitFactory.setMenuImage(imageName, for: item)
             item.view = PersistentMenuChoiceView(item: item)
             defaultMenu.addItem(item)
         }
@@ -2313,7 +2303,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         branchPopUp.selectItem(at: 0)
         if let cell = branchPopUp.cell as? NSPopUpButtonCell {
             let titleItem = NSMenuItem(title: currentName, action: nil, keyEquivalent: "")
-            titleItem.image = AppKitFactory.resourceImage("Branch", accessibilityDescription: "Branch")
+            titleItem.image = AppKitFactory.resourceImage("Branch", accessibilityDescription: "Branch", adaptLightness: true)
             cell.usesItemFromMenu = false
             cell.menuItem = titleItem
         }
@@ -2363,16 +2353,10 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
         refreshDefaultPullAction()
     }
 
-    @objc private func selectStashSegment(_ sender: NSSegmentedControl) {
-        if sender.selectedSegment == 0 {
-            uiCommands.startStashManagement()
-        } else if sender.selectedSegment == 1 {
-            stashMenu.popUp(
-                positioning: nil,
-                at: NSPoint(x: sender.bounds.minX, y: sender.bounds.maxY),
-                in: sender
-            )
-        }
+    @objc private func manageStashes() { uiCommands.startStashManagement() }
+
+    @objc private func showStashMenu(_ sender: NSButton) {
+        stashMenu.popUp(positioning: nil, at: NSPoint(x: stashButton.bounds.minX, y: stashButton.bounds.maxY), in: stashButton)
     }
 
     @objc private func stashMenuCommand(_ sender: NSMenuItem) {
@@ -2444,7 +2428,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
             ("Standard", "toolStripButtonPull", "Pull", [pullPopUp], true),
             ("Standard", "toolStripButtonPush", "Push", [pushButton], true),
             ("Standard", "toolStripButtonCommit", "Commit", [commitButton], true),
-            ("Standard", "toolStripSplitStash", "Manage stashes", [stashSplitButton], true),
+            ("Standard", "toolStripSplitStash", "Manage stashes", [stashButton, stashDropdown], true),
             ("Standard", "toolStripFileExplorer", "File Explorer", view("File Explorer (Finder)"), true),
             ("Standard", "userShell", "Terminal", [shellPopUp], true),
             ("Standard", "EditSettings", "Settings", view("Settings"), true)
@@ -3917,7 +3901,7 @@ final class RepositoryBrowserViewController: NSViewController, NSTextFieldDelega
     }
 }
 
-final class WorkingDirectoryPopUpButton: NSPopUpButton {
+final class WorkingDirectoryPopUpButton: ToolStripPopUpButton {
     var onRightClick: (() -> Void)?
 
     override func rightMouseDown(with event: NSEvent) {

@@ -30,7 +30,7 @@ enum WorktreeDialogs {
                        execute: @escaping (RepositoryCreateWorktreeRequest, NSWindow) async -> Bool) async -> String? {
         await withCheckedContinuation { continuation in
             let controller = CreateWorktreeViewController(context: context, execute: execute) { continuation.resume(returning: $0) }
-            let panel = NSPanel(contentViewController: controller)
+            let panel = FormPanel(contentViewController: controller)
             panel.title = "Create a new worktree"
             panel.styleMask = [.titled, .closable, .resizable]
             panel.setContentSize(NSSize(width: 608, height: 208))
@@ -47,7 +47,7 @@ enum WorktreeDialogs {
                        open: @escaping (Worktree, NSWindow) -> Bool,
                        closed: @escaping () -> Void) -> NSWindowController {
         let controller = ManageWorktreesViewController(source: source, create: create, delete: delete, prune: prune, open: open, closed: closed)
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.title = "Existing worktrees"
         window.setContentSize(NSSize(width: 697, height: 361))

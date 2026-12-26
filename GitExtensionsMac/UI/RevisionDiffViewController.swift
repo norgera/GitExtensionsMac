@@ -631,8 +631,7 @@ final class ChangedFileCellView: NSTableCellView {
                 ? FileAssociatedIconProvider.shared.icon(path: file.path)
                 : AppKitFactory.resourceImage(icon, accessibilityDescription: file.changeType.description, adaptLightness: icon.hasPrefix("FileStatusRenamed"))
         } else {
-            statusImage.image = node.folderPath != nil ? FileAssociatedIconProvider.shared.icon(path: node.folderPath!, isDirectory: true)
-                : node.isGroupKey && node.imageName == "File" && node.descendantFiles.first != nil
+            statusImage.image = node.isGroupKey && node.imageName == "File" && node.descendantFiles.first != nil
                 ? FileAssociatedIconProvider.shared.icon(path: node.descendantFiles.first!.path)
                 : AppKitFactory.resourceImage(node.imageName, accessibilityDescription: node.title)
         }

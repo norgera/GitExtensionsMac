@@ -520,7 +520,7 @@ final class BuildServerSettingsPageController: NSViewController, NSTextFieldDele
         guard scope != .effective else { return }
         guard let adapter = teamCityClient() else { showTeamCityLoadFailure(); return }
         let controller = TeamCityBuildChooserController(adapter: adapter, project: adapterFields["ProjectName"]?.stringValue ?? "", build: adapterFields["BuildIdFilter"]?.stringValue ?? "")
-        let window = NSWindow(contentViewController: controller); window.title = "Choose the TeamCity build..."
+        let window = FormWindow(contentViewController: controller); window.title = "Choose the TeamCity build..."
         window.styleMask = [.titled, .resizable]; window.setContentSize(NSSize(width: 460, height: 400))
         let owner = view.window
         controller.onComplete = { [weak self] build in

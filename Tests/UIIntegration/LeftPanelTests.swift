@@ -174,6 +174,16 @@ extension UIIntegrationTests {
             let outline = try #require(descendants(tree.view).compactMap { $0 as? NSOutlineView }.first)
             let field = try #require(descendants(tree.view).compactMap { $0 as? NSTextField }.first { $0.isEditable })
             let button = try #require(descendants(tree.view).compactMap { $0 as? NSButton }.first { $0.toolTip == "Search" }, "search button")
+            let rootButton = try #require(descendants(tree.view).compactMap { $0 as? NSButton }.first { $0.toolTip == "Branches" })
+            func picture(_ state: NSControl.StateValue) throws -> Data? {
+                let saved = rootButton.state
+                defer { rootButton.state = saved }
+                rootButton.state = state
+                let bitmap = try #require(rootButton.bitmapImageRepForCachingDisplay(in: rootButton.bounds))
+                rootButton.cacheDisplay(in: rootButton.bounds, to: bitmap)
+                return bitmap.tiffRepresentation
+            }
+            #expect(try picture(.on) != picture(.off), "a shown section's button is drawn checked")
             tree.apply(identity: state.identity, references: state.references, navigation: state.navigation)
             tree.expandAll()
             let rows = tree.rowCount

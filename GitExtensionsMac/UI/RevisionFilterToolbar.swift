@@ -26,21 +26,21 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
 
     let advancedButton = NSButton()
     let advancedArrow = NSButton()
-    let reflogButton = NSButton()
-    let branchesMode = NSPopUpButton(frame: .zero, pullsDown: true)
+    let reflogButton = ToolStripCheckButton()
+    let branchesMode = ToolStripPopUpButton(frame: .zero, pullsDown: true)
     private lazy var branchesModeWidth = branchesMode.widthAnchor.constraint(equalToConstant: 40)
     let branchCombo = NSComboBox()
-    let branchType = NSPopUpButton(frame: .zero, pullsDown: true)
+    let branchType = ToolStripPopUpButton(frame: .zero, pullsDown: true)
     let revisionCombo = NSComboBox()
-    let filterType = NSPopUpButton(frame: .zero, pullsDown: true)
-    let firstParentButton = NSButton()
+    let filterType = ToolStripPopUpButton(frame: .zero, pullsDown: true)
+    let firstParentButton = ToolStripCheckButton()
     private var applying = false
 
     private enum Mode: Int { case all = 1, current, filtered }
 
     override init() {
         super.init()
-        configure(advancedButton, image: "FunnelPencil", tooltip: "Advanced filter", action: #selector(advancedClicked))
+        configure(advancedButton, image: "FunnelPencil", tooltip: "Advanced filter", width: ToolStripLayout.splitButtonWidth, action: #selector(advancedClicked))
         ToolStripHighlightView.configureDropDown(advancedArrow, tooltip: "Advanced filter")
         advancedArrow.setAccessibilityIdentifier("AdvancedFilterArrow")
         advancedArrow.target = self; advancedArrow.action = #selector(advancedArrowClicked)
@@ -59,6 +59,7 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
         }
         branchesMode.target = self; branchesMode.action = #selector(branchModeChanged)
         branchesMode.controlSize = .small
+        branchesMode.font = AppSettingsStore.shared.applicationFont(size: 11)
         branchesMode.bezelStyle = .texturedRounded
         branchesMode.imagePosition = .imageLeading
         branchesMode.translatesAutoresizingMaskIntoConstraints = false
@@ -96,12 +97,12 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
         reloadRevisionHistory()
     }
 
-    private func configure(_ button: NSButton, image: String, tooltip: String, action: Selector) {
+    private func configure(_ button: NSButton, image: String, tooltip: String, width: CGFloat = ToolStripLayout.buttonWidth, action: Selector) {
         button.image = AppKitFactory.resourceImage(image, accessibilityDescription: tooltip)
         button.title = ""; button.isBordered = false; button.bezelStyle = .texturedRounded
         button.toolTip = tooltip; button.target = self; button.action = action
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        button.widthAnchor.constraint(equalToConstant: width).isActive = true
         button.heightAnchor.constraint(equalToConstant: 22).isActive = true
     }
     private func compact(_ button: NSPopUpButton, width: CGFloat, image: String? = nil, identifier: String) {
@@ -113,7 +114,7 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
         button.item(at: 0)?.title = ""
         button.image = button.item(at: 0)?.image
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.widthAnchor.constraint(greaterThanOrEqualToConstant: width).isActive = true
+        button.widthAnchor.constraint(equalToConstant: width).isActive = true
         button.heightAnchor.constraint(equalToConstant: 22).isActive = true
         button.setContentHuggingPriority(.required, for: .horizontal)
         button.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -130,11 +131,18 @@ final class RevisionFilterToolbar: NSObject, NSComboBoxDelegate, NSMenuDelegate 
         ]
     }
 
+    private func filterCaption(_ title: String, tooltip: String) -> NSTextField {
+        let label = AppKitFactory.label(title)
+        label.toolTip = tooltip
+        label.alignment = .center
+        label.widthAnchor.constraint(equalToConstant: ceil(label.intrinsicContentSize.width) + 2 * ToolStripLayout.padding).isActive = true
+        return label
+    }
     private lazy var branchesLabel: NSTextField = {
-        let label = AppKitFactory.label("Branches:"); label.toolTip = "Branch filter"; return label
+        filterCaption("Branches:", tooltip: "Branch filter")
     }()
     private lazy var filterLabel: NSTextField = {
-        let label = AppKitFactory.label("Filter:"); label.toolTip = "Text filter"; return label
+        filterCaption("Filter:", tooltip: "Text filter")
     }()
     private lazy var groupSeparator = AppKitFactory.separator()
     var views: [NSView] {

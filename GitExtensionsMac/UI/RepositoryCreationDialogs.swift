@@ -521,7 +521,7 @@ private enum RepositoryCreationProcessDialog {
         operation: @escaping Operation
     ) async -> Result<RepositoryCreationResult, Error>? {
         let controller = RepositoryCreationProcessViewController(initialStatus: initialStatus, operation: operation)
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = title; panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 700, height: 430)); panel.minSize = NSSize(width: 520, height: 300)
         controller.panel = panel; panel.delegate = controller

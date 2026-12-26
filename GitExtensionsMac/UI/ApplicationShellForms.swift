@@ -959,6 +959,7 @@ final class NativeShellProvider {
     func icon(_ id: String) -> NSImage? {
         if let cached = icons[id] { return cached }
         guard let application = applications[id] else { return nil }
+        if id == "terminal", let console = AppKitFactory.resourceImage("Console") { icons[id] = console; return console }
         let image = NSWorkspace.shared.icon(forFile: application.path).copy() as! NSImage
         image.size = NSSize(width: 16, height: 16); icons[id] = image
         return image

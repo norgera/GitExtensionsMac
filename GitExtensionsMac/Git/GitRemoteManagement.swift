@@ -79,7 +79,6 @@ package enum RepositoryRemoteManagementError: LocalizedError, Sendable {
 
 package protocol RepositoryRemoteManagingDataSource: RepositoryBrowsingDataSource {
     func loadRemoteConfigurations() async throws -> [RepositoryRemoteConfiguration]
-    func loadRemoteBranchNames(named remoteName: String) async throws -> [String]
     func saveRemote(_ request: RepositoryRemoteSaveRequest) async throws
     func deleteRemote(named name: String, disabled: Bool) async throws
     func setRemote(named name: String, disabled: Bool) async throws
@@ -111,28 +110,6 @@ extension GitRepositoryModule: RepositoryRemoteManagingDataSource {
             if $0.isDisabled != $1.isDisabled { return !$0.isDisabled }
             return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
         }
-    }
-
-    package func loadRemoteBranchNames(named remoteName: String) async throws -> [String] {
-        let repository = try remoteRepository()
-        let configured = try await loadRemoteConfigurations()
-        guard configured.contains(where: { $0.name == remoteName && !$0.isDisabled }) else {
-            throw RepositoryRemoteManagementError.missingRemote(remoteName)
-        }
-        let result = try await checkedRemoteRead(
-            ["ls-remote", "--heads", "--refs", remoteName],
-            in: repository,
-            accessesRemote: true
-        )
-        let names = result.standardOutputString.split(separator: "\n").compactMap { line -> String? in
-            guard let separator = line.firstIndex(of: "\t") else { return nil }
-            let ref = line[line.index(after: separator)...]
-            let prefix = "refs/heads/"
-            guard ref.hasPrefix(prefix) else { return nil }
-            let name = String(ref.dropFirst(prefix.count))
-            return name.isEmpty ? nil : name
-        }
-        return Array(Set(names)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }
 
     package func saveRemote(_ request: RepositoryRemoteSaveRequest) async throws {

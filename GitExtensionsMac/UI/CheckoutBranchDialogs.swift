@@ -150,7 +150,7 @@ enum CheckoutBranchDialogs {
         perform: BranchFormAction<Result>? = nil
     ) async -> Result? {
         controller.perform = perform
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = title
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(size)
@@ -212,7 +212,9 @@ private class BranchFormViewController<Result>: NSViewController, NSWindowDelega
     override func cancelOperation(_ sender: Any?) { finish(nil) }
 
     func makeCancelButton() -> NSButton {
-        NSButton(title: "Cancel", target: self, action: #selector(NSResponder.cancelOperation(_:)))
+        let button = NSButton(title: "Cancel", target: self, action: #selector(NSResponder.cancelOperation(_:)))
+        button.keyEquivalent = "\u{1b}"
+        return button
     }
 
     func reject(_ message: String, restoring button: NSButton) {
@@ -962,7 +964,7 @@ private final class DeleteBranchViewController: BranchFormViewController<Void> {
             branches: branches,
             selected: Set(selectedNames)
         )
-        let child = NSPanel(contentViewController: controller)
+        let child = FormPanel(contentViewController: controller)
         child.title = "Select multiple branches"
         child.styleMask = [.titled, .closable, .resizable]
         child.setContentSize(NSSize(width: 263, height: 252))

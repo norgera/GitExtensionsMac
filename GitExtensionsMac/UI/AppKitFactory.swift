@@ -2,12 +2,160 @@ import GitExtensionsCore
 import GitCommands
 import AppKit
 
-final class SplitToolbarPopUpButton: NSPopUpButton {
+@MainActor
+enum ToolStripLayout {
+    static let buttonWidth: CGFloat = 23
+    static let splitButtonWidth: CGFloat = 21
+    static let dropDownWidth: CGFloat = 11
+    static let imageSize: CGFloat = 16
+    static let padding: CGFloat = 3
+    static let textToArrow: CGFloat = 6
+    static let arrowSize = NSSize(width: 7, height: 4)
+
+    static func textWidth(_ title: String, font: NSFont?) -> CGFloat {
+        ceil((title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 11)]).width)
+    }
+
+    static func contentWidth(title: String, font: NSFont?, hasImage: Bool) -> CGFloat {
+        padding + (hasImage ? imageSize + padding : 0) + textWidth(title, font: font)
+    }
+
+    static func imageRect(in bounds: NSRect, centered: Bool) -> NSRect {
+        let x = centered ? bounds.midX - imageSize / 2 : bounds.minX + padding
+        return NSRect(x: x, y: bounds.minY + floor((bounds.height - imageSize) / 2), width: imageSize, height: imageSize)
+    }
+
+    static func titleRect(in bounds: NSRect, title: String, font: NSFont?, hasImage: Bool, trailing: CGFloat) -> NSRect {
+        let x = bounds.minX + padding + (hasImage ? imageSize + padding : 0)
+        let height = ceil((title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 11)]).height)
+        let width = min(textWidth(title, font: font), max(0, bounds.maxX - trailing - x))
+        return NSRect(x: x, y: bounds.minY + floor((bounds.height - height) / 2), width: width, height: height)
+    }
+
+    static func draw(title: String, font: NSFont?, enabled: Bool, in rect: NSRect) {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        (title as NSString).draw(in: rect, withAttributes: [
+            .font: font ?? NSFont.systemFont(ofSize: 11), .paragraphStyle: style,
+            .foregroundColor: enabled ? NSColor.labelColor : NSColor.tertiaryLabelColor
+        ])
+    }
+
+    static func draw(image: NSImage, enabled: Bool, in rect: NSRect) {
+        image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: enabled ? 1 : 0.4, respectFlipped: true, hints: nil)
+    }
+
+    static func arrowPath(in rect: NSRect, flipped: Bool) -> NSBezierPath {
+        let base = flipped ? rect.minY : rect.maxY
+        let tip = flipped ? rect.maxY : rect.minY
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: rect.minX, y: base))
+        path.line(to: NSPoint(x: rect.maxX, y: base))
+        path.line(to: NSPoint(x: rect.midX, y: tip))
+        path.close()
+        return path
+    }
+}
+
+final class ToolStripPopUpButtonCell: NSPopUpButtonCell {
+    private var shownItem: NSMenuItem? { usesItemFromMenu ? (pullsDown ? item(at: 0) : selectedItem) : menuItem }
+    private var shownImage: NSImage? { shownItem?.image }
+    private var shownTitle: String { imagePosition == .imageOnly ? "" : shownItem?.title ?? "" }
+
+    override func imageRect(forBounds rect: NSRect) -> NSRect {
+        ToolStripLayout.imageRect(in: rect, centered: false)
+    }
+
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        ToolStripLayout.titleRect(in: rect, title: shownTitle, font: font, hasImage: shownImage != nil, trailing: ToolStripLayout.dropDownWidth)
+    }
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        drawInterior(withFrame: cellFrame, in: controlView)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        if let shownImage { ToolStripLayout.draw(image: shownImage, enabled: isEnabled, in: imageRect(forBounds: cellFrame)) }
+        if !shownTitle.isEmpty { ToolStripLayout.draw(title: shownTitle, font: font, enabled: isEnabled, in: titleRect(forBounds: cellFrame)) }
+        let size = ToolStripLayout.arrowSize
+        let arrow = NSRect(x: cellFrame.maxX - ToolStripLayout.dropDownWidth + 2, y: cellFrame.midY - size.height / 2, width: size.width, height: size.height)
+        (isEnabled ? NSColor.labelColor : NSColor.tertiaryLabelColor).setFill()
+        ToolStripLayout.arrowPath(in: arrow, flipped: controlView.isFlipped).fill()
+    }
+}
+
+class ToolStripPopUpButton: NSPopUpButton {
+    override class var cellClass: AnyClass? {
+        get { ToolStripPopUpButtonCell.self }
+        set {}
+    }
+
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+}
+
+final class ToolStripButtonCell: NSButtonCell {
+    private var shownTitle: String { imagePosition == .imageOnly ? "" : title }
+
+    override func imageRect(forBounds rect: NSRect) -> NSRect {
+        ToolStripLayout.imageRect(in: rect, centered: shownTitle.isEmpty)
+    }
+
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        ToolStripLayout.titleRect(in: rect, title: shownTitle, font: font, hasImage: image != nil, trailing: ToolStripLayout.padding)
+    }
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        drawInterior(withFrame: cellFrame, in: controlView)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        if let image { ToolStripLayout.draw(image: image, enabled: isEnabled, in: imageRect(forBounds: cellFrame)) }
+        if !shownTitle.isEmpty { ToolStripLayout.draw(title: shownTitle, font: font, enabled: isEnabled, in: titleRect(forBounds: cellFrame)) }
+    }
+}
+
+final class ToolStripCheckButton: NSButton {
+    private var showsCheckedState = false
+
+    override func setButtonType(_ type: NSButton.ButtonType) {
+        super.setButtonType(type)
+        showsCheckedState = [.pushOnPushOff, .toggle, .onOff].contains(type)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if showsCheckedState && state == .on {
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+            NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+            path.fill()
+            NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
+            path.stroke()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
+final class ToolStripButton: NSButton {
+    override class var cellClass: AnyClass? {
+        get { ToolStripButtonCell.self }
+        set {}
+    }
+
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    override var title: String { didSet { invalidateIntrinsicContentSize() } }
+    override var imagePosition: NSControl.ImagePosition { didSet { invalidateIntrinsicContentSize() } }
+
+    override var intrinsicContentSize: NSSize {
+        guard !title.isEmpty, imagePosition != .imageOnly else { return NSSize(width: ToolStripLayout.buttonWidth, height: 22) }
+        return NSSize(width: ToolStripLayout.contentWidth(title: title, font: font, hasImage: image != nil) + ToolStripLayout.padding, height: 22)
+    }
+}
+
+final class SplitToolbarPopUpButton: ToolStripPopUpButton {
     var onPrimaryClick: (() -> Void)?
-    static let arrowWidth: CGFloat = 13
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        if point.x < bounds.width - Self.arrowWidth, let onPrimaryClick {
+        if point.x < bounds.width - ToolStripLayout.dropDownWidth, let onPrimaryClick {
             highlight(true)
             onPrimaryClick()
             highlight(false)
@@ -17,42 +165,22 @@ final class SplitToolbarPopUpButton: NSPopUpButton {
     }
 }
 
-final class FlatSegmentedControl: NSSegmentedControl {
-    override class var cellClass: AnyClass? {
-        get { FlatSegmentedCell.self }
-        set {}
-    }
-}
-
-final class FlatSegmentedCell: NSSegmentedCell {
-    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
-        drawInterior(withFrame: cellFrame, in: controlView)
-    }
-
-    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
-        let widths = (0..<segmentCount).map { width(forSegment: $0) }
-        let automatic = (cellFrame.width - widths.reduce(0, +)) / CGFloat(max(1, widths.filter { $0 == 0 }.count))
-        var x = cellFrame.minX
-        for (segment, width) in widths.enumerated() {
-            let segmentWidth = width > 0 ? width : automatic
-            drawSegment(segment, inFrame: NSRect(x: x, y: cellFrame.minY, width: segmentWidth, height: cellFrame.height), with: controlView)
-            x += segmentWidth
-        }
-    }
-}
-
 @MainActor
 final class ToolStripHighlightView: NSView {
-    static let dropDownWidth: CGFloat = 13
-    static let imageDropDownWidth: CGFloat = 35
+    static let imageDropDownWidth = ToolStripLayout.splitButtonWidth + ToolStripLayout.dropDownWidth
     weak var stack: NSStackView? { didSet { observeItems() } }
     private var frameObservers: [NSObjectProtocol] = []
     var checkedButtons: [NSButton] = []
     var splitPairs: [(NSControl, NSControl)] = []
 
     static func dropDownImage(_ description: String) -> NSImage? {
-        NSImage(systemSymbolName: "arrowtriangle.down.fill", accessibilityDescription: description)?
-            .withSymbolConfiguration(.init(pointSize: 6, weight: .regular))
+        let image = NSImage(size: ToolStripLayout.arrowSize, flipped: false) { rect in
+            ToolStripLayout.arrowPath(in: rect, flipped: false).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = description
+        return image
     }
 
     static func configureDropDown(_ button: NSButton, tooltip: String) {
@@ -63,7 +191,7 @@ final class ToolStripHighlightView: NSView {
         button.contentTintColor = .labelColor
         button.toolTip = tooltip
         button.translatesAutoresizingMaskIntoConstraints = false
-        button.widthAnchor.constraint(equalToConstant: dropDownWidth).isActive = true
+        button.widthAnchor.constraint(equalToConstant: ToolStripLayout.dropDownWidth).isActive = true
         button.heightAnchor.constraint(equalToConstant: 22).isActive = true
     }
     private(set) weak var hoveredControl: NSControl?
@@ -75,12 +203,12 @@ final class ToolStripHighlightView: NSView {
         guard let view, !view.isHidden else { return [] }
         if let stack = view as? NSStackView { return stack.arrangedSubviews.flatMap { items(in: $0) } }
         guard let control = view as? NSControl, !(control is NSTextField) else { return [] }
-        return control is NSButton || control is NSSegmentedControl ? [control] : []
+        return control is NSButton ? [control] : []
     }
 
     static func popUpWidth(_ button: NSPopUpButton, title: String, minimum: CGFloat, includesLeadingImage: Bool) -> CGFloat {
-        let textWidth = ceil((title as NSString).size(withAttributes: [.font: button.font ?? NSFont.systemFont(ofSize: 11)]).width)
-        return max(minimum, textWidth + (includesLeadingImage ? 20 : 0) + 10 + dropDownWidth)
+        max(minimum, ToolStripLayout.contentWidth(title: title, font: button.font, hasImage: includesLeadingImage)
+            + ToolStripLayout.textToArrow + ToolStripLayout.dropDownWidth)
     }
 
     static func flatten(_ stack: NSStackView) {
@@ -135,35 +263,12 @@ final class ToolStripHighlightView: NSView {
             return (frame(of: pair.0).union(frame(of: pair.1)), frame(of: pair.1).minX)
         }
         let rect = frame(of: control)
-        if control is SplitToolbarPopUpButton { return (rect, rect.maxX - Self.dropDownWidth) }
-        if let segmented = control as? FlatSegmentedControl, segmented.segmentCount == 2 { return (rect, rect.minX + segmented.width(forSegment: 0)) }
+        if control is SplitToolbarPopUpButton { return (rect, rect.maxX - ToolStripLayout.dropDownWidth) }
         return (rect, nil)
     }
 
-    private func drawDropDownArrows() {
-        for popUp in Self.items(in: stack).compactMap({ $0 as? NSPopUpButton }) where !popUp.isHiddenOrHasHiddenAncestor {
-            let rect = frame(of: popUp)
-            let center = NSPoint(x: rect.maxX - Self.dropDownWidth / 2, y: rect.midY)
-            let arrow = NSBezierPath()
-            arrow.move(to: NSPoint(x: center.x - 3, y: center.y + 1.5))
-            arrow.line(to: NSPoint(x: center.x + 3, y: center.y + 1.5))
-            arrow.line(to: NSPoint(x: center.x, y: center.y - 1.5))
-            arrow.close()
-            (popUp.isEnabled ? NSColor.labelColor : NSColor.tertiaryLabelColor).setFill()
-            arrow.fill()
-        }
-    }
-
     override func draw(_ dirtyRect: NSRect) {
-        defer { drawDropDownArrows() }
         let checked = checkedButtons.filter { $0.state == .on && !$0.isHiddenOrHasHiddenAncestor && $0.window != nil }
-        for button in checked {
-            let path = NSBezierPath(roundedRect: frame(of: button).insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
-            NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
-            path.fill()
-            NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
-            path.stroke()
-        }
         if let hoveredControl, hoveredControl.isEnabled, !hoveredControl.isHiddenOrHasHiddenAncestor, !checked.contains(where: { $0 === hoveredControl }) {
             let group = hoverGroup(for: hoveredControl)
             let rect = group.frame.insetBy(dx: 0.5, dy: 0.5)
@@ -383,17 +488,17 @@ enum AppKitFactory {
     static func resourceButton(
         _ imageName: String,
         tooltip: String,
-        width: CGFloat = 23,
+        width: CGFloat = ToolStripLayout.buttonWidth,
         isTemplate: Bool = false,
         adaptLightness: Bool = false,
         target: AnyObject?,
         action: Selector?
     ) -> NSButton {
-        let button = NSButton(
-            image: resourceImage(imageName, accessibilityDescription: tooltip, isTemplate: isTemplate, adaptLightness: adaptLightness) ?? NSImage(),
-            target: target,
-            action: action
-        )
+        let button = ToolStripCheckButton()
+        button.image = resourceImage(imageName, accessibilityDescription: tooltip, isTemplate: isTemplate, adaptLightness: adaptLightness) ?? NSImage()
+        button.title = ""
+        button.target = target
+        button.action = action
         button.isBordered = false
         button.imagePosition = .imageOnly
         button.controlSize = .small
@@ -770,7 +875,22 @@ final class FormWindow: NSWindow {
     override func cancelOperation(_ sender: Any?) { performClose(sender) }
 
     override func keyDown(with event: NSEvent) {
-        if event.isPlainEscape { cancelOperation(nil) } else { super.keyDown(with: event) }
+        if event.isPlainEscape { cancelForm() } else { super.keyDown(with: event) }
+    }
+}
+
+final class FormPanel: NSPanel {
+    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+
+    override func keyDown(with event: NSEvent) {
+        if event.isPlainEscape { cancelForm() } else { super.keyDown(with: event) }
+    }
+}
+
+private extension NSWindow {
+    func cancelForm() {
+        let responder: NSResponder = contentViewController ?? self
+        responder.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
     }
 }
 

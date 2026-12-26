@@ -56,17 +56,13 @@ extension GitIntegrationTests {
             }
         }
 
-        @Test("Fetch and remote branch discovery") private static func testFetchAndRemoteBranchDiscovery() async throws {
+        @Test("Fetch") private static func testFetch() async throws {
             let fixture = try PullGitFixture.make()
             defer { fixture.remove() }
             let repository = try fixture.clone(named: "Fetch client")
             try fixture.git(["remote", "add", "upstream", fixture.upstreamURL.path], in: repository)
             let source = GitRepositoryModule(repositoryURL: repository)
             _ = try await source.loadRepositoryState()
-
-            let branches = try await source.loadRemoteBranchNames(named: "upstream")
-            try #require(branches.contains("main") && branches.contains("upstream-only"), "fetch: branch discovery is scoped to the selected remote")
-            try #require(!branches.contains("origin-only"), "fetch: another remote's branch is not leaked")
 
             let events = PullTestOutputRecorder()
             let result = try await source.performPull(

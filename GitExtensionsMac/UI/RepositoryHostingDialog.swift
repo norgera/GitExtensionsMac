@@ -218,7 +218,7 @@ final class GitHubRepositoryPlugin: NSObject, GitExtensionPlugin {
 
     static func presentSettings(host: GitExtensionPluginHost?, settings: [GitExtensionPluginSetting], owner: NSWindow?) async {
         let controller = GitHubAccountSettingsController(host: host, settings: settings)
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.title = "Settings — GitHub"; window.isReleasedWhenClosed = false
         window.styleMask = [.titled, .closable, .resizable]
         if let owner { window.setFrameOrigin(NSPoint(x: owner.frame.midX - window.frame.width / 2, y: owner.frame.midY - window.frame.height / 2)) }
@@ -270,7 +270,7 @@ enum HostingProcessDialog {
     }
     private static func present(_ title: String, parent: NSWindow, useDialogSettings: Bool, size: NSSize, minimum: NSSize, gate: ProcessWindowGate? = nil, operation: @escaping Operation) async -> Bool {
         let controller = HostingProcessViewController(useDialogSettings: useDialogSettings, gate: gate, operation: operation)
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = title; panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(size); panel.minSize = minimum
         panel.delegate = controller
@@ -294,7 +294,7 @@ enum HostingProcessDialog {
             await result.store(value)
             return succeeded(value)
         }
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.isReleasedWhenClosed = false

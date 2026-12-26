@@ -35,7 +35,7 @@ enum PushDialog {
         )
         controller.scriptHooks = scriptHooks
         controller.onCreatePullRequest = onCreatePullRequest
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         window.title = "Push (\(context.repository.path))"
         window.styleMask = [.titled, .closable, .resizable]
         window.isReleasedWhenClosed = false
@@ -1303,7 +1303,7 @@ enum RemoteBranchDeleteDialog {
             onRepositoryChanged: onRepositoryChanged,
             onClose: onClose
         )
-        let window = NSWindow(contentViewController: controller)
+        let window = FormWindow(contentViewController: controller)
         controller.scriptHooks = scriptHooks
         window.title = "Delete branch"
         window.styleMask = [.titled, .closable]
@@ -1502,7 +1502,7 @@ final class RemoteBranchDeleteViewController: NSViewController, NSWindowDelegate
         guard let window, multipleSelectionPanel == nil, state != nil else { return }
         updateSelectedBranches()
         let controller = MultipleBranchSelectionViewController(branches: selectableBranches, selected: selectedBranches)
-        let child = NSPanel(contentViewController: controller)
+        let child = FormPanel(contentViewController: controller)
         child.title = "Select multiple branches"
         child.styleMask = [.titled, .closable, .resizable]
         child.setContentSize(NSSize(width: 263, height: 252))
@@ -1670,7 +1670,7 @@ enum PushProcessDialog {
             try await source.performPush(request, output: output)
         }
         controller.recover = recover
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = "Push to \(request.destination.commandValue)"
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 700, height: 430))

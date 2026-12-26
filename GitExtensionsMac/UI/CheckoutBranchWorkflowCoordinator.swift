@@ -179,13 +179,21 @@ final class CheckoutBranchWorkflowCoordinator {
         guard await confirmRemoteResetIfNeeded(draft.request, context: previousContext, owner: window) else { return (.stayOpen, nil) }
         let stashesChanges = if case .stash = draft.request.localChanges { true } else { false }
         let before = stashesChanges ? try? await source.loadMutationState() : nil
+        var checkoutRequest = draft.request
+        if stashSource != nil, case .stash(let includeUntracked, _) = draft.request.localChanges {
+            checkoutRequest = RepositoryCheckoutRequest(
+                target: draft.request.target,
+                localChanges: .stash(includeUntracked: includeUntracked, reapply: false),
+                updateSubmodulesAfterCheckout: draft.request.updateSubmodulesAfterCheckout
+            )
+        }
         onStatus("Checking out…")
         scriptHooks?.begin()
         defer { scriptHooks?.end() }
         do {
             var result: RepositoryMutationResult
             do {
-                result = try await runCheckout(draft.request, window: window)
+                result = try await runCheckout(checkoutRequest, window: window)
             } catch {
                 if let before, let after = try? await source.loadMutationState() {
                     let hadTrackedChanges = before.hasStagedChanges || before.hasUnstagedChanges
@@ -197,10 +205,9 @@ final class CheckoutBranchWorkflowCoordinator {
             await publish(selected: result.selectedCommitID)
 
             if stashesChanges, let stashSource {
-                let popsEarlierStash = hasStashFromFailedCheckout && !result.createdStash
-                    && AppSettingsStore.shared.checkoutBranchPreferences.autoPopStash == .always
-                var popsStash = popsEarlierStash
-                if draft.needsAutoPopPrompt, result.createdStash || hasStashFromFailedCheckout {
+                let hasStash = result.createdStash || hasStashFromFailedCheckout
+                var popsStash = hasStash && AppSettingsStore.shared.checkoutBranchPreferences.autoPopStash == .always
+                if draft.needsAutoPopPrompt, hasStash {
                     popsStash = await shouldPopAutomaticStash(owner: window)
                 }
                 if popsStash {

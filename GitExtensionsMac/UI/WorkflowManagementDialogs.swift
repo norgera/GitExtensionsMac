@@ -62,7 +62,7 @@ enum WorkflowManagementDialogs {
         )
         controller.scriptHooks = scriptHooks
         controller.fileHistory = ConflictResolverFileHistory.handler(for: source)
-        let panel = NSWindow(contentViewController: controller)
+        let panel = FormWindow(contentViewController: controller)
         panel.title = "Resolve merge conflicts"
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 619, height: 392))
@@ -123,7 +123,7 @@ enum WorkflowManagementDialogs {
     ) async -> Bool {
         let controller = RebaseManagerViewController(source: source)
         controller.scriptHooks = scriptHooks
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = "Rebase"
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 1034, height: 461))
@@ -166,7 +166,7 @@ enum WorkflowManagementDialogs {
             squashesFixups: squashesFixups
         )
         controller.scriptHooks = scriptHooks
-        let panel = NSPanel(contentViewController: controller)
+        let panel = FormPanel(contentViewController: controller)
         panel.title = "Rebase"
         panel.styleMask = [.titled, .closable, .resizable]
         panel.setContentSize(NSSize(width: 1034, height: 461))

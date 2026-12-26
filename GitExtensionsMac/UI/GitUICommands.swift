@@ -1662,7 +1662,7 @@ final class GitUICommands {
     private func pickComparisonBranch(selected: RevisionID, request: RevisionComparisonReadRequest, owner: NSWindow) async -> String? {
         guard let source = repositoryModule as? any RepositoryRevisionComparingDataSource else { return nil }
         let content = ComparisonBranchPicker(branches: request.branches, selected: selected, headID: request.context.headID, source: source)
-        let window = NSWindow(contentViewController: content); window.title = "Compare to branch"
+        let window = FormWindow(contentViewController: content); window.title = "Compare to branch"
         window.styleMask = [.titled]; window.setContentSize(NSSize(width: 434, height: 140))
         return await withCheckedContinuation { continuation in
             content.completion = { value in content.cancel(); owner.endSheet(window); window.orderOut(nil); continuation.resume(returning: value); content.completion = nil }

@@ -22,7 +22,7 @@ enum BisectDialog {
                 statusChanged: statusChanged,
                 completion: { changed in continuation.resume(returning: changed) }
             )
-            let panel = NSPanel(contentViewController: controller)
+            let panel = FormPanel(contentViewController: controller)
             panel.title = "Bisect"
             panel.styleMask = [.titled, .closable]
             panel.standardWindowButton(.miniaturizeButton)?.isHidden = true

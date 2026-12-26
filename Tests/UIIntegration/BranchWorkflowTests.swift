@@ -186,6 +186,66 @@ extension UIIntegrationTests {
             #expect(try String(contentsOf: repository.appendingPathComponent("shared.txt"), encoding: .utf8) == "dirty\n")
         }
 
+        @Test("Escape closes the branch dialogs", arguments: ["Rename branch", "Checkout branch"], [true, false]) private static func escapeCloses(title: String, inText: Bool) async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let store = AppSettingsStore.shared
+            let saved = store.checkoutBranchPreferences
+            defer { store.saveCheckoutBranchPreferences(saved) }
+            var preferences = saved
+            preferences.alwaysShowDialog = true
+            store.saveCheckoutBranchPreferences(preferences)
+            let session = try await Session(repository(fixture))
+            defer { session.owner.close() }
+            if title == "Rename branch" {
+                session.coordinator.renameBranch("topic")
+            } else {
+                session.coordinator.checkoutBranch(initialTarget: .local(try session.local("topic")), onFinished: { session.finished = $0 })
+            }
+            let dialog = try await session.dialog(title)
+            let focus: NSView = inText
+                ? try #require(session.controls(NSTextField.self, in: dialog).first { $0.isEditable && !$0.isHiddenOrHasHiddenAncestor })
+                : try #require(session.controls(NSButton.self, in: dialog).first { $0.title == "Cancel" }?.superview)
+            dialog.makeFirstResponder(inText ? focus : nil)
+            let escape = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: dialog.windowNumber, context: nil,
+                characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            dialog.sendEvent(escape)
+            try await wait("\(title) closes", seconds: 3) { session.owner.attachedSheet == nil }
+        }
+
+        @Test("A stash that cannot be restored does not undo the checkout") private static func failedStashRestore() async throws {
+            let fixture = try PullGitFixture.make()
+            defer { fixture.remove() }
+            let repository = try fixture.clone(named: "Stash restore")
+            try fixture.git(["checkout", "-q", "-b", "topic"], in: repository)
+            try fixture.commit("tracked\n", path: "new.txt", message: "Topic", in: repository)
+            try fixture.git(["checkout", "-q", "main"], in: repository)
+            try fixture.write("untracked\n", to: repository.appendingPathComponent("new.txt"))
+            let store = AppSettingsStore.shared
+            let savedCheckout = store.checkoutBranchPreferences
+            let savedPull = store.pullPreferences
+            defer { store.saveCheckoutBranchPreferences(savedCheckout); store.savePullPreferences(savedPull) }
+            var preferences = savedCheckout
+            preferences.alwaysShowDialog = true
+            preferences.localChangesAction = .stash
+            preferences.autoPopStash = .always
+            store.saveCheckoutBranchPreferences(preferences)
+            var pull = savedPull
+            pull.includeUntrackedInAutoStash = true
+            store.savePullPreferences(pull)
+            var events: [ScriptEvent] = []
+            let session = try await Session(repository, hooks: ApplicationScriptHooks(begin: {}, end: {}, run: { events.append($0); return true }))
+            defer { session.owner.close() }
+            session.coordinator.checkoutBranch(initialTarget: .local(try session.local("topic")), onFinished: { session.finished = $0 })
+            let dialog = try await session.dialog("Checkout branch")
+            try session.press("Checkout", in: dialog)
+            try await session.waitForEnd()
+            #expect(session.finished == true && events == [.beforeCheckout, .afterCheckout], "the checkout counts as done")
+            #expect(try fixture.git(["branch", "--show-current"], in: repository).hasPrefix("topic"))
+            #expect(try fixture.git(["stash", "list"], in: repository).split(separator: "\n").count == 1, "the stash is kept")
+        }
+
         @Test("A failed revision checkout closes and runs the after script") private static func failedRevisionCheckout() async throws {
             let fixture = try PullGitFixture.make()
             defer { fixture.remove() }

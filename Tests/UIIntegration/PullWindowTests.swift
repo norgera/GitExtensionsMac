@@ -107,7 +107,8 @@ extension UIIntegrationTests {
             let session = try await Session(module(fixture.clone(named: "Typed input")), action: .fetch)
             defer { session.window.close() }
             let branch = try session.combo("RemoteBranch")
-            try await wait("advertised branches load") { branch.objectValues.contains { $0 as? String == "origin-only" } }
+            try await wait("known branches load") { branch.objectValues.contains { $0 as? String == "origin-only" } }
+            #expect(!CommandLog.shared.snapshot().contains { $0.directory.contains("Typed input") && $0.arguments.contains("ls-remote") }, "opening the window does not contact the remote")
             branch.stringValue = "refs/notes/typed"
             let delegate = try #require(session.window.delegate)
             let notification = Notification(name: NSWindow.didBecomeKeyNotification, object: session.window)

@@ -490,7 +490,7 @@ final class BuiltInPluginDialog: NSWindowController, NSWindowDelegate, NSTableVi
     @objc private func showSettings() {
         do {
             guard let controller = try plugin.settingsController(in: host) else { return }
-            let window = NSWindow(contentViewController: controller); window.title = "Settings — \(plugin.name)"
+            let window = FormWindow(contentViewController: controller); window.title = "Settings — \(plugin.name)"
             window.isReleasedWhenClosed = false; settingsWindow = NSWindowController(window: window)
             settingsWindow?.showWindow(nil)
         } catch { NSAlert(error: error).runModal() }

@@ -291,8 +291,7 @@ extension UIIntegrationTests {
             }
             func checkButtonLayout(_ buttons: [NSPopUpButton], row: NSStackView) throws {
                 for button in buttons {
-                    let nativeWidth = max(button.intrinsicContentSize.width, button.cell?.cellSize.width ?? 0)
-                    try #require(button.frame.width >= nativeWidth - 1, "image/arrow bezel has its full native width \(button.frame.width) >= \(nativeWidth)")
+                    try #require(button.frame.width == ToolStripHighlightView.imageDropDownWidth, "the picture and its arrow have upstream's width \(button.frame.width)")
                     try #require(button.frame.height >= button.intrinsicContentSize.height - 1, "type dropdown fits native vertical bezel")
                     let position = row.arrangedSubviews.firstIndex(of: button)!
                     if position + 1 < row.arrangedSubviews.count {
