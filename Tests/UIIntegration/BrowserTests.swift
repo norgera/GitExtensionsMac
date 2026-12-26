@@ -11,6 +11,7 @@ extension UIIntegrationTests {
 
         @MainActor
         @Test("Toolbar controls are flat until hovered or checked") private static func testFlatToolbar() async throws {
+            AppSettingsStore.shared.clearRecentRepositories()
             let fixture = try FileStatusFixture.make()
             defer { fixture.remove() }
             try fixture.write("base.txt", "fixture\n")
@@ -27,7 +28,9 @@ extension UIIntegrationTests {
             }
             let deadline = ContinuousClock.now + .seconds(60)
             while browser.repositoryIdentity == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+            window.setContentSize(NSSize(width: 1300, height: 500))
             browser.view.layoutSubtreeIfNeeded()
+            try #require(browser.view.frame.width == 1300, "the window keeps its width on a small screen \(browser.view.frame.width)")
             func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
             let highlight = try #require(descendants(browser.view).compactMap { $0 as? ToolStripHighlightView }.first)
             let items = ToolStripHighlightView.items(in: highlight.stack)
@@ -60,7 +63,7 @@ extension UIIntegrationTests {
             let iconButtons = items.compactMap { $0 as? NSButton }.filter { button in
                 !(button is NSPopUpButton) && (button.title.isEmpty || button.imagePosition == .imageOnly) && !button.isHiddenOrHasHiddenAncestor && !primaries.contains { $0 === button }
             }
-            #expect(iconButtons.count >= 7 && iconButtons.allSatisfy { $0.frame.width == 23 }, "icon buttons are as wide as upstream's \(iconButtons.map { $0.frame.width })")
+            #expect(iconButtons.count == 8 && iconButtons.allSatisfy { $0.frame.width == 23 }, "icon buttons are as wide as upstream's \(iconButtons.map { $0.frame.width })")
             let commit = try #require(items.compactMap { $0 as? ToolStripButton }.first { $0.title.hasPrefix("Commit") })
             let commitCell = try #require(commit.cell as? ToolStripButtonCell)
             #expect(commitCell.imageRect(forBounds: commit.bounds).minX == 3 && commit.bounds.maxX - commitCell.titleRect(forBounds: commit.bounds).maxX == 3, "Commit has even padding")
